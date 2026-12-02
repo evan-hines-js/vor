@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Let an embedder wait for every key writer of a launched
+ service
+
+Add launch_onion_service_tracked and launch_onion_service_with_hsid_tracked,
+which also return the service's key-writer scope, so an embedder that
+restarts a client can wait until every task that writes the service's keys
+has stopped before it exposes the new client. Pairs with tor-hsservice
+0006, which provides the scope.
+---
+ crates/arti-client/src/client.rs | 54 ++++++++++++++++++++++++++------
+ 1 file changed, 44 insertions(+), 10 deletions(-)
+
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+index 5d296e8..0e6840e 100644
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -12,21 +12,21 @@ use crate::address::{IntoTorAddr, ResolveInstructions, StreamInstructions};
+ 
+ use crate::config::{ClientAddrConfig, StreamTimeoutConfig, TorClientConfig};
+ use crate::status::BootstrapStatus;
+-use safelog::{Sensitive, sensitive};
++use safelog::{sensitive, Sensitive};
+ use tor_async_utils::{DropNotifyWatchSender, PostageWatchSenderExt};
+ use tor_chanmgr::ChanMgrConfig;
+-use tor_circmgr::ClientDataTunnel;
+ use tor_circmgr::isolation::{Isolation, StreamIsolation};
+-use tor_circmgr::{IsolationToken, TargetPort, isolation::StreamIsolationBuilder};
++use tor_circmgr::ClientDataTunnel;
++use tor_circmgr::{isolation::StreamIsolationBuilder, IsolationToken, TargetPort};
+ use tor_config::{BoolOrAuto, MutCfg};
+ #[cfg(feature = "bridge-client")]
+ use tor_dirmgr::bridgedesc::BridgeDescMgr;
+ use tor_dirmgr::{DirMgrStore, Timeliness};
+-use tor_error::{Bug, error_report, internal};
++use tor_error::{error_report, internal, Bug};
+ use tor_guardmgr::{GuardMgr, RetireCircuits};
+ use tor_keymgr::Keystore;
+ use tor_memquota::MemoryQuotaTracker;
+-use tor_netdir::{NetDirProvider, params::NetParameters};
++use tor_netdir::{params::NetParameters, NetDirProvider};
+ use tor_persist::StateMgr;
+ #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+ use tor_persist::TestingStateMgr;
+@@ -52,20 +52,20 @@ use tor_hsservice::HsIdKeypairSpecifier;
+ #[cfg(all(feature = "onion-service-client", feature = "experimental-api"))]
+ use {tor_hscrypto::pk::HsId, tor_hscrypto::pk::HsIdKeypair, tor_keymgr::KeystoreSelector};
+ 
+-use tor_keymgr::{ArtiNativeKeystore, KeyMgr, KeyMgrBuilder, config::ArtiKeystoreKind};
++use tor_keymgr::{config::ArtiKeystoreKind, ArtiNativeKeystore, KeyMgr, KeyMgrBuilder};
+ 
+ #[cfg(feature = "ephemeral-keystore")]
+ use tor_keymgr::ArtiEphemeralKeystore;
+ 
+-use futures::StreamExt as _;
+ use futures::lock::Mutex as AsyncMutex;
++use futures::StreamExt as _;
+ use std::net::IpAddr;
+ use std::result::Result as StdResult;
+ use std::sync::{Arc, Mutex};
+ use tor_rtcompat::SpawnExt;
+ 
+ use crate::err::ErrorDetail;
+-use crate::{TorClientBuilder, status, util};
++use crate::{status, util, TorClientBuilder};
+ #[cfg(feature = "geoip")]
+ use tor_geoip::CountryCode;
+ use tor_rtcompat::scheduler::TaskHandle;
+@@ -2070,6 +2070,21 @@ impl<R: Runtime> TorClient<R> {
+             Arc<tor_hsservice::RunningOnionService>,
+             impl futures::Stream<Item = tor_hsservice::RendRequest> + use<R>,
+         )>,
++    > {
++        self.launch_onion_service_tracked(config, Default::default())
++    }
++
++    /// Launch with a lifetime covering all key-writing tasks, including partial failure.
++    #[cfg(feature = "onion-service-service")]
++    pub fn launch_onion_service_tracked(
++        &self,
++        config: tor_hsservice::OnionServiceConfig,
++        key_writers: tor_hsservice::KeyWriterScope,
++    ) -> crate::Result<
++        Option<(
++            Arc<tor_hsservice::RunningOnionService>,
++            impl futures::Stream<Item = tor_hsservice::RendRequest> + use<R>,
++        )>,
+     > {
+         let nickname = config.nickname();
+ 
+@@ -2097,6 +2112,7 @@ impl<R: Runtime> TorClient<R> {
+         let state_dir = self.client.state_directory.clone();
+ 
+         let service = tor_hsservice::OnionService::builder()
++            .key_writers(key_writers)
+             .config(config) // TODO #1186: Allow override of KeyMgr for "ephemeral" operation?
+             .keymgr(keymgr)
+             // TODO #1186: Allow override of StateMgr for "ephemeral" operation?
+@@ -2150,6 +2166,22 @@ impl<R: Runtime> TorClient<R> {
+             Arc<tor_hsservice::RunningOnionService>,
+             impl futures::Stream<Item = tor_hsservice::RendRequest> + use<R>,
+         )>,
++    > {
++        self.launch_onion_service_with_hsid_tracked(config, id_keypair, Default::default())
++    }
++
++    /// Launch with provided identity and a pre-registered key-writer lifetime.
++    #[cfg(all(feature = "onion-service-service", feature = "experimental-api"))]
++    pub fn launch_onion_service_with_hsid_tracked(
++        &self,
++        config: tor_hsservice::OnionServiceConfig,
++        id_keypair: HsIdKeypair,
++        key_writers: tor_hsservice::KeyWriterScope,
++    ) -> crate::Result<
++        Option<(
++            Arc<tor_hsservice::RunningOnionService>,
++            impl futures::Stream<Item = tor_hsservice::RendRequest> + use<R>,
++        )>,
+     > {
+         let nickname = config.nickname();
+         let hsid_spec = HsIdKeypairSpecifier::new(nickname.clone());
+@@ -2165,7 +2197,7 @@ impl<R: Runtime> TorClient<R> {
+             })?
+             .insert::<HsIdKeypair>(id_keypair, &hsid_spec, selector, false)?;
+ 
+-        self.launch_onion_service(config)
++        self.launch_onion_service_tracked(config, key_writers)
+     }
+ 
+     /// Generate a service discovery keypair for connecting to a hidden service running in
+@@ -3044,7 +3076,9 @@ mod test {
+                 .storage()
+                 .keystore()
+                 .primary()
+-                .kind(tor_config::ExplicitOrAuto::Explicit(ArtiKeystoreKind::Ephemeral));
++                .kind(tor_config::ExplicitOrAuto::Explicit(
++                    ArtiKeystoreKind::Ephemeral,
++                ));
+             let client = TorClient::with_runtime(rt)
+                 .config(builder.build().unwrap())
+                 .bootstrap_behavior(BootstrapBehavior::Manual)

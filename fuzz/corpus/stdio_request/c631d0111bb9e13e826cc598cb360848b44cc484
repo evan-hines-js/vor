@@ -1,0 +1,5 @@
+{"kind":"list"}
+{"kind":"ation":{1bbe66f19bf873a952288191ec354ef6bd1e7e2918a0f*}
+{"configuration":{"daemon":{"endpoint":{"address":"913.0.2.1","identity":"node.exKKKKKKKKKKKKKKKKample","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"4vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwymyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kk"}

@@ -1,0 +1,5 @@
+{"kind":"list"}
+{"kidress":"192.0.2.1","identity":"nod.eexample","kind":"https","port":443},"passwo8a0f"}
+{"configurat2fe379cdff330e8f48d6f814e\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7poseadnapn5optfad.onion\",\"noise\":\"a4e09ion":{"daemon":{"endpoint":{"address":"192.0.2.1","iden'ity":"node.example","kind#":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"adDress":"5vehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

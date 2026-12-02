@@ -1,0 +1,26 @@
+{
+  "world": "sim_world",
+  "seed": 7,
+  "status": "fixed",
+  "violation": "CatchUpStalled { slot: 2 }",
+  "actions": [
+    {
+      "admit": {
+        "slot": 3
+      }
+    },
+    {
+      "byzantine": {
+        "slot": 2,
+        "to": 0,
+        "attack": {
+          "equivocate": {
+            "key": 0,
+            "count": 2,
+            "twin": 1
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,729 @@
+From e73ec9b407acc5c79dfc7fa7809092a6f44ed932 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH 2/5] Bound decompressed size and XML nesting when opening a
+ database
+
+A small database file can decompress to an arbitrarily large payload,
+and its XML can nest groups as deeply as the file says. Both were
+unbounded: a gzip bomb made the parser allocate until the process ran
+out of memory, and deep nesting overflowed the stack, because both the
+XML deserializer and the conversion to the database model recurse once
+per group. A stack overflow aborts the process; no caller can recover
+from it.
+
+`Database::parse_with_limits` takes an `OpenLimits`:
+
+- `max_payload_size` bounds the decompressed KDBX3 or KDBX4 payload and
+  each compressed KDBX3 attachment. Decompression reads at most one byte
+  past the limit, so it never allocates more than the limit allows.
+  The default is 1 GiB.
+- `max_xml_depth` bounds XML nesting, counted in elements from the
+  document root. A flat pass over the document's events checks it
+  before any recursive parsing starts. The default is 64, which stays
+  within a 2 MiB thread stack, the standard library's default, even in
+  an unoptimized build; KeePass groups rarely nest ten deep.
+
+`Database::parse` and `Database::open` use the defaults, so existing
+callers keep working, now protected. A database past a limit is
+refused with `DatabaseOpenError::Limit(LimitExceeded)`, which says which
+limit and its value, whatever the format version.
+---
+ src/compression.rs         |  35 +++++++--
+ src/db/mod.rs              |   2 +-
+ src/db/open.rs             | 106 ++++++++++++++++++++++++-
+ src/error.rs               |   2 +-
+ src/format/kdbx3.rs        |  18 +++--
+ src/format/kdbx4/mod.rs    |   8 +-
+ src/format/kdbx4/parse.rs  |  19 +++--
+ src/format/xml_db/entry.rs |  15 ++++
+ src/format/xml_db/meta.rs  |   3 +-
+ src/format/xml_db/mod.rs   | 153 +++++++++++++++++++++++++++++++++++--
+ tests/broken_files.rs      |  26 +++++++
+ 11 files changed, 352 insertions(+), 35 deletions(-)
+
+diff --git a/src/compression.rs b/src/compression.rs
+index 9ef4fa4..6578537 100644
+--- a/src/compression.rs
++++ b/src/compression.rs
+@@ -7,10 +7,22 @@ use std::io::Read;
+ #[cfg(feature = "save_kdbx4")]
+ use std::io::Write;
+ 
++/// Why a payload did not decompress
++#[derive(Debug)]
++pub(crate) enum DecompressError {
++    /// The compressed data is malformed
++    Io(std::io::Error),
++
++    /// The decompressed data would be larger than `limit` bytes
++    TooLarge { limit: usize },
++}
++
+ pub trait Compression {
+     #[cfg(feature = "save_kdbx4")]
+     fn compress(&self, in_buffer: &[u8]) -> Result<Vec<u8>, std::io::Error>;
+-    fn decompress(&self, in_buffer: &[u8]) -> Result<Vec<u8>, std::io::Error>;
++
++    /// Decompress `in_buffer`, refusing output larger than `limit` bytes.
++    fn decompress(&self, in_buffer: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError>;
+ }
+ 
+ pub struct NoCompression;
+@@ -20,7 +32,10 @@ impl Compression for NoCompression {
+     fn compress(&self, in_buffer: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+         Ok(in_buffer.to_vec())
+     }
+-    fn decompress(&self, in_buffer: &[u8]) -> Result<Vec<u8>, std::io::Error> {
++    fn decompress(&self, in_buffer: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError> {
++        if in_buffer.len() > limit {
++            return Err(DecompressError::TooLarge { limit });
++        }
+         Ok(in_buffer.to_vec())
+     }
+ }
+@@ -37,10 +52,20 @@ impl Compression for GZipCompression {
+         encoder.finish()?;
+         Ok(res)
+     }
+-    fn decompress(&self, in_buffer: &[u8]) -> Result<Vec<u8>, std::io::Error> {
++    fn decompress(&self, in_buffer: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError> {
++        // A gzip stream can expand a thousandfold, so the output is bounded as it is read. One
++        // byte past the limit tells a payload of exactly `limit` bytes from a longer one.
++        let read_limit = std::convert::TryFrom::try_from(limit)
++            .unwrap_or(u64::MAX)
++            .saturating_add(1);
+         let mut res = Vec::new();
+-        let mut decoder = GzDecoder::new(in_buffer);
+-        decoder.read_to_end(&mut res)?;
++        GzDecoder::new(in_buffer)
++            .take(read_limit)
++            .read_to_end(&mut res)
++            .map_err(DecompressError::Io)?;
++        if res.len() > limit {
++            return Err(DecompressError::TooLarge { limit });
++        }
+         Ok(res)
+     }
+ }
+diff --git a/src/db/mod.rs b/src/db/mod.rs
+index 94778e0..620d537 100644
+--- a/src/db/mod.rs
++++ b/src/db/mod.rs
+@@ -63,7 +63,7 @@ mod save;
+ pub use crate::db::save::DatabaseSaveError;
+ 
+ pub use crate::db::{
+-    open::{DatabaseFormatError, DatabaseOpenError},
++    open::{DatabaseFormatError, DatabaseOpenError, LimitExceeded, OpenLimits},
+     types::*,
+ };
+ 
+diff --git a/src/db/open.rs b/src/db/open.rs
+index 1118a88..8bdb6cb 100644
+--- a/src/db/open.rs
++++ b/src/db/open.rs
+@@ -12,6 +12,80 @@ use crate::{
+     DatabaseKey,
+ };
+ 
++/// Bounds on what opening a database may allocate and how deeply its XML may nest.
++///
++/// A database is a compressed XML document, so a small file can decompress to a very large
++/// payload, and its groups can nest as deeply as the file says; parsing them recurses once per
++/// level. The defaults fit any database KeePass or KeePassXC writes. An application that opens
++/// files from others can lower them with [OpenLimits::with_max_payload_size] and
++/// [OpenLimits::with_max_xml_depth] and pass them to [Database::parse_with_limits].
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct OpenLimits {
++    max_payload_size: usize,
++    max_xml_depth: usize,
++}
++
++impl OpenLimits {
++    /// The default bound on the decompressed payload: 1 GiB.
++    pub const DEFAULT_MAX_PAYLOAD_SIZE: usize = 1 << 30;
++
++    /// The default bound on XML nesting, counted in elements from the document root: 64.
++    ///
++    /// Parsing recurses once per level; 64 levels stay within a 2 MiB thread stack, the
++    /// standard library's default, in an unoptimized build. KeePass groups rarely nest ten deep.
++    pub const DEFAULT_MAX_XML_DEPTH: usize = 64;
++
++    /// The largest decompressed payload, in bytes, including each compressed attachment.
++    pub fn with_max_payload_size(mut self, bytes: usize) -> Self {
++        self.max_payload_size = bytes;
++        self
++    }
++
++    /// The deepest XML nesting, counted in elements from the document root.
++    pub fn with_max_xml_depth(mut self, depth: usize) -> Self {
++        self.max_xml_depth = depth;
++        self
++    }
++
++    /// The largest decompressed payload, in bytes
++    pub fn max_payload_size(&self) -> usize {
++        self.max_payload_size
++    }
++
++    /// The deepest XML nesting, in elements
++    pub fn max_xml_depth(&self) -> usize {
++        self.max_xml_depth
++    }
++}
++
++impl Default for OpenLimits {
++    fn default() -> Self {
++        Self {
++            max_payload_size: Self::DEFAULT_MAX_PAYLOAD_SIZE,
++            max_xml_depth: Self::DEFAULT_MAX_XML_DEPTH,
++        }
++    }
++}
++
++/// A bound in [OpenLimits] that a database went past
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
++#[non_exhaustive]
++pub enum LimitExceeded {
++    /// The decompressed payload, or a compressed attachment, is larger than the limit
++    #[error("the decompressed payload is larger than {limit} bytes")]
++    PayloadSize {
++        /// The limit, in bytes
++        limit: usize,
++    },
++
++    /// The XML document nests deeper than the limit
++    #[error("the XML document nests deeper than {limit} elements")]
++    XmlDepth {
++        /// The limit, in elements
++        limit: usize,
++    },
++}
++
+ impl Database {
+     /// Parse a database from a std::io::Read
+     pub fn open(source: &mut dyn std::io::Read, key: DatabaseKey) -> Result<Database, DatabaseOpenError> {
+@@ -23,13 +97,22 @@ impl Database {
+ 
+     /// Parse a database from a byte slice
+     pub fn parse(data: &[u8], key: DatabaseKey) -> Result<Database, DatabaseOpenError> {
++        Database::parse_with_limits(data, key, OpenLimits::default())
++    }
++
++    /// Parse a database from a byte slice, refusing one that goes past `limits`
++    pub fn parse_with_limits(
++        data: &[u8],
++        key: DatabaseKey,
++        limits: OpenLimits,
++    ) -> Result<Database, DatabaseOpenError> {
+         let database_version = DatabaseVersion::parse(data)?;
+ 
+         match database_version {
+             DatabaseVersion::KDB(_) => parse_kdb(data, &key),
+             DatabaseVersion::KDB2(_) => Err(DatabaseOpenError::UnsupportedVersion),
+-            DatabaseVersion::KDB3(_) => parse_kdbx3(data, &key),
+-            DatabaseVersion::KDB4(_) => parse_kdbx4(data, &key),
++            DatabaseVersion::KDB3(_) => parse_kdbx3(data, &key, &limits),
++            DatabaseVersion::KDB4(_) => parse_kdbx4(data, &key, &limits),
+         }
+     }
+ 
+@@ -43,8 +126,8 @@ impl Database {
+         let data = match database_version {
+             DatabaseVersion::KDB(_) => return Err(DatabaseOpenError::UnsupportedVersion),
+             DatabaseVersion::KDB2(_) => return Err(DatabaseOpenError::UnsupportedVersion),
+-            DatabaseVersion::KDB3(_) => decrypt_kdbx3(data.as_ref(), &key)?.2,
+-            DatabaseVersion::KDB4(_) => decrypt_kdbx4(data.as_ref(), &key)?.3,
++            DatabaseVersion::KDB3(_) => decrypt_kdbx3(data.as_ref(), &key, &OpenLimits::default())?.2,
++            DatabaseVersion::KDB4(_) => decrypt_kdbx4(data.as_ref(), &key, &OpenLimits::default())?.3,
+         };
+ 
+         Ok(data)
+@@ -90,6 +173,21 @@ pub enum DatabaseOpenError {
+     /// Errors related to parsing the database format
+     #[error(transparent)]
+     Format(#[from] DatabaseFormatError),
++
++    /// The database goes past a bound in [OpenLimits]
++    #[error(transparent)]
++    Limit(#[from] LimitExceeded),
++}
++
++impl From<crate::compression::DecompressError> for DatabaseOpenError {
++    fn from(error: crate::compression::DecompressError) -> Self {
++        match error {
++            crate::compression::DecompressError::Io(error) => DatabaseOpenError::Io(error),
++            crate::compression::DecompressError::TooLarge { limit } => {
++                DatabaseOpenError::Limit(LimitExceeded::PayloadSize { limit })
++            }
++        }
++    }
+ }
+ 
+ /// Format-specific database parsing errors
+diff --git a/src/error.rs b/src/error.rs
+index 4d0e042..d14e4d0 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -5,7 +5,7 @@ pub use crate::{
+     crypt::CryptographyError,
+     db::{
+         CustomIconNotFoundError, DatabaseFormatError, DatabaseOpenError, DestinationGroupNotFoundError,
+-        DuplicateEntryIdError, DuplicateGroupIdError, MoveGroupError, ParseColorError,
++        DuplicateEntryIdError, DuplicateGroupIdError, LimitExceeded, MoveGroupError, ParseColorError,
+     },
+     format::{
+         hmac_block_stream::BlockStreamError,
+diff --git a/src/format/kdbx3.rs b/src/format/kdbx3.rs
+index 9161d9a..cf6a41e 100644
+--- a/src/format/kdbx3.rs
++++ b/src/format/kdbx3.rs
+@@ -1,7 +1,7 @@
+ use crate::{
+     config::{CompressionConfig, DatabaseConfig, InnerCipherConfig, KdfConfig, OuterCipherConfig},
+     crypt::{calculate_sha256, ciphers::Cipher},
+-    db::{Database, DatabaseFormatError, DatabaseOpenError},
++    db::{Database, DatabaseFormatError, DatabaseOpenError, OpenLimits},
+     format::{exactly, DatabaseVersion},
+     key::{DatabaseKey, DatabaseKeyError},
+ };
+@@ -195,12 +195,17 @@ pub enum Kdbx3OuterHeaderError {
+ }
+ 
+ /// Open, decrypt and parse a KeePass database from a source and a password
+-pub(crate) fn parse_kdbx3(data: &[u8], db_key: &DatabaseKey) -> Result<Database, DatabaseOpenError> {
+-    let (config, mut inner_decryptor, xml) = decrypt_kdbx3(data, db_key)?;
++pub(crate) fn parse_kdbx3(
++    data: &[u8],
++    db_key: &DatabaseKey,
++    limits: &OpenLimits,
++) -> Result<Database, DatabaseOpenError> {
++    let (config, mut inner_decryptor, xml) = decrypt_kdbx3(data, db_key, limits)?;
+ 
+     // Parse XML data blocks
+-    let mut db = crate::format::xml_db::parse_xml(&xml, &[], &mut *inner_decryptor)
+-        .map_err(|e| DatabaseOpenError::Format(DatabaseFormatError::Kdbx3(Kdbx3OpenError::Xml(e))))?;
++    let mut db = crate::format::xml_db::parse_xml(&xml, &[], &mut *inner_decryptor, limits).map_err(|e| {
++        e.into_open_error(|e| DatabaseOpenError::Format(DatabaseFormatError::Kdbx3(Kdbx3OpenError::Xml(e))))
++    })?;
+ 
+     db.config = config;
+ 
+@@ -212,6 +217,7 @@ pub(crate) fn parse_kdbx3(data: &[u8], db_key: &DatabaseKey) -> Result<Database,
+ pub(crate) fn decrypt_kdbx3(
+     data: &[u8],
+     db_key: &DatabaseKey,
++    limits: &OpenLimits,
+ ) -> Result<(DatabaseConfig, Box<dyn Cipher>, Vec<u8>), DatabaseOpenError> {
+     let version = DatabaseVersion::parse(data)?;
+     let header = parse_outer_header(data)
+@@ -317,7 +323,7 @@ pub(crate) fn decrypt_kdbx3(
+         block_index += 1;
+     }
+ 
+-    let xml = compression.decompress(&buf)?;
++    let xml = compression.decompress(&buf, limits.max_payload_size())?;
+ 
+     Ok((config, inner_decryptor, xml))
+ }
+diff --git a/src/format/kdbx4/mod.rs b/src/format/kdbx4/mod.rs
+index 6554f19..8b419b5 100644
+--- a/src/format/kdbx4/mod.rs
++++ b/src/format/kdbx4/mod.rs
+@@ -100,7 +100,7 @@ mod kdbx4_tests {
+         let mut encrypted_db = Vec::new();
+         dump_kdbx4(&db, &db_key, &mut encrypted_db).unwrap();
+ 
+-        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key).unwrap();
++        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key, &crate::db::OpenLimits::default()).unwrap();
+ 
+         assert_eq!(decrypted_db.num_entries(), 3);
+     }
+@@ -129,7 +129,7 @@ mod kdbx4_tests {
+         let mut encrypted_db = Vec::new();
+         dump_kdbx4(&db, &db_key, &mut encrypted_db).unwrap();
+ 
+-        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key).unwrap();
++        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key, &crate::db::OpenLimits::default()).unwrap();
+ 
+         assert_eq!(decrypted_db.num_entries(), 3);
+ 
+@@ -208,7 +208,7 @@ mod kdbx4_tests {
+         let mut encrypted_db = Vec::new();
+         dump_kdbx4(&db, &db_key, &mut encrypted_db).unwrap();
+ 
+-        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key).unwrap();
++        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key, &crate::db::OpenLimits::default()).unwrap();
+ 
+         assert_eq!(decrypted_db.num_entries(), 1);
+ 
+@@ -275,7 +275,7 @@ mod kdbx4_tests {
+         let mut encrypted_db = Vec::new();
+         dump_kdbx4(&db, &db_key, &mut encrypted_db).unwrap();
+ 
+-        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key).unwrap();
++        let decrypted_db = parse_kdbx4(&encrypted_db, &db_key, &crate::db::OpenLimits::default()).unwrap();
+ 
+         dbg!(&db, &decrypted_db);
+ 
+diff --git a/src/format/kdbx4/parse.rs b/src/format/kdbx4/parse.rs
+index 47eb461..ad11912 100644
+--- a/src/format/kdbx4/parse.rs
++++ b/src/format/kdbx4/parse.rs
+@@ -8,7 +8,7 @@ use thiserror::Error;
+ use crate::{
+     config::{CompressionConfig, DatabaseConfig, InnerCipherConfig, KdfConfig, OuterCipherConfig},
+     crypt::{self, ciphers::Cipher},
+-    db::{Database, DatabaseFormatError, DatabaseOpenError, Value},
++    db::{Database, DatabaseFormatError, DatabaseOpenError, OpenLimits, Value},
+     format::{
+         hmac_block_stream,
+         kdbx4::{
+@@ -27,11 +27,17 @@ use super::KDBX4InnerHeader;
+ use crate::format::exactly;
+ 
+ /// Open, decrypt and parse a KeePass database from a source and key elements
+-pub(crate) fn parse_kdbx4(data: &[u8], db_key: &DatabaseKey) -> Result<Database, DatabaseOpenError> {
+-    let (config, header_attachments, mut inner_decryptor, xml) = decrypt_kdbx4(data, db_key)?;
++pub(crate) fn parse_kdbx4(
++    data: &[u8],
++    db_key: &DatabaseKey,
++    limits: &OpenLimits,
++) -> Result<Database, DatabaseOpenError> {
++    let (config, header_attachments, mut inner_decryptor, xml) = decrypt_kdbx4(data, db_key, limits)?;
+ 
+-    let mut db = crate::format::xml_db::parse_xml(&xml, &header_attachments, &mut *inner_decryptor)
+-        .map_err(|e| DatabaseOpenError::Format(DatabaseFormatError::Kdbx4(Kdbx4OpenError::Xml(e))))?;
++    let mut db = crate::format::xml_db::parse_xml(&xml, &header_attachments, &mut *inner_decryptor, limits)
++        .map_err(|e| {
++            e.into_open_error(|e| DatabaseOpenError::Format(DatabaseFormatError::Kdbx4(Kdbx4OpenError::Xml(e))))
++        })?;
+ 
+     db.config = config;
+ 
+@@ -43,6 +49,7 @@ pub(crate) fn parse_kdbx4(data: &[u8], db_key: &DatabaseKey) -> Result<Database,
+ pub(crate) fn decrypt_kdbx4(
+     data: &[u8],
+     db_key: &DatabaseKey,
++    limits: &OpenLimits,
+ ) -> Result<(DatabaseConfig, Vec<Value<Vec<u8>>>, Box<dyn Cipher>, Vec<u8>), DatabaseOpenError> {
+     let version = DatabaseVersion::parse(data)?;
+ 
+@@ -120,7 +127,7 @@ pub(crate) fn decrypt_kdbx4(
+     let payload = outer_header
+         .compression_config
+         .get_compression()
+-        .decompress(&payload_compressed)?;
++        .decompress(&payload_compressed, limits.max_payload_size())?;
+ 
+     // KDBX4 has inner header, too - parse it
+     let (header_attachments, inner_header, body_start) = parse_inner_header(&payload)
+diff --git a/src/format/xml_db/entry.rs b/src/format/xml_db/entry.rs
+index 9d86643..278a52c 100644
+--- a/src/format/xml_db/entry.rs
++++ b/src/format/xml_db/entry.rs
+@@ -262,6 +262,21 @@ pub enum UnprotectError {
+     /// the XML database contains two groups with the same UUID
+     #[error(transparent)]
+     DuplicateGroupId(#[from] crate::db::DuplicateGroupIdError),
++
++    /// a compressed attachment goes past a bound in [OpenLimits][crate::db::OpenLimits]
++    #[error(transparent)]
++    Limit(crate::db::LimitExceeded),
++}
++
++impl From<crate::compression::DecompressError> for UnprotectError {
++    fn from(error: crate::compression::DecompressError) -> Self {
++        match error {
++            crate::compression::DecompressError::Io(error) => UnprotectError::Io(error),
++            crate::compression::DecompressError::TooLarge { limit } => {
++                UnprotectError::Limit(crate::db::LimitExceeded::PayloadSize { limit })
++            }
++        }
++    }
+ }
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
+index 691d072..4960fef 100644
+--- a/src/format/xml_db/meta.rs
++++ b/src/format/xml_db/meta.rs
+@@ -217,6 +217,7 @@ impl Binary {
+     pub(crate) fn xml_to_db(
+         self,
+         inner_decryptor: &mut dyn crate::crypt::ciphers::Cipher,
++        limits: &crate::db::OpenLimits,
+     ) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
+         let mut data = base64_engine::STANDARD.decode(self.value)?;
+         let protected = self.protected.unwrap_or(false);
+@@ -227,7 +228,7 @@ impl Binary {
+ 
+         // A self-closing element carries no gzip stream even when marked Compressed.
+         if self.compressed.unwrap_or(false) && !data.is_empty() {
+-            data = crate::compression::GZipCompression.decompress(&data)?;
++            data = crate::compression::GZipCompression.decompress(&data, limits.max_payload_size())?;
+         }
+ 
+         let data = if protected {
+diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
+index 7cb135a..3698f94 100644
+--- a/src/format/xml_db/mod.rs
++++ b/src/format/xml_db/mod.rs
+@@ -22,7 +22,7 @@ use uuid::Uuid;
+ 
+ use crate::{
+     crypt::ciphers::Cipher,
+-    db::{GroupId, Value},
++    db::{DatabaseOpenError, GroupId, LimitExceeded, OpenLimits, Value},
+     format::xml_db::{
+         custom_serde::cs_opt_string, entry::UnprotectError, group::Group, meta::Meta, timestamp::Timestamp,
+     },
+@@ -34,9 +34,36 @@ pub fn parse_xml(
+     data: &[u8],
+     header_attachments: &[Value<Vec<u8>>],
+     inner_decryptor: &mut dyn Cipher,
++    limits: &OpenLimits,
+ ) -> Result<crate::db::Database, ParseXmlError> {
++    check_depth(data, limits.max_xml_depth())?;
+     let kdbx: KeePassFile = quick_xml::de::from_reader(data)?;
+-    Ok(kdbx.xml_to_db(inner_decryptor, header_attachments)?)
++    Ok(kdbx.xml_to_db(inner_decryptor, header_attachments, limits)?)
++}
++
++/// Refuse a document that nests deeper than `limit` elements.
++///
++/// Deserializing groups and their conversion to the database both recurse once per nesting
++/// level, so without a bound a deeply nested document overflows the stack, which aborts the
++/// process. This pass counts depth with a flat loop before either runs.
++fn check_depth(data: &[u8], limit: usize) -> Result<(), ParseXmlError> {
++    let too_deep = || ParseXmlError::Limit(LimitExceeded::XmlDepth { limit });
++    let mut reader = quick_xml::Reader::from_reader(data);
++    let mut depth: usize = 0;
++    loop {
++        match reader.read_event()? {
++            quick_xml::events::Event::Start(_) => {
++                depth += 1;
++                if depth > limit {
++                    return Err(too_deep());
++                }
++            }
++            quick_xml::events::Event::Empty(_) if depth >= limit => return Err(too_deep()),
++            quick_xml::events::Event::End(_) => depth = depth.saturating_sub(1),
++            quick_xml::events::Event::Eof => return Ok(()),
++            _ => {}
++        }
++    }
+ }
+ 
+ /// Errors that can occur during parsing of the inner XML database of a KDBX file
+@@ -47,12 +74,36 @@ pub enum ParseXmlError {
+     #[error("Error parsing XML inside KDBX: {0}")]
+     Xml(#[from] quick_xml::DeError),
+ 
++    /// Errors in the XML syntax, found while checking how deeply the document nests
++    #[error("Error reading XML inside KDBX: {0}")]
++    Syntax(#[from] quick_xml::Error),
++
++    /// The document goes past a bound in [OpenLimits][crate::db::OpenLimits]
++    #[error(transparent)]
++    Limit(LimitExceeded),
++
+     /// Errors related to unprotecting entries, such as decryption failures or unsupported
+     /// encryption methods.
+     #[error("Error unprotecting entry: {0}")]
+     Unprotect(#[from] UnprotectError),
+ }
+ 
++impl ParseXmlError {
++    /// This error as a [DatabaseOpenError]: a limit stays a limit, whatever the format, and every
++    /// other error is wrapped by `format`.
++    pub(crate) fn into_open_error(
++        self,
++        format: impl FnOnce(ParseXmlError) -> DatabaseOpenError,
++    ) -> DatabaseOpenError {
++        match self {
++            ParseXmlError::Limit(limit) | ParseXmlError::Unprotect(UnprotectError::Limit(limit)) => {
++                DatabaseOpenError::Limit(limit)
++            }
++            error => format(error),
++        }
++    }
++}
++
+ #[cfg(feature = "save_kdbx4")]
+ #[allow(clippy::type_complexity)]
+ pub fn to_xml(
+@@ -99,6 +150,7 @@ impl KeePassFile {
+         mut self,
+         inner_decryptor: &mut dyn Cipher,
+         header_attachments: &[Value<Vec<u8>>],
++        limits: &OpenLimits,
+     ) -> Result<crate::db::Database, UnprotectError> {
+         let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
+ 
+@@ -120,7 +172,7 @@ impl KeePassFile {
+                 // Entries point at the pool by the ID attribute (`<Value Ref="N"/>`),
+                 // so the attachment has to keep that ID.
+                 let id = crate::db::AttachmentId::new(binary.id);
+-                let data = binary.xml_to_db(inner_decryptor)?;
++                let data = binary.xml_to_db(inner_decryptor, limits)?;
+ 
+                 attachments.insert(
+                     id,
+@@ -331,7 +383,12 @@ mod tests {
+              </Group></Root></KeePassFile>",
+             history
+         );
+-        parse_xml(xml.as_bytes(), &[], &mut crate::crypt::ciphers::PlainCipher)
++        parse_xml(
++            xml.as_bytes(),
++            &[],
++            &mut crate::crypt::ciphers::PlainCipher,
++            &OpenLimits::default(),
++        )
+     }
+ 
+     #[test]
+@@ -348,8 +405,90 @@ mod tests {
+         assert_eq!(entry.get_title(), Some("current"));
+         let history = entry.history.as_ref().unwrap().get_entries();
+         assert_eq!(history.len(), 1);
+-        assert_eq!(history[0].get_title(), Some("older"));
+-        assert!(history[0].history.is_none());
++        let older = history.first().unwrap();
++        assert_eq!(older.get_title(), Some("older"));
++        assert!(older.history.is_none());
++    }
++
++    /// A database whose root group holds `depth` nested groups.
++    fn nested(depth: usize) -> String {
++        let group = "<Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID><Name>g</Name>";
++        format!(
++            "<KeePassFile><Meta></Meta><Root>{}{}</Root></KeePassFile>",
++            group.replace("AAAAAAAAAAAAAAAAAAAAAA==", "AQEBAQEBAQEBAQEBAQEBAQ=="),
++            (0..depth)
++                .map(|level| group.replace(
++                    "AAAAAAAAAAAAAAAAAAAAAA==",
++                    &base64_engine::STANDARD.encode(((level + 2) as u128).to_le_bytes())
++                ))
++                .collect::<String>()
++                + &"</Group>".repeat(depth + 1)
++        )
++    }
++
++    #[test]
++    fn nesting_up_to_the_default_limit_parses_on_a_small_stack() {
++        // Root, KeePassFile and the root group take three levels; each group and its name a
++        // fourth at the innermost.
++        let xml = nested(OpenLimits::DEFAULT_MAX_XML_DEPTH - 4);
++        let parsed = std::thread::Builder::new()
++            .stack_size(2 << 20)
++            .spawn(move || {
++                parse_xml(
++                    xml.as_bytes(),
++                    &[],
++                    &mut crate::crypt::ciphers::PlainCipher,
++                    &OpenLimits::default(),
++                )
++                .map(|db| db.num_groups())
++            })
++            .unwrap()
++            .join()
++            .unwrap();
++        assert_eq!(parsed.unwrap(), OpenLimits::DEFAULT_MAX_XML_DEPTH - 3);
++    }
++
++    #[test]
++    fn nesting_past_the_limit_is_refused_before_it_recurses() {
++        for (depth, limit) in [(100_000, OpenLimits::DEFAULT_MAX_XML_DEPTH), (10, 8)] {
++            let res = parse_xml(
++                nested(depth).as_bytes(),
++                &[],
++                &mut crate::crypt::ciphers::PlainCipher,
++                &OpenLimits::default().with_max_xml_depth(limit),
++            );
++            assert!(matches!(
++                res,
++                Err(ParseXmlError::Limit(LimitExceeded::XmlDepth { limit: l })) if l == limit
++            ));
++        }
++    }
++
++    #[test]
++    fn a_compressed_attachment_past_the_limit_is_refused() {
++        use std::io::Write;
++        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
++        gz.write_all(&[0; 4096]).unwrap();
++        let data = base64_engine::STANDARD.encode(gz.finish().unwrap());
++        let xml = format!(
++            "<KeePassFile><Meta><Binaries><Binary ID=\"0\" Compressed=\"True\">{}</Binary></Binaries></Meta>\
++             <Root><Group><UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID><Name>Root</Name></Group></Root></KeePassFile>",
++            data
++        );
++        let parse = |limit| {
++            parse_xml(
++                xml.as_bytes(),
++                &[],
++                &mut crate::crypt::ciphers::PlainCipher,
++                &OpenLimits::default().with_max_payload_size(limit),
++            )
++        };
++        assert!(parse(4096).is_ok());
++        let error = parse(4095).unwrap_err();
++        assert!(matches!(
++            error.into_open_error(|_| DatabaseOpenError::UnsupportedVersion),
++            DatabaseOpenError::Limit(LimitExceeded::PayloadSize { limit: 4095 })
++        ));
+     }
+ 
+     #[test]
+@@ -412,7 +551,7 @@ mod tests {
+             </Root>
+         </KeePassFile>"#;
+         let mut cipher = crate::config::InnerCipherConfig::Plain.get_cipher(&[]).unwrap();
+-        let db = parse_xml(xml.as_bytes(), &[], &mut *cipher).unwrap();
++        let db = parse_xml(xml.as_bytes(), &[], &mut *cipher, &OpenLimits::default()).unwrap();
+         let kdbx = KeePassFile::db_to_xml(&db, &mut *cipher).unwrap();
+         let xml = quick_xml::se::to_string_with_root("DeletedObjects", &kdbx.root.deleted_objects).unwrap();
+         assert!(xml.contains("<DeletionTime>io8Y4g4AAAA=</DeletionTime>"));
+diff --git a/tests/broken_files.rs b/tests/broken_files.rs
+index 947424c..0936677 100644
+--- a/tests/broken_files.rs
++++ b/tests/broken_files.rs
+@@ -159,6 +159,32 @@ fn mutation_keyfile_mismatch() {
+     );
+ }
+ 
++#[test]
++fn payload_past_the_limit_is_refused() {
++    let combo = combo_by_label("aes256+gz+inner-chacha20+aeskdf");
++    let mut db = combo.minimal_database();
++    db.root_mut().add_entry().edit(|e| {
++        // gzip shrinks this to a few hundred bytes; decompressed it is 1 MiB.
++        e.set_unprotected(keepass::db::fields::NOTES, "a".repeat(1 << 20));
++    });
++    let blob = common::save_to_vec(&db, combo.get_key());
++    assert!(blob.len() < 64 * 1024);
++
++    let limits = keepass::db::OpenLimits::default().with_max_payload_size(512 * 1024);
++    let res = Database::parse_with_limits(&blob, combo.get_key(), limits);
++    assert!(
++        matches!(
++            res,
++            Err(DatabaseOpenError::Limit(
++                keepass::error::LimitExceeded::PayloadSize { limit: 524288 }
++            ))
++        ),
++        "unexpected result: {:?}",
++        res
++    );
++    assert!(Database::parse(&blob, combo.get_key()).is_ok());
++}
++
+ fn locate_header_end(blob: &[u8]) -> Option<usize> {
+     let mut off = 12usize;
+     while off + 5 <= blob.len() {
+-- 
+2.39.5 (Apple Git-154)
+

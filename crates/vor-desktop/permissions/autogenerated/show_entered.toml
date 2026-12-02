@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-show-entered"
+description = "Enables the show_entered command without any pre-configured scope."
+commands.allow = ["show_entered"]
+
+[[permission]]
+identifier = "deny-show-entered"
+description = "Denies the show_entered command without any pre-configured scope."
+commands.deny = ["show_entered"]

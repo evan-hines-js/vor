@@ -1,0 +1,618 @@
+
+# cargo-vet audits file
+
+[[audits.anyhow]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.0.104 -> 1.0.105"
+notes = """
+BoxedError vtable now unwraps its already boxed inner error when reallocating,
+preserving downcast identity; cast is installed only for matching BoxedError layout.
+Own construction uses NonNull::from(Box::leak) with same ownership as prior
+Box::into_raw. ensure macro uses qualified Err. Build script and runtime dependencies
+unchanged; tests cover boxed downcast and no-prelude macro use. This is an AI-
+assisted delta source review, not a full-crate audit or proof of application/platform
+test success. The existing baseline exemption is retained.
+"""
+
+[[audits.bstr]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.13.1 -> 1.14.0"
+notes = """
+Reviewed the published manifest and Rust delta: no runtime code changes;
+Unicode segmentation DFA data is regenerated. All packaged binary tables
+match the upstream release tag. Regenerated all five changed sparse tables
+from that tag's source rules using regex-automata 0.4.19 and regex-syntax
+0.8.12. Three match byte-for-byte; all five pass complete reachable paired
+state comparison of match, pattern and quit behavior over every byte and
+EOI transition from every anchored lookbehind context. Both supplied endian
+encodings match serialization of the safely deserialized tables. The 46
+upstream library tests pass with the excluded Unicode fixtures restored
+from the release tag. These fixtures are Unicode 14 and do not establish
+complete conformance to newer Unicode versions. No new runtime dependency,
+build script or unsafe code. AI-assisted delta review over the retained
+1.13.1 baseline exemption, not a full audit of the original implementation.
+"""
+
+[[audits.bumpalo]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "3.20.3 -> 3.20.4"
+notes = """
+Zero-sized allocations now return a nonzero properly aligned dangling pointer without
+touching the shared EMPTY_CHUNK footer, removing a multithreaded race. Equal-size grow
+returns the original allocation before calling the new ZST path. No dependency/build
+changes. Published changelog labels this a security fix GHSA-j7wg-xg3h-2pr6. This is
+an AI-assisted delta source review, not a full-crate audit or proof of
+application/platform test success. Existing imported audit or publisher coverage for
+the baseline is retained.
+"""
+
+[[audits.bytes]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.12.1 -> 1.12.2"
+notes = """
+Signed reads reuse checked unsigned reads and sign extension; chained vectored reads
+retain source order. Empty truncate releases shared storage while retaining only an
+empty view. Unsafe write fast paths reserve before initialization and length updates.
+Vec-backed extension consumes only spare capacity, retains offset, and handles a non-
+fused iterator. Writer preserves partial-write/WriteZero behavior. Reviewed
+split/offset/empty/tail tests. Optional serde minimum increases within the already
+selected version; no new runtime dependency or I/O. Delta review only; baseline
+remains exempt. This is an AI-assisted delta source review, not a full-crate audit or
+proof of application/platform test success. The existing baseline exemption is
+retained.
+"""
+
+[[audits.cc]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.11.2 -> 1.11.3"
+notes = """
+Documentation and package-version/formatter configuration only. Explains MSVC archiver
+arguments and Command Debug environment exposure. No executable Rust logic or
+dependency changes; existing build behavior remains. Delta over existing baseline
+exemption. This is an AI-assisted delta source review, not a full-crate audit or proof
+of application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.cookie]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.18.2 -> 0.18.3"
+notes = """
+Reviewed the complete published-package delta. The only Rust change replaces
+thread_rng with rand::rngs::OsRng when filling a private cookie's AES-GCM nonce,
+fixing RUSTSEC-2026-0594: forked processes no longer reuse buffered RNG output.
+The nonce length, encryption, and existing failure-on-entropy-error behavior
+are unchanged. No new dependency, unsafe code, build script, or network access
+is introduced. This is a delta review; the existing 0.18.2 exemption remains
+the unaudited baseline, not a claim of a full crate audit.
+"""
+
+[[audits.filetime]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.2.29 -> 0.2.30"
+notes = """
+New build script executes only RUSTC --version and selects rust_199 cfg at minor >=99;
+no network or file write. Uses standard metadata getters, retaining fallibility
+assumptions for access/modification time. Rust >=1.99 delegates path timestamp setters
+to std, retaining separate symlink nofollow semantics; pinned1.98 uses prior
+open/set_times implementations. Negative seconds use unsigned_abs to handle i64::MIN.
+No runtime dependency or unsafe-code additions; readonly/timestamp regression added.
+This is an AI-assisted delta source review, not a full-crate audit or proof of
+application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.form_urlencoded]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+notes = """
+Reviewed the complete published-package delta. The only Rust change clamps
+Serializer::for_suffix's start position to the existing target length instead
+of panicking when it exceeds that length. No new unsafe code, I/O, build script,
+or dependency is introduced. The percent-encoding lower bound moves to 2.3.2,
+already selected by the application. This is a delta review, not a full audit
+of the previously accepted version.
+"""
+
+[[audits.hashbrown]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.17.1 -> 0.17.2"
+notes = """
+Probe arithmetic now wraps before the existing mask, avoiding debug overflow.
+into_allocation uses ManuallyDrop then moves allocator exactly once; empty unallocated
+tables now drop allocator, allocated tables transfer it. ZST pointer shims use strict-
+provenance APIs at existing nonzero/aligned addresses. cfg selector preserves first
+matching target, extends SIMD Miri coverage, and adds no runtime dispatch. Generalizes
+allocator bounds and adds OccupiedEntry::into_ref with parent-set lifetime. No
+dependencies or build scripts added; tests cover empty allocator drop and set entry
+lifetimes. This is an AI-assisted delta source review, not a full-crate audit or proof
+of application/platform test success. Existing imported audit or publisher coverage
+for the baseline is retained.
+"""
+
+[[audits.hyper]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.12.0 -> 1.13.0"
+notes = """
+Reviewed the complete published source and manifest delta. HTTP/1 rejects
+bare LF in trailers, removes Content-Length when Transfer-Encoding is
+present, reports short final bodies as write-aborted, and preserves upgrade
+headers for 101 responses. Dispatch consumes one readiness grant per request
+and drains in-flight envelopes before completing shutdown, retaining the
+original result while draining yields. HTTP/2 HEAD responses have zero body
+size hints; all Connection header values are removed; invalid CONNECT bodies
+reset their stream without ending the connection. No new runtime dependency,
+build script or unsafe block. Upstream library tests with full features:
+131 passed, six ignored. AI-assisted delta review over the retained 1.12.0
+baseline exemption; this does not independently audit the entire HTTP stack.
+"""
+
+[[audits.landlock]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.4.7 -> 0.4.8"
+notes = """
+Adds ABI10 UDP and opt-in quiet audit masks. Empty defaults remain empty; quiet masks
+must be subsets of handled categories; requested masks resolve by ABI intersection and
+compatibility errors retain hard/soft/best-effort states. Rules default quiet=false,
+flags=0; older kernels receive zero extended attributes. PathFd now calls libc::open
+with O_PATH|O_CLOEXEC, rejects interior NUL, retries EINTR and owns successful fd
+once, fixing musl custom_flags masking. No dependencies/build script changes. Source
+review is a delta over the existing exemption, not proof of Linux runtime behavior.
+This is an AI-assisted delta source review, not a full-crate audit or proof of
+application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.mio]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.2.4 -> 1.2.5"
+notes = """
+Windows named pipes use per-operation owned buffers and Arc lifetimes until IOCP
+completion. Matching operation IDs prevent canceled completions crossing
+disconnect/reconnect; callbacks serialize state and recycle only after completion.
+Partial writes resubmit remaining bytes, zero writes report WriteZero. Registration
+stores completion port only after successful handle association; posted events acquire
+reference before posting and release on failed post. Buffer pooling bounded. Unix
+changes add Emscripten cfg support and correct BSD user-event readability. libc
+minimum rises within compatible series. Source delta review only, not native Windows
+runtime proof; baseline exemption retained. This is an AI-assisted delta source
+review, not a full-crate audit or proof of application/platform test success. The
+existing baseline exemption is retained.
+"""
+
+[[audits.notify-types]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.3.0 -> 2.3.1"
+notes = """
+Adds non_exhaustive to DebouncedEventBatch and corrects default event-mask
+documentation. Runtime logic, dependencies and build behavior unchanged. This is an
+AI-assisted delta source review, not a full-crate audit or proof of
+application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.pin-project]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.1.13 -> 1.2.0"
+notes = """
+Reviewed the published runtime, manifest and executable-test delta. The library
+adds a qualified Sized reexport and requires separately reviewed
+pin-project-internal 1.2.0. Generated projection snapshots were checked to
+change only the ?Sized Drop guard. New slice and trait-object compile-fail
+cases reject ordinary Drop implementations. Four existing diagnostic tests
+move to a disabled directory because their diagnostic ordering is unstable;
+the diagnostic text snapshots were not exhaustively reviewed. No runtime
+projection implementation changes. This is an AI-assisted delta source
+review, not a full-crate audit or evidence that Vor's platform tests pass.
+The existing 1.1.13 exemption remains the baseline.
+"""
+
+[[audits.pin-project-internal]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.1.13 -> 1.2.0"
+notes = """
+Drop conflict blanket impl now includes ?Sized to prevent custom Drop on always-
+unsized pinned fields. Remaining runtime changes adapt to syn3 AST: typed receivers,
+Safety enum, trait tuple, explicit Type/GenericParam variants and empty where
+attributes. Validation still requires Pin<&mut Self>; generated drop remains unsafe
+internal PinnedDrop. Verified existing Cargo.lock already contains syn3.0.10 and
+supply-chain/config.toml retains its safe-to-deploy baseline exemption; no new syn
+version is introduced by this delta. This is an AI-assisted delta source review, not a
+full-crate audit or proof of application/platform test success. The existing baseline
+exemption is retained.
+"""
+
+[[audits.pin-project-lite]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.2.17 -> 0.2.18"
+notes = """
+MustNotImplDrop blanket implementation now includes ?Sized, closing the custom-Drop
+loophole for always-unsized pinned structs; new fully qualified Sized reexport avoids
+caller shadowing. Compile-fail slice and trait-object regressions and expanded
+snapshots updated. No runtime projection or dependency/build changes. This is an AI-
+assisted delta source review, not a full-crate audit or proof of application/platform
+test success. The existing baseline exemption is retained.
+"""
+
+[[audits.plist]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.10.3 -> 1.10.4"
+notes = """
+ASCII unquoted strings stop at newline; a non-comment slash retains the leading slash
+rather than duplicating the following character. Two regressions added. No dependency,
+build, or unsafe-code additions. Complete published delta reviewed; baseline exemption
+retained. This is an AI-assisted delta source review, not a full-crate audit or proof
+of application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.rand]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.10.3 -> 0.10.4"
+notes = """
+Custom UniformDuration deserialization validates offset, carry overflow, Large sampler
+maximum and non-degenerate seconds range before sampling. Existing constructors use
+the same UniformInt sampler directly instead of its wrapper. Added malformed-state and
+narrow-range regressions. StdRng rename retains ChaCha12Rng and seeding behavior;
+remaining RNG changes are fork/snapshot documentation. No new dependencies, unsafe
+code, I/O or entropy source changes. This is an AI-assisted delta source review, not a
+full-crate audit or proof of application/platform test success. Existing imported
+audit or publisher coverage for the baseline is retained.
+"""
+
+[[audits.regex-syntax]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.8.11 -> 0.8.12"
+notes = """
+Parser resets capture index/names/scratch before reuse. Position Ord now compares all
+fields consistently with Eq. Interval canonicalization merges sorted ranges in place
+using disjoint slices and truncates at final write position. Common-prefix lifting
+excludes repetitions/captures to preserve leftmost-first matching. No unsafe code or
+dependency/build changes. This is an AI-assisted delta source review, not a full-
+crate audit or proof of application/platform test success. The existing baseline
+exemption is retained.
+"""
+
+[[audits.region]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "4.0.1 -> 4.0.2"
+notes = """
+All changed lines in 12 Rust source files are comments/rustdoc; manifest changes only
+package version. No executable runtime, dependency, or build changes. Documentation
+clarifies allocation ownership, guard lifetime and platform semantics. This is an AI-
+assisted delta source review, not a full-crate audit or proof of application/platform
+test success. The existing baseline exemption is retained.
+"""
+
+[[audits.serde_with]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "3.24.0 -> 3.25.0"
+notes = """
+Reviewed the published source and manifest delta. Adds optional jiff_1
+adapters and corresponding schema implementations. The adapter and tests
+are identical to existing jiff_0_2 versions after explicit crate/type/method
+renames (ZonedDateTime and to_zoned_datetime) and documentation changes.
+Existing duration helpers only broaden feature gates. Vor enables alloc,
+default, macros and std; the new Jiff integration is not enabled. No change
+to executable serialization logic for that feature set. The paired macros
+update is reviewed separately. Cargo metadata still includes Jiff 1 in the
+resolved graph, and cargo vet requires its own dependency coverage. This
+update remains unapplied pending that coverage; this review does not audit
+Jiff itself. AI-assisted
+delta review over the retained 3.24.0 baseline exemption.
+"""
+
+[[audits.serde_with_macros]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "3.24.0 -> 3.25.0"
+notes = """
+Complete published delta reviewed: version and documentation URLs update,
+plus correction of a lint name. No executable macro, runtime dependency or
+build-script changes. AI-assisted delta review over the retained 3.24.0
+baseline exemption.
+"""
+
+[[audits.smallvec]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.16.5 -> 1.16.6"
+notes = """
+Runtime implementation unchanged after formatting normalization. Test vec! calls
+qualified as alloc::vec!. Package changes repository/homepage and include-to-exclude
+packaging; build=false remains and no dependency changes. Delta review over existing
+exemption. This is an AI-assisted delta source review, not a full-crate audit or proof
+of application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.tauri]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.12.5 -> 2.12.7"
+notes = """
+Event emission snapshots webviews and handler IDs and releases both mutexes
+before evaluating JavaScript, avoiding main-thread reentry deadlocks. Existing
+target filtering remains in the snapshot step. macOS restart adds the
+background-open flag; the dev proxy preserves percent encoding rather than
+decoding the path again. Manifest scopes heck to mobile and retains tauri-
+build as a never-built resolution constraint. Reviewed the complete bundled
+JavaScript delta: mock event emission snapshots listeners and supplies IDs,
+unlisten uses eventId, and scale-change callbacks wrap size as PhysicalSize. A
+probe using the full published bundles fails against the old event
+implementation and passes event once/unlisten plus size conversion against the
+new bundle. Native callback concurrency and platform behavior still require
+application validation.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-build]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.7.4 -> 2.7.6"
+notes = """
+Runtime and build implementation source is unchanged. Documentation adds the
+Common Controls v6 dependency to the administrator-manifest example; it does
+not change generated application privileges. Manifest raises the reviewed
+Tauri codegen/utils minimums and adds an unused-dependency lint.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-codegen]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.7.4 -> 2.7.6"
+notes = """
+Executable source is unchanged. Manifest raises tauri-utils and sha2
+requirements and adds an unused-dependency lint. sha2 0.11.1 and its digest
+branch already exist in the application lockfile with baseline coverage; this
+is not an audit of that cryptographic implementation.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-macros]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.7.4 -> 2.7.6"
+notes = """
+Procedural macro source is unchanged. Manifest raises the reviewed Tauri
+codegen/utils minimums and adds an unused-dependency lint.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-plugin]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.7.2 -> 2.7.4"
+notes = """
+Executable source is unchanged. Only package version, dependency changelog,
+the reviewed tauri-utils minimum and unused-dependency lint change.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-runtime]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.12.2 -> 2.12.4"
+notes = """
+WindowConfig conversion now copies its existing optional data_store_identifier
+to WebviewAttributes. Other executable source is unchanged. Manifest raises
+the reviewed tauri-utils minimum and adds an unused-dependency lint. Platform
+data-store behavior still requires native application validation.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-runtime-wry]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.12.3 -> 2.12.5"
+notes = """
+Dispatcher window IDs are copied through a helper that releases the mutex
+before synchronous dispatch, avoiding holding it across main-thread callbacks.
+Empty new-window URLs become about:blank and still pass through the configured
+application handler; other malformed URLs remain denied. Windows shadow hit-
+testing checks the actual top-strip coordinates and otherwise returns
+HTTRANSPARENT; two native Windows tests cover boundaries and negative
+positions but were not executed here. GTK resize handling only starts on
+TouchBegin, avoiding reused compositor serials. No new unsafe production
+operations or unrelated dependencies. Native Windows and Linux execution
+remain outstanding; source review does not establish those results.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.tauri-utils]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.10.2 -> 2.10.4"
+notes = """
+Color parsing trims before prefix removal and validates ASCII hex digits
+before byte slicing, rejecting Unicode and signed-byte forms without panics.
+MIME inference lowercases suffixes and prefers known text extensions over
+binary-content guesses; binary types retain content inference. Resource
+normalization preserves Windows drive prefixes and root components. ACL schema
+removes a redundant clone; config parsers gain inline hints; remaining changes
+are documentation and lint metadata. All 65 upstream all-feature library tests
+pass on macOS, including color, MIME and resource mapping regressions. Windows
+drive-prefix execution and other platform behavior remain untested.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application/platform success.
+"""
+
+[[audits.toml]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.2.1+spec-1.1.0 -> 1.2.2+spec-1.1.0"
+notes = """
+Only the package version and minimum toml_parser version change. Runtime
+source is unchanged. The parser 1.1.6 delta is reviewed separately.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application test success.
+"""
+
+[[audits.toml_edit]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.25.19+spec-1.1.0 -> 0.25.20+spec-1.1.0"
+notes = """
+Only the package version and minimum toml_parser version change. Runtime
+source is unchanged. The parser 1.1.6 delta is reviewed separately.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application test success.
+"""
+
+[[audits.toml_parser]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.1.5+spec-1.1.0 -> 1.1.6+spec-1.1.0"
+notes = """
+Recovery now returns a matching delimiter span to its caller instead of
+emitting a close event itself. Rejected array/table opens emit the
+corresponding close only when a matching delimiter is found; unexpected nested
+values emit an error instead, avoiding decrementing recursion depth for an
+open event that never occurred. Existing token iteration and saturating
+nested-delimiter counters are retained. No new unsafe code, dependencies or
+build scripts. All 30 published library tests pass with all features,
+including ten recursion-accounting regressions. This does not claim complete
+malformed-input conformance beyond those tests.
+AI-assisted published-source delta review over existing baseline coverage,
+not an independent full-crate audit or proof of application test success.
+"""
+
+[[audits.url]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.5.8 -> 2.5.9"
+notes = """
+Reviewed the complete published Rust and manifest delta. Blob origins recurse
+only for http/https/file inner URLs, bounding origin recursion and resolving
+RUSTSEC-2026-0592. Reviewed path encoding (including caret), special/non-special
+port backslash handling, file-host retention, and path-root shortening changes.
+The slash search is restricted to the path and guards the empty/root path;
+other iterator/filter edits preserve their previous branching. No new unsafe
+code, build script, or I/O is added. form_urlencoded moves to separately reviewed
+1.2.3. Upstream unit suite: 70 passed, including 10,000 nested blob prefixes,
+file-root double dots, encoding and invalid-port regressions. This is a delta
+review; the base 2.5.8 remains covered by its existing exemption, not a full audit.
+"""
+
+[[audits.uuid]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.29.2 -> 1.29.3"
+notes = """
+Serde Uuid accepts strings, 16-byte buffers and exact-length sequences; formatted
+adapters now reject byte/sequence forms and accept strings only. Oversize sequence
+errors consume remaining elements without allocating, with linear work. Parser
+diagnostic fixes group bounds and carries static error messages. V1 context replaces
+atomic crate with core AtomicU16 preserving AcqRel increments; non-atomic targets use
+non-Sync Cell with wrapping increment. Removes atomic dependency; no added build
+scripts. Complete published delta reviewed; compatibility tests required; baseline
+exemption retained. This is an AI-assisted delta source review, not a full-crate audit
+or proof of application/platform test success. The existing baseline exemption is
+retained.
+"""
+
+[[audits.walkdir]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "2.5.0 -> 2.5.1"
+notes = """
+With follow_links, seeds ancestor detection with canonical root parents, rejecting
+links back to an ancestor outside the original root. Seed entries remain below walk
+stack entries as traversal pops. Windows parent handles are bounded by root depth;
+canonicalization or opening failures skip those entries. Other external symlinks
+remain followable. No new dependencies or build scripts. Complete published delta
+reviewed; baseline exemption retained. This is an AI-assisted delta source review, not
+a full-crate audit or proof of application/platform test success. The existing
+baseline exemption is retained.
+"""
+
+[[audits.xxhash-rust]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.8.19 -> 0.8.21"
+notes = """
+XXH32 streaming compares full usize input length before narrowing, preventing >4GiB
+lengths from selecting short-buffer copy; mem_size stays below CHUNK_SIZE across
+updates and total_len intentionally wraps. SecretInput requires unsafe ValidAsRef
+instead of arbitrary safe AsRef, preventing safe stateful implementations from
+changing validated length; supplied slice/array implementations have stable lengths.
+Unsafe trait contract documentation is underspecified; external implementers must
+preserve validated slice length. No runtime dependencies/build scripts added. Large
+allocation regression is separately feature-gated; not executed during review. This is
+an AI-assisted delta source review, not a full-crate audit or proof of
+application/platform test success. The existing baseline exemption is retained.
+"""
+
+[[audits.zerocopy]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.8.63 -> 0.8.64"
+notes = """
+Reviewed runtime, manifest and executable-test changes. Unchecked sizing
+relies on KnownLayout and pointer allocation invariants. Prefix/suffix casts
+validate layout and alignment before splitting stable ByteSlice storage;
+alignment errors retain the whole original source. Allocation validates
+metadata and size bounds, handles zero-sized values with aligned dangling
+pointers, and preserves allocator identity when constructing boxes. The
+Wrapping adapter preserves layout. Custom Allocator support is gated to
+Rust 1.100+. Low-level unsafe metadata APIs require the matching layout kind;
+their wrong-kind branches use unreachable_unchecked. Upstream alloc/derive
+library tests: 160 pass on the project compiler and 164 on the pinned fuzz
+compiler, including custom-allocator tests. Derive source reviewed separately.
+Generated assembly and diagnostic text snapshots were not exhaustively
+reviewed. AI-assisted delta review over the retained 0.8.63 exemption, not an
+independent audit of all pre-existing unsafe code or a Kani/Miri proof run.
+"""
+
+[[audits.zerocopy-derive]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.8.63 -> 0.8.64"
+notes = """
+Procedural macro source files are byte-identical. Manifest package version
+changes; dependencies and build behavior do not. Two UI test source files
+remove stable-only expected-error comments for packed aligned fields; test
+logic does not change. Diagnostic snapshots change with compiler output and
+were not exhaustively reviewed. AI-assisted executable-source delta review
+over the retained 0.8.63 baseline exemption.
+"""
+
+[[audits.zeroize]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = """
+Bulk fills use the existing non-pure readonly asm barrier on supported architectures;
+other architectures retain volatile chunk/tail writes. Chunk views preserve element
+alignment and bounded disjoint ranges. MaybeUninit and flat-pointer byte paths
+initialize memory before byte references; zero-sized flat types return before null-
+pointer use. Option restores a valid discriminant after wiping. No new runtime
+dependency, build script, I/O or telemetry. Rerun production memory canaries after
+upgrade; this is a delta review over existing imported audit coverage. This is an
+AI-assisted delta source review, not a full-crate audit or proof of
+application/platform test success. Existing imported audit or publisher coverage for
+the baseline is retained.
+"""

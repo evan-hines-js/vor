@@ -1,0 +1,15 @@
+{
+  "world": "memory",
+  "seed": 3,
+  "status": "fixed",
+  "violation": "Leak { canary: EntryNote, phase: Revealed }",
+  "actions": [
+    "Create",
+    "AddEntry",
+    {
+      "Reveal": {
+        "entry": 161
+      }
+    }
+  ]
+}

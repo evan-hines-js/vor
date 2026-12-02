@@ -1,0 +1,340 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Let an embedder wait for every key writer of a service
+
+Add KeyWriterScope, the lifetime of every service task that can
+write to its key manager: the introduction-point manager, the
+publisher and its uploads. The scope is passed to the service
+builder before launch, so tasks of a partially failed launch are
+tracked too, and KeyWritersShutdown observes when all of them have
+ended. An embedder that restarts a client on the same keystore
+waits for it before exposing the new client. Holding an extra clone
+can delay shutdown, never fake it. Pairs with arti-client 0008.
+---
+ crates/tor-hsservice/src/ipt_mgr.rs         | 20 +++++--
+ crates/tor-hsservice/src/lib.rs             | 61 ++++++++++++++++++++-
+ crates/tor-hsservice/src/publish.rs         | 29 +++++++---
+ crates/tor-hsservice/src/publish/reactor.rs |  6 +-
+ 4 files changed, 99 insertions(+), 17 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/ipt_mgr.rs b/crates/tor-hsservice/src/ipt_mgr.rs
+index b3bf205..60ed41c 100644
+--- a/crates/tor-hsservice/src/ipt_mgr.rs
++++ b/crates/tor-hsservice/src/ipt_mgr.rs
+@@ -9,9 +9,9 @@ use rand::RngExt;
+ 
+ use crate::{internal_prelude::*, replay::OpenReplayLogError};
+ 
++use tor_relay_selection::{RelayExclusion, RelaySelector, RelayUsage};
+ use IptStatusStatus as ISS;
+ use TrackedStatus as TS;
+-use tor_relay_selection::{RelayExclusion, RelaySelector, RelayUsage};
+ 
+ mod persist;
+ pub(crate) use persist::IptStorageHandle;
+@@ -34,6 +34,8 @@ const IPT_PUBLISH_CERTAIN: Duration = IPT_PUBLISH_UNCERTAIN;
+ #[derive(Educe)]
+ #[educe(Debug(bound))]
+ pub(crate) struct IptManager<R, M> {
++    /// Covers synchronous key generation and the manager task.
++    key_writers: crate::KeyWriterScope,
+     /// Immutable contents
+     imm: Immutable<R>,
+ 
+@@ -654,11 +656,21 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
+             ipt_removal_cleanup_needed: false,
+             runtime: PhantomData,
+         };
+-        let mgr = IptManager { imm, state };
++        let mgr = IptManager {
++            imm,
++            state,
++            key_writers: Default::default(),
++        };
+ 
+         Ok(mgr)
+     }
+ 
++    /// Track this manager before any background task starts.
++    pub(crate) fn with_key_writers(mut self, scope: crate::KeyWriterScope) -> Self {
++        self.key_writers = scope;
++        self
++    }
++
+     /// Send the IPT manager off to run and establish intro points
+     pub(crate) fn launch_background_tasks(
+         mut self,
+@@ -1802,14 +1814,14 @@ mod test {
+     use crate::ipt_establish::GoodIptDetails;
+     use crate::status::{OnionServiceStatus, StatusSender};
+     use crate::test::create_keymgr;
+-    use tor_persist::state_dir::StateDirectory;
+     use rand::SeedableRng as _;
+     use slotmap_careful::DenseSlotMap;
+     use std::collections::BTreeMap;
+     use std::sync::Mutex;
+-    use test_temp_dir::{TestTempDir, test_temp_dir};
++    use test_temp_dir::{test_temp_dir, TestTempDir};
+     use tor_basic_utils::test_rng::TestingRng;
+     use tor_netdir::testprovider::TestNetDirProvider;
++    use tor_persist::state_dir::StateDirectory;
+     use tor_rtmock::MockRuntime;
+     use tracing_test::traced_test;
+     use walkdir::WalkDir;
+diff --git a/crates/tor-hsservice/src/lib.rs b/crates/tor-hsservice/src/lib.rs
+index 4534db7..62fdc73 100644
+--- a/crates/tor-hsservice/src/lib.rs
++++ b/crates/tor-hsservice/src/lib.rs
+@@ -250,6 +250,55 @@ impl From<oneshot::Canceled> for ShutdownStatus {
+     }
+ }
+ 
++/// Lifetime of every service task that can write to its key manager.
++/// Pass this into the service builder before launch, so failed partial launches
++/// are tracked too. Holding an extra clone can delay shutdown, never fake it.
++#[derive(Clone, Debug)]
++pub struct KeyWriterScope {
++    owners: Arc<oneshot::Sender<()>>,
++    ended: futures::future::Shared<oneshot::Receiver<()>>,
++}
++
++impl Default for KeyWriterScope {
++    fn default() -> Self {
++        use futures::FutureExt;
++        let (end, ended) = oneshot::channel();
++        Self {
++            owners: Arc::new(end),
++            ended: ended.shared(),
++        }
++    }
++}
++
++/// Observation only: completion cannot be signalled by callers.
++#[derive(Clone, Debug)]
++pub struct KeyWritersShutdown {
++    owners: std::sync::Weak<oneshot::Sender<()>>,
++    ended: futures::future::Shared<oneshot::Receiver<()>>,
++}
++
++impl KeyWriterScope {
++    /// Observe all owners, including workers from a partially failed launch.
++    pub fn shutdown(&self) -> KeyWritersShutdown {
++        KeyWritersShutdown {
++            owners: Arc::downgrade(&self.owners),
++            ended: self.ended.clone(),
++        }
++    }
++}
++
++impl KeyWritersShutdown {
++    /// All key-writing workers and the launch scope have been dropped.
++    pub fn is_finished(&self) -> bool {
++        self.owners.strong_count() == 0
++    }
++
++    /// Wait until all key writers, including partial launches, have stopped.
++    pub async fn finished(&self) {
++        let _ = self.ended.clone().await;
++    }
++}
++
+ /// A handle to an instance of an onion service.
+ ///
+ /// To construct an `OnionService`, use [`OnionServiceBuilder`].
+@@ -261,6 +310,9 @@ impl From<oneshot::Canceled> for ShutdownStatus {
+ #[derive(Builder)]
+ #[builder(build_fn(private, name = "build_unvalidated", error = "FatalError"))]
+ pub struct OnionService {
++    /// Lifetime shared by every key-writing worker.
++    #[builder(default)]
++    key_writers: KeyWriterScope,
+     /// The current configuration.
+     config: OnionServiceConfig,
+     /// The key manager, used for accessing the underlying key stores.
+@@ -297,6 +349,7 @@ impl OnionService {
+         R: Runtime,
+     {
+         let OnionService {
++            key_writers,
+             config,
+             keymgr,
+             state_dir,
+@@ -382,7 +435,8 @@ impl OnionService {
+             },
+             keymgr.clone(),
+             status_tx.clone().into(),
+-        )?;
++        )?
++        .with_key_writers(key_writers.clone());
+ 
+         let bad_hsdescs_dir = state_handle
+             .raw_subdir("bad_hsdescs")
+@@ -401,7 +455,8 @@ impl OnionService {
+             pow_manager.clone(),
+             publisher_update_rx,
+             bad_hsdescs_dir,
+-        );
++        )
++        .with_key_writers(key_writers);
+ 
+         let svc = Arc::new(RunningOnionService {
+             nickname,
+@@ -822,7 +877,7 @@ pub(crate) mod test {
+     use std::path::Path;
+ 
+     use fs_mistrust::Mistrust;
+-    use test_temp_dir::{TestTempDir, TestTempDirGuard, test_temp_dir};
++    use test_temp_dir::{test_temp_dir, TestTempDir, TestTempDirGuard};
+ 
+     use tor_basic_utils::test_rng::testing_rng;
+     use tor_keymgr::{ArtiNativeKeystore, KeyMgrBuilder};
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 9b6747d..48d1a60 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -12,16 +12,16 @@ use crate::internal_prelude::*;
+ use crate::pow::PowManager;
+ 
+ use backoff::{BackoffError, BackoffSchedule, RetriableError, Runner};
+-use descriptor::{DescriptorStatus, VersionedDescriptor, build_sign};
+-use reactor::Reactor;
++use descriptor::{build_sign, DescriptorStatus, VersionedDescriptor};
+ use reactor::read_blind_id_keypair;
++use reactor::Reactor;
+ use reupload_timer::ReuploadTimer;
+ 
+ use tor_config_path::CfgPathResolver;
+ use tor_persist::state_dir::InstanceRawSubdir;
+ 
+ pub use reactor::UploadError;
+-pub(crate) use reactor::{Mockable, OVERALL_UPLOAD_TIMEOUT, Real};
++pub(crate) use reactor::{Mockable, Real, OVERALL_UPLOAD_TIMEOUT};
+ 
+ /// A handle for the Hsdir Publisher for an onion service.
+ ///
+@@ -30,6 +30,8 @@ pub(crate) use reactor::{Mockable, OVERALL_UPLOAD_TIMEOUT, Real};
+ /// up-to-date.
+ #[must_use = "If you don't call launch() on the publisher, it won't publish any descriptors."]
+ pub(crate) struct Publisher<R: Runtime, M: Mockable> {
++    /// Covers the reactor and every upload child sharing its immutable state.
++    key_writers: crate::KeyWriterScope,
+     /// The runtime.
+     runtime: R,
+     /// The service for which we're publishing descriptors.
+@@ -90,6 +92,7 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+     ) -> Self {
+         let config = config_rx.borrow().clone();
+         Self {
++            key_writers: Default::default(),
+             runtime,
+             nickname,
+             dir_provider,
+@@ -106,9 +109,16 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+         }
+     }
+ 
++    /// Attach the launch scope before spawning any worker.
++    pub(crate) fn with_key_writers(mut self, scope: crate::KeyWriterScope) -> Self {
++        self.key_writers = scope;
++        self
++    }
++
+     /// Launch the publisher reactor.
+     pub(crate) fn launch(self) -> Result<crate::PublicationShutdown, StartupError> {
+         let Publisher {
++            key_writers,
+             runtime,
+             nickname,
+             dir_provider,
+@@ -125,6 +135,7 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+         } = self;
+ 
+         let reactor = Reactor::new(
++            key_writers,
+             runtime.clone(),
+             nickname,
+             dir_provider,
+@@ -179,35 +190,35 @@ mod test {
+     use std::io;
+     use std::path::Path;
+     use std::pin::Pin;
+-    use std::sync::Mutex;
+     use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::sync::Mutex;
+     use std::task::{Context, Poll};
+ 
+     use async_trait::async_trait;
+     use fs_mistrust::Mistrust;
+     use futures::{AsyncRead, AsyncWrite};
+-    use tempfile::{TempDir, tempdir};
++    use tempfile::{tempdir, TempDir};
+     use test_temp_dir::test_temp_dir;
+ 
+-    use tor_basic_utils::test_rng::{TestingRng, testing_rng};
++    use tor_basic_utils::test_rng::{testing_rng, TestingRng};
+ 
+     use tor_hscrypto::pk::{HsBlindId, HsDescSigningKeypair, HsId, HsIdKey, HsIdKeypair};
+     use tor_key_forge::ToEncodableKey;
+     use tor_keymgr::{ArtiNativeKeystore, KeyMgrBuilder, KeySpecifier};
+     use tor_llcrypto::pk::{ed25519, rsa};
+     use tor_netdir::testprovider::TestNetDirProvider;
+-    use tor_netdir::{NetDir, testnet};
++    use tor_netdir::{testnet, NetDir};
+     use tor_netdoc::doc::hsdesc::test_data;
+     use tor_rtcompat::ToplevelBlockOn;
+     use tor_rtmock::MockRuntime;
+ 
+-    use crate::HsNickname;
+     use crate::config::OnionServiceConfigBuilder;
+-    use crate::ipt_set::{IptInSet, IptSet, ipts_channel};
++    use crate::ipt_set::{ipts_channel, IptInSet, IptSet};
+     use crate::pow::NewPowManager;
+     use crate::publish::reactor::MockableDirTunnel;
+     use crate::status::{OnionServiceStatus, StatusSender};
+     use crate::test::create_storage_handles;
++    use crate::HsNickname;
+     use crate::{
+         BlindIdKeypairSpecifier, BlindIdPublicKeySpecifier, DescSigningKeypairSpecifier,
+         HsIdKeypairSpecifier, HsIdPublicKeySpecifier,
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 2fee7f9..0cb12f5 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -83,10 +83,10 @@ use tor_netdir::{DirEvent, NetDir};
+ use tor_persist::state_dir::InstanceRawSubdir;
+ use tracing::instrument;
+ 
+-use crate::config::OnionServiceConfigPublisherView;
+ use crate::config::restricted_discovery::{
+     DirectoryKeyProviderList, RestrictedDiscoveryConfig, RestrictedDiscoveryKeys,
+ };
++use crate::config::OnionServiceConfigPublisherView;
+ use crate::status::{DescUploadRetryError, Problem};
+ 
+ use super::*;
+@@ -196,6 +196,8 @@ pub(super) struct Reactor<R: Runtime, M: Mockable> {
+ /// The immutable, shared state of the descriptor publisher reactor.
+ #[derive(Clone)]
+ struct Immutable<R: Runtime, M: Mockable> {
++    /// Remains alive in upload children after the reactor stops.
++    _key_writers: crate::KeyWriterScope,
+     /// Lives until the reactor and every upload task have stopped.
+     publication: Arc<()>,
+     /// The runtime.
+@@ -614,6 +616,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+     /// Create a new `Reactor`.
+     #[allow(clippy::too_many_arguments)]
+     pub(super) fn new(
++        key_writers: crate::KeyWriterScope,
+         runtime: R,
+         nickname: HsNickname,
+         dir_provider: Arc<dyn NetDirProvider>,
+@@ -652,6 +655,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         let (key_dirs_tx, key_dirs_rx) = file_watcher::channel();
+ 
+         let imm = Immutable {
++            _key_writers: key_writers,
+             publication: Arc::new(()),
+             runtime,
+             mockable,

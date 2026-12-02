@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Cancel obsolete upload batches before replacement
+
+Cancel retries of an obsolete descriptor when introduction points or other
+publication inputs change. Retain exclusive ownership until the cancelled
+future has dropped and its task acknowledges completion. Charge publication
+rate limits only for nonempty batches. Observe revisions at the mock HTTP
+stream boundary to prove replacements need not wait for retry exhaustion.
+---
+ crates/tor-hsservice/src/publish.rs         | 75 +++++++++++++++++----
+ crates/tor-hsservice/src/publish/reactor.rs | 71 +++++++++++++------
+ 2 files changed, 112 insertions(+), 34 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index bea6988..5a058c0 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -254,6 +254,8 @@ mod test {
+     struct MockReactorState<I: PollReadIter> {
+         /// The number of `POST /tor/hs/3/publish` requests sent by the reactor.
+         publish_count: Arc<AtomicUsize>,
++        /// Descriptor revisions actually written to directory streams.
++        revisions: Arc<Mutex<std::collections::BTreeSet<String>>>,
+         /// The values returned by `DataStream::poll_read` when uploading to an HSDir.
+         ///
+         /// The values represent the HTTP response (or lack thereof) each HSDir sends upon
+@@ -295,6 +297,7 @@ mod test {
+ 
+             Ok(MockClientCirc {
+                 publish_count: Arc::clone(&self.publish_count),
++                revisions: Arc::clone(&self.revisions),
+                 poll_read_responses: poll_read_responses.clone(),
+             })
+         }
+@@ -309,6 +312,8 @@ mod test {
+     struct MockClientCirc<I: PollReadIter> {
+         /// The number of `POST /tor/hs/3/publish` requests sent by the reactor.
+         publish_count: Arc<AtomicUsize>,
++        /// Descriptor revisions actually written to directory streams.
++        revisions: Arc<Mutex<std::collections::BTreeSet<String>>>,
+         /// The values to return from `poll_read`.
+         ///
+         /// Used for testing whether the reactor correctly retries on failure.
+@@ -322,6 +327,7 @@ mod test {
+         async fn begin_dir_stream(&self) -> Result<Self::DataStream, tor_circmgr::Error> {
+             Ok(MockDataStream {
+                 publish_count: Arc::clone(&self.publish_count),
++                revisions: Arc::clone(&self.revisions),
+                 // TODO: this will need to change when we start reusing circuits (currently,
+                 // we only ever create one data stream per circuit).
+                 poll_read_responses: self.poll_read_responses.clone(),
+@@ -338,6 +344,8 @@ mod test {
+     struct MockDataStream<I: PollReadIter> {
+         /// The number of `POST /tor/hs/3/publish` requests sent by the reactor.
+         publish_count: Arc<AtomicUsize>,
++        /// Descriptor revisions actually written to directory streams.
++        revisions: Arc<Mutex<std::collections::BTreeSet<String>>>,
+         /// The values to return from `poll_read`.
+         ///
+         /// Used for testing whether the reactor correctly retries on failure.
+@@ -382,6 +390,9 @@ mod test {
+             buf: &[u8],
+         ) -> Poll<io::Result<usize>> {
+             let request = std::str::from_utf8(buf).unwrap();
++            for revision in request.lines().filter_map(|line| line.strip_prefix("revision-counter ")) {
++                self.revisions.lock().unwrap().insert(revision.to_owned());
++            }
+ 
+             if self.at_start {
+                 assert!(request.starts_with("POST /tor/hs/3/publish HTTP/1.0\r\n"));
+@@ -507,6 +518,16 @@ mod test {
+         }
+     }
+ 
++    /// The observation made while directory uploads are still in flight.
++    enum PublicationProbe {
++        /// Observe ordinary completion, retry, and renewal behavior.
++        None,
++        /// Observe success while another destination is retrying.
++        EarlySuccess,
++        /// Replace descriptor inputs while the previous uploads are retrying.
++        ChangedInputs,
++    }
++
+     fn run_test<I: PollReadIter>(
+         runtime: MockRuntime,
+         nickname: HsNickname,
+@@ -516,20 +537,22 @@ mod test {
+         status_tx: StatusSender,
+         netdir: NetDir,
+         descriptor_update: Option<(NetDir, usize)>,
+-        reactor_event: impl FnOnce(),
++        mut reactor_event: impl FnMut(),
+         poll_read_responses: I,
+         expected_upload_count: usize,
+         republish_count: usize,
+         expect_errors: bool,
+         recovery: Option<Arc<AtomicBool>>,
+-        partial_success: bool,
++        probe: PublicationProbe,
+     ) {
+         runtime.clone().block_on(async move {
+             let updates = Arc::new(DescriptorProvider(TestNetDirProvider::from(netdir)));
+             let netdir_provider: Arc<dyn NetDirProvider> = updates.clone();
+             let publish_count = Default::default();
++            let revisions = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+             let circpool = MockReactorState {
+                 publish_count: Arc::clone(&publish_count),
++                revisions: Arc::clone(&revisions),
+                 poll_read_responses,
+                 responses_for_hsdir: Arc::new(Mutex::new(Default::default())),
+             };
+@@ -588,7 +611,7 @@ mod test {
+ 
+             runtime.progress_until_stalled().await;
+ 
+-            if partial_success {
++            if matches!(probe, PublicationProbe::EarlySuccess) {
+                 assert_eq!(publish_count.load(Ordering::SeqCst), expected_upload_count);
+                 let status = status_rx.next().await.unwrap().publisher_status();
+                 assert_ne!(status.state(), State::Bootstrapping,
+@@ -596,6 +619,21 @@ mod test {
+                 return;
+             }
+ 
++            if matches!(probe, PublicationProbe::ChangedInputs) {
++                let initial = revisions.lock().unwrap().clone();
++                assert!(!initial.is_empty(), "the first descriptor reached the stream");
++                runtime.advance_by(Duration::from_secs(61)).await;
++                runtime.progress_until_stalled().await;
++                assert_eq!(*revisions.lock().unwrap(), initial);
++                reactor_event();
++                runtime.progress_until_stalled().await;
++                runtime.advance_by(Duration::from_secs(1)).await;
++                runtime.progress_until_stalled().await;
++                assert!(revisions.lock().unwrap().len() > initial.len(),
++                    "changed introduction points must publish before old retries exhaust their five-minute budget");
++                return;
++            }
++
+             // We need to manually advance the time, because some of our tests check that the
+             // failed uploads are retried, and there's a sleep() between the retries
+             // (see BackoffSchedule::next_delay).
+@@ -708,7 +746,7 @@ mod test {
+         expect_errors: bool,
+         late_descriptor: bool,
+         recovery: Option<Arc<AtomicBool>>,
+-        partial_success: bool,
++        probe: PublicationProbe,
+     ) {
+         let runtime = MockRuntime::new();
+         let nickname = HsNickname::try_from(TEST_SVC_NICKNAME.to_string()).unwrap();
+@@ -716,7 +754,9 @@ mod test {
+         let (_config_tx, config_rx) = watch::channel_with(Arc::new(config));
+ 
+         let (mut mv, pv) = ipts_channel(&runtime, create_storage_handles(temp_dir).1).unwrap();
++        let updates = std::cell::Cell::new(0u64);
+         let update_ipts = || {
++            updates.set(updates.get() + 1);
+             let ipts: Vec<IptInSet> = test_data::test_parsed_hsdesc()
+                 .unwrap()
+                 .intro_points()
+@@ -730,7 +770,7 @@ mod test {
+ 
+             mv.borrow_for_update(runtime.clone()).ipts = Some(IptSet {
+                 ipts,
+-                lifetime: Duration::from_secs(20),
++                lifetime: Duration::from_secs(20 * updates.get()),
+             });
+         };
+ 
+@@ -791,7 +831,7 @@ mod test {
+             republish_count,
+             expect_errors,
+             recovery,
+-            partial_success,
++            probe,
+         );
+     }
+ 
+@@ -839,7 +879,18 @@ mod test {
+     fn successful_uploads_are_reported_before_a_slow_directory_finishes() {
+         let replies = OneSlowDirectory { responses: Arc::new(AtomicUsize::new(0)), sent: false };
+         test_temp_dir!().used_by(|dir| {
+-            publish_after_ipt_change(dir, replies, 1, 0, false, false, None, true);
++            publish_after_ipt_change(dir, replies, 1, 0, false, false, None, PublicationProbe::EarlySuccess);
++        });
++    }
++
++    #[test]
++    fn changed_introduction_points_do_not_wait_for_old_upload_retries() {
++        let replies = RecoveringDirectory {
++            recovered: Arc::new(AtomicBool::new(false)), sent: false,
++        };
++        test_temp_dir!().used_by(|dir| {
++            publish_after_ipt_change(dir, replies, 1, 0, true, false, None,
++                                    PublicationProbe::ChangedInputs);
+         });
+     }
+ 
+@@ -848,14 +899,14 @@ mod test {
+         let recovered = Arc::new(AtomicBool::new(false));
+         let replies = RecoveringDirectory { recovered: recovered.clone(), sent: false };
+         test_temp_dir!().used_by(|dir| {
+-            publish_after_ipt_change(dir, replies, 1, 0, true, false, Some(recovered), false);
++            publish_after_ipt_change(dir, replies, 1, 0, true, false, Some(recovered), PublicationProbe::None);
+         });
+     }
+ 
+     #[test]
+     fn late_descriptors_publish_only_to_new_directories() {
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true, None, false));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true, None, PublicationProbe::None));
+     }
+ 
+     #[test]
+@@ -863,7 +914,7 @@ mod test {
+         // The HSDirs always respond with 200 OK, so we expect to publish hsdir_count times.
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+ 
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false, None, false));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false, None, PublicationProbe::None));
+     }
+ 
+     #[test]
+@@ -887,7 +938,7 @@ mod test {
+             ]
+             .into_iter();
+ 
+-            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false, None, false));
++            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false, None, PublicationProbe::None));
+         }
+     }
+ 
+@@ -898,7 +949,7 @@ mod test {
+         const REUPLOAD_COUNT: usize = 4;
+ 
+         test_temp_dir!()
+-            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false, None, false));
++            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false, None, PublicationProbe::None));
+     }
+ 
+     // TODO (#1120): test that the descriptor is republished when the config changes
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 72663c8..ba5012b 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -467,14 +467,14 @@ struct TimePeriodContext {
+ }
+ 
+ /// One batch per period. Changes during a batch survive its older completion.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
++#[derive(Clone, Debug, Default)]
+ enum UploadBatch {
+     /// No task owns this period.
+     #[default]
+     Idle,
+     /// One task owns the period and its descriptor inputs are unchanged.
+-    Running,
+-    /// One task owns the period; another update must follow its completion.
++    Running(futures::future::AbortHandle),
++    /// Cancellation was requested; a replacement waits for task completion.
+     ChangedWhileRunning,
+ }
+ 
+@@ -483,7 +483,11 @@ impl UploadBatch {
+     fn changed(&mut self) {
+         match self {
+             Self::Idle => {},
+-            Self::Running | Self::ChangedWhileRunning => *self = Self::ChangedWhileRunning,
++            Self::Running(cancel) => {
++                cancel.abort();
++                *self = Self::ChangedWhileRunning;
++            }
++            Self::ChangedWhileRunning => {},
+         }
+     }
+ 
+@@ -515,7 +519,7 @@ impl PendingUpload {
+ /// Every dirty ring, independently of whether an earlier ring is clean.
+ fn pending_uploads(periods: &[TimePeriodContext]) -> impl Iterator<Item = PendingUpload> + '_ {
+     periods.iter().filter_map(|period| {
+-        if period.batch != UploadBatch::Idle { return None; }
++        if !matches!(period.batch, UploadBatch::Idle) { return None; }
+         let mut dirty = period
+             .hs_dirs
+             .iter()
+@@ -529,16 +533,33 @@ fn pending_uploads(periods: &[TimePeriodContext]) -> impl Iterator<Item = Pendin
+     })
+ }
+ 
++/// An exclusively claimed batch with the receiver for obsolete-input cancellation.
++struct ClaimedUpload {
++    /// The destinations selected while the period was idle.
++    pending: PendingUpload,
++    /// Completes cancellation only after the upload future has been dropped.
++    cancellation: futures::future::AbortRegistration,
++}
++
++impl ClaimedUpload {
++    /// The inputs and cancellation registration consumed by one upload task.
++    fn into_parts(self) -> (HsDirParams, Vec<RelayIds>, futures::future::AbortRegistration) {
++        let (params, targets) = self.pending.into_parts();
++        (params, targets, self.cancellation)
++    }
++}
++
+ /// Reserve each selected period before starting its asynchronous upload.
+-fn claim_uploads(periods: &mut [TimePeriodContext]) -> Vec<PendingUpload> {
++fn claim_uploads(periods: &mut [TimePeriodContext]) -> Vec<ClaimedUpload> {
+     let jobs: Vec<_> = pending_uploads(periods).collect();
+-    for job in &jobs {
++    jobs.into_iter().map(|pending| {
+         let period = periods.iter_mut()
+-            .find(|period| period.params.time_period() == job.params.time_period())
++            .find(|period| period.params.time_period() == pending.params.time_period())
+             .expect("job came from these periods");
+-        period.batch = UploadBatch::Running;
+-    }
+-    jobs
++        let (cancel, cancellation) = futures::future::AbortHandle::new_pair();
++        period.batch = UploadBatch::Running(cancel);
++        ClaimedUpload { pending, cancellation }
++    }).collect()
+ }
+ 
+ impl TimePeriodContext {
+@@ -637,7 +658,7 @@ impl TimePeriodContext {
+                 && self.last_successful.is_none_or(|counter| counter <= result.revision_counter)
+             {
+                 self.last_successful = Some(result.revision_counter);
+-                if self.batch != UploadBatch::ChangedWhileRunning {
++                if !matches!(self.batch, UploadBatch::ChangedWhileRunning) {
+                     *status = DescriptorStatus::Clean;
+                 }
+             }
+@@ -1181,7 +1202,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                         ctx.hs_dirs.iter(),
+                         ctx.upload_results.clone(),
+                     )?;
+-                    next.batch = ctx.batch;
++                    next.batch = ctx.batch.clone();
+                     next.last_successful = ctx.last_successful;
+                     if next.hs_dirs.iter().any(|(id, _)| !ctx.hs_dirs.iter().any(|(old, _)| old == id)) {
+                         next.batch.changed();
+@@ -1536,10 +1557,16 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         let mut inner = self.inner.lock().expect("poisoned lock");
+         let inner = &mut *inner;
+ 
++        let jobs = claim_uploads(&mut inner.time_periods);
++        if jobs.is_empty() {
++            // Waiting for cancellation is not a publication. Charging this
++            // empty attempt would delay the replacement by another rate window.
++            return Ok(());
++        }
+         let _ = inner.last_uploaded.insert(now);
+ 
+-        for pending in claim_uploads(&mut inner.time_periods) {
+-            let (params, hs_dirs) = pending.into_parts();
++        for pending in jobs {
++            let (params, hs_dirs, cancellation) = pending.into_parts();
+             let mut upload_task_complete_tx = self.upload_task_complete_tx.clone();
+             let time_period = params.time_period();
+             // This scope exists because rng is not Send, so it needs to fall out of scope before we
+@@ -1570,7 +1597,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 .imm
+                 .runtime
+                 .spawn(async move {
+-                    let result = Self::upload_for_time_period(
++                    let result = futures::future::Abortable::new(Self::upload_for_time_period(
+                         hs_dirs,
+                         &netdir,
+                         config,
+@@ -1580,11 +1607,11 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                         authorized_clients.clone(),
+                         shutdown_rx,
+                         upload_task_complete_tx.clone(),
+-                    )
+-                    .await;
++                    ), cancellation).await;
+                     let completion = match result {
+-                        Ok(completion) => completion,
+-                        Err(e) => {
++                        Ok(Ok(completion)) => completion,
++                        Err(_) => UploadCompletion::Interrupted(time_period),
++                        Ok(Err(e)) => {
+                             error_report!(e, "descriptor upload failed for HS service {} and time period {:?}", imm.nickname, time_period);
+                             UploadCompletion::Interrupted(time_period)
+                         }
+@@ -2575,12 +2602,12 @@ mod test {
+         periods[0].hs_dirs = vec![(RelayIds::empty(), DescriptorStatus::Dirty)];
+         assert_eq!(claim_uploads(&mut periods).len(), 1);
+         periods[0].record_upload_results(vec![create_upload_status(Ok(()))]);
+-        assert_eq!(periods[0].batch, UploadBatch::Running);
++        assert!(matches!(periods[0].batch, UploadBatch::Running(_)));
+         assert_eq!(periods[0].hs_dirs[0].1, DescriptorStatus::Clean);
+         assert!(claim_uploads(&mut periods).is_empty());
+         periods[0].mark_all_dirty();
+         periods[0].record_upload_results(vec![create_upload_status(Ok(()))]);
+-        assert_eq!(periods[0].batch, UploadBatch::ChangedWhileRunning);
++        assert!(matches!(periods[0].batch, UploadBatch::ChangedWhileRunning));
+         assert_eq!(periods[0].hs_dirs[0].1, DescriptorStatus::Dirty);
+         assert!(claim_uploads(&mut periods).is_empty());
+         assert!(periods[0].batch.finish());

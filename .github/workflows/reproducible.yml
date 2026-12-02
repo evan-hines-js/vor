@@ -1,0 +1,87 @@
+name: Reproducible builds
+
+# Two release builds of each shipped executable (vor-headless and the
+# vor-desktop people run) at different paths must be identical, on every
+# release platform.
+# The result changes only with the toolchain, the locked and vendored
+# dependencies, their patches or the build scripts, so it runs when one of
+# those changes, once a week, and for every release.
+on:
+  push:
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/**
+      - vendor/**
+      - patches/**
+      - scripts/reproducible-build.sh
+      - scripts/reproducible-env.sh
+      - scripts/tool-versions.env
+      - .github/workflows/reproducible.yml
+  pull_request:
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/**
+      - vendor/**
+      - patches/**
+      - scripts/reproducible-build.sh
+      - scripts/reproducible-env.sh
+      - scripts/tool-versions.env
+      - .github/workflows/reproducible.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  reproducible:
+    name: Reproducible ${{ matrix.bin }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+        bin: [vor-headless, vor-desktop]
+        include:
+          - { bin: vor-headless, package: vor-app }
+          - { bin: vor-desktop, package: vor-desktop }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Headless system libraries (Linux)
+        if: runner.os == 'Linux' && matrix.bin == 'vor-headless'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libudev-dev pkg-config
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux' && matrix.bin == 'vor-desktop'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      # SQLCipher's OpenSSL needs a native Perl, and NASM for its AES-NI code,
+      # exactly as release.yml builds it.
+      - name: Perl and NASM for OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Pinned tool versions
+        run: grep -v '^#' scripts/tool-versions.env >> "$GITHUB_ENV"
+      - name: cargo-auditable
+        run: cargo install --locked cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+      - name: Build twice at different paths and compare
+        run: scripts/reproducible-build.sh verify ${{ matrix.package }} ${{ matrix.bin }}

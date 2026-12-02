@@ -1,0 +1,133 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vor-chaos
+---
+# One ClusterIP Service per bridge: bridged clients' lines and allowlists name
+# this address, which stays the same while the bridge is scaled down and back.
+apiVersion: v1
+kind: Service
+metadata:
+  name: bridge-0
+  namespace: vor-chaos
+spec:
+  type: ClusterIP
+  selector:
+    statefulset.kubernetes.io/pod-name: bridge-0
+  ports:
+    - name: obfs4
+      port: 443
+      targetPort: 9443
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bridge-1
+  namespace: vor-chaos
+spec:
+  type: ClusterIP
+  selector:
+    statefulset.kubernetes.io/pod-name: bridge-1
+  ports:
+    - name: obfs4
+      port: 443
+      targetPort: 9443
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bridges
+  namespace: vor-chaos
+spec:
+  clusterIP: None
+  selector:
+    app: vor-chaos-bridge
+---
+# Upstream Tor with lyrebird (Dockerfile target `bridge`). Bridges are the
+# campaign's way into Tor for bridged clients, so their own egress is open;
+# their identity keys and obfs4 state live on the retained volume.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bridge
+  namespace: vor-chaos
+spec:
+  serviceName: bridges
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: vor-chaos-bridge
+  template:
+    metadata:
+      labels:
+        app: vor-chaos-bridge
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        fsGroup: 10002
+        seccompProfile:
+          type: RuntimeDefault
+      # Tor requires a private DataDirectory; local-path volume roots are
+      # world-writable.
+      initContainers:
+        - name: private-data
+          image: vor-chaos-bridge:4e2d6f2
+          imagePullPolicy: Never
+          command: ["/bin/sh", "-c", "chown 10002:10002 /var/lib/tor && chmod 0700 /var/lib/tor"]
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/tor
+      containers:
+        - name: tor
+          image: vor-chaos-bridge:4e2d6f2
+          imagePullPolicy: Never
+          ports:
+            - name: obfs4
+              containerPort: 9443
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: obfs4
+            periodSeconds: 2
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10002
+            runAsGroup: 10002
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/tor
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 256Mi

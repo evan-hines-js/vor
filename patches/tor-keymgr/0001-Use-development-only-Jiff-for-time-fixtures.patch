@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use development only Jiff for time fixtures
+
+Replace test and documentation timestamp fixtures with Jiff.
+Use native Duration constants for fixed elapsed times.
+Remove the normal Humantime dependency; production code is unchanged.
+
+---
+diff --git a/crates/tor-keymgr/src/key_specifier.rs b/crates/tor-keymgr/src/key_specifier.rs
+--- a/crates/tor-keymgr/src/key_specifier.rs
++++ b/crates/tor-keymgr/src/key_specifier.rs
+@@ -727,7 +727,7 @@
+
+     use crate::test_utils::check_key_specifier;
+     use derive_deftly::Deftly;
+-    use humantime::parse_rfc3339;
++
+     use itertools::Itertools;
+     use serde::{Deserialize, Serialize};
+     use std::fmt::Debug;
+@@ -743,7 +743,10 @@
+     fn test_time_period() -> TimePeriod {
+         TimePeriod::new(
+             Duration::from_secs(86400),
+-            parse_rfc3339("2020-09-15T00:00:00Z").unwrap(),
++            "2020-09-15T00:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap(),
+             Duration::from_secs(3600),
+         )
+         .unwrap()
+diff --git a/crates/tor-keymgr/Cargo.toml b/crates/tor-keymgr/Cargo.toml
+--- a/crates/tor-keymgr/Cargo.toml
++++ b/crates/tor-keymgr/Cargo.toml
+@@ -61,7 +61,6 @@
+ dyn-clone = "1.0.20"
+ fs-mistrust = { path = "../fs-mistrust", version = "0.16.1", features = ["serde", "walkdir"] }
+ glob-match = "0.2.1"
+-humantime = "2"
+ inventory = "0.3.25"
+ itertools = "0.15.0"
+ rand = "0.10.3"
+@@ -86,6 +85,7 @@
+ zeroize = "1"
+
+ [dev-dependencies]
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ paste = "1.0.15"
+ serde_json = "1.0.154"
+ tempfile = "3"

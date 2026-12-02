@@ -1,0 +1,40 @@
+{
+  "world": "copy_world",
+  "seed": 1,
+  "status": "fixed",
+  "violation": "UnknownEpoch { slot: 8 }",
+  "actions": [
+    {
+      "clone": {
+        "slot": 3
+      }
+    },
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 0,
+        "target": 1
+      }
+    },
+    {
+      "clone": {
+        "slot": 1
+      }
+    },
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 211,
+        "op": "approve"
+      }
+    }
+  ]
+}

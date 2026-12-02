@@ -1,0 +1,374 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Retry exhausted descriptor uploads without renewing healthy
+
+---
+ crates/tor-hsservice/src/publish.rs           |  79 +++++++++++-
+ crates/tor-hsservice/src/publish/reactor.rs   | 116 ++++++++++++++----
+ .../src/publish/reupload_timer.rs             |  14 +++
+ 3 files changed, 178 insertions(+), 31 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index c28505e..54655e3 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -15,7 +15,7 @@ use backoff::{BackoffError, BackoffSchedule, RetriableError, Runner};
+ use descriptor::{build_sign, DescriptorStatus, VersionedDescriptor};
+ use reactor::read_blind_id_keypair;
+ use reactor::Reactor;
+-use reupload_timer::ReuploadTimer;
++use reupload_timer::{ReuploadKind, ReuploadTimer};
+ 
+ use tor_config_path::CfgPathResolver;
+ use tor_persist::state_dir::InstanceRawSubdir;
+@@ -190,7 +190,7 @@ mod test {
+     use std::io;
+     use std::path::Path;
+     use std::pin::Pin;
+-    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+     use std::sync::Mutex;
+     use std::task::{Context, Poll};
+ 
+@@ -521,6 +521,7 @@ mod test {
+         expected_upload_count: usize,
+         republish_count: usize,
+         expect_errors: bool,
++        recovery: Option<Arc<AtomicBool>>,
+     ) {
+         runtime.clone().block_on(async move {
+             let updates = Arc::new(DescriptorProvider(TestNetDirProvider::from(netdir)));
+@@ -592,6 +593,42 @@ mod test {
+             runtime.advance_by(Duration::from_secs(1)).await;
+             runtime.progress_until_stalled().await;
+ 
++            if let Some(recovered) = recovery {
++                // Exhaust the bounded upload batch while every directory fails.
++                runtime.advance_by(OVERALL_UPLOAD_TIMEOUT).await;
++                runtime.progress_until_stalled().await;
++                // A backoff sleep can outlast the nominal batch deadline.
++                // Observe the terminal failed-batch status before timing recovery.
++                let mut exhausted = false;
++                for _ in 0..600 {
++                    while let Some(Some(status)) = status_rx.next().now_or_never() {
++                        exhausted |= status.publisher_status().current_problem().is_some();
++                    }
++                    if exhausted { break; }
++                    runtime.advance_by(Duration::from_secs(1)).await;
++                    runtime.progress_until_stalled().await;
++                }
++                assert!(exhausted, "the failed batch must report its result");
++                let exhausted_count = publish_count.load(Ordering::SeqCst);
++                assert!(exhausted_count > 0);
++                recovered.store(true, Ordering::SeqCst);
++                // Recovery must be paced, but must not wait for hourly refresh.
++                runtime.advance_by(Duration::from_secs(58)).await;
++                runtime.progress_until_stalled().await;
++                assert_eq!(publish_count.load(Ordering::SeqCst), exhausted_count);
++                runtime.advance_by(Duration::from_secs(63)).await;
++                runtime.progress_until_stalled().await;
++                assert_eq!(publish_count.load(Ordering::SeqCst),
++                    exhausted_count + expected_upload_count,
++                    "exhausted uploads must recover within two minutes without relaunch");
++                // A stale retry must not upload destinations that recovered.
++                runtime.advance_by(Duration::from_secs(121)).await;
++                runtime.progress_until_stalled().await;
++                assert_eq!(publish_count.load(Ordering::SeqCst),
++                    exhausted_count + expected_upload_count);
++                return;
++            }
++
+             let initial_publish_count = publish_count.load(Ordering::SeqCst);
+             assert_eq!(initial_publish_count, expected_upload_count);
+ 
+@@ -661,6 +698,7 @@ mod test {
+         republish_count: usize,
+         expect_errors: bool,
+         late_descriptor: bool,
++        recovery: Option<Arc<AtomicBool>>,
+     ) {
+         let runtime = MockRuntime::new();
+         let nickname = HsNickname::try_from(TEST_SVC_NICKNAME.to_string()).unwrap();
+@@ -742,13 +780,42 @@ mod test {
+             expected_upload_count,
+             republish_count,
+             expect_errors,
++            recovery,
+         );
+     }
+ 
++    #[derive(Clone)]
++    struct RecoveringDirectory {
++        recovered: Arc<AtomicBool>,
++        sent: bool,
++    }
++
++    impl Iterator for RecoveringDirectory {
++        type Item = PollReadResult<String>;
++        fn next(&mut self) -> Option<Self::Item> {
++            if self.sent { return None; }
++            self.sent = true;
++            Some(Ok(if self.recovered.load(Ordering::SeqCst) {
++                OK_RESPONSE
++            } else {
++                ERR_RESPONSE
++            }.into()))
++        }
++    }
++
++    #[test]
++    fn exhausted_uploads_recover_without_relaunch_or_hourly_wait() {
++        let recovered = Arc::new(AtomicBool::new(false));
++        let replies = RecoveringDirectory { recovered: recovered.clone(), sent: false };
++        test_temp_dir!().used_by(|dir| {
++            publish_after_ipt_change(dir, replies, 1, 0, true, false, Some(recovered));
++        });
++    }
++
+     #[test]
+     fn late_descriptors_publish_only_to_new_directories() {
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true, None));
+     }
+ 
+     #[test]
+@@ -756,7 +823,7 @@ mod test {
+         // The HSDirs always respond with 200 OK, so we expect to publish hsdir_count times.
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+ 
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false, None));
+     }
+ 
+     #[test]
+@@ -780,7 +847,7 @@ mod test {
+             ]
+             .into_iter();
+ 
+-            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false));
++            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false, None));
+         }
+     }
+ 
+@@ -791,7 +858,7 @@ mod test {
+         const REUPLOAD_COUNT: usize = 4;
+ 
+         test_temp_dir!()
+-            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false));
++            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false, None));
+     }
+ 
+     // TODO (#1120): test that the descriptor is republished when the config changes
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index d6b89b1..d852071 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -564,6 +564,15 @@ impl TimePeriodContext {
+             .collect::<Vec<_>>())
+     }
+ 
++    /// Select pending work without turning a recovery into a full refresh.
++    fn prepare_reupload(&mut self, kind: ReuploadKind) -> bool {
++        match kind {
++            ReuploadKind::Refresh => self.mark_all_dirty(),
++            ReuploadKind::Retry => {},
++        }
++        self.hs_dirs.iter().any(|(_, status)| *status == DescriptorStatus::Dirty)
++    }
++
+     /// Mark the descriptor dirty for all HSDirs of this time period.
+     fn mark_all_dirty(&mut self) {
+         self.hs_dirs
+@@ -785,7 +794,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 // First, extract all the timeouts that already elapsed.
+                 if reupload.when <= reupload_tracking {
+                     inner.reupload_timers.pop();
+-                    reupload_periods.push(reupload.period);
++                    reupload_periods.push(reupload);
+                 } else {
+                     // We are not ready to schedule any more reuploads.
+                     //
+@@ -798,8 +807,15 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         }
+ 
+         // Check if it's time to schedule any reuploads.
+-        for period in reupload_periods {
+-            if self.mark_dirty(&period) {
++        for timer in reupload_periods {
++            let period = timer.period;
++            let should_upload = {
++                let mut inner = self.inner.lock().expect("poisoned lock");
++                inner.time_periods.iter_mut()
++                    .find(|ctx| ctx.params.time_period() == period)
++                    .is_some_and(|ctx| ctx.prepare_reupload(timer.kind))
++            };
++            if should_upload {
+                 debug!(
+                     time_period=?period,
+                     "descriptor reupload timer elapsed; scheduling reupload",
+@@ -938,28 +954,6 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             return;
+         };
+ 
+-        // We will need to reupload this descriptor at some point, so we pick
+-        // a random time between 60 minutes and 120 minutes in the future.
+-        //
+-        // See https://spec.torproject.org/rend-spec/deriving-keys.html#WHEN-HSDESC
+-        let mut rng = self.imm.mockable.thread_rng();
+-        // TODO SPEC: Control republish period using a consensus parameter?
+-        let minutes = rng.gen_range_checked(60..=120).expect("low > high?!");
+-        let duration = Duration::from_secs(minutes * 60);
+-        let reupload_when = self.imm.runtime.now() + duration;
+-        let time_period = period.params.time_period();
+-
+-        info!(
+-            time_period=?time_period,
+-            "reuploading descriptor in {}",
+-            humantime::format_duration(duration),
+-        );
+-
+-        inner.reupload_timers.push(ReuploadTimer {
+-            period: time_period,
+-            when: reupload_when,
+-        });
+-
+         let mut upload_results = vec![];
+         for upload_res in results.hsdir_result {
+             let relay = period
+@@ -1000,6 +994,51 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         }
+ 
+         period.set_upload_results(upload_results);
++        let time_period = period.params.time_period();
++        let retry = period.upload_results.iter().any(|res| {
++            res.upload_res.as_ref().is_err_and(|err| {
++                match err {
++                    DescUploadRetryError::Timeout(_) | DescUploadRetryError::MaxRetryCountExceeded(_) => true,
++                    DescUploadRetryError::FatalError(_) | DescUploadRetryError::Bug(_) => false,
++                }
++            }) && period.hs_dirs.iter().any(|(id, status)| {
++                id == &res.relay_ids && *status == DescriptorStatus::Dirty
++            })
++        });
++
++        let mut rng = self.imm.mockable.thread_rng();
++        // Normal renewal stays at 60–120 minutes. Partial batches must not
++        // multiply renewal timers or move the existing deadline later.
++        if !inner.reupload_timers.iter().any(|timer| {
++            timer.period == time_period && timer.kind == ReuploadKind::Refresh
++        }) {
++            let minutes = rng.gen_range_checked(60..=120).expect("low > high?!");
++            let duration = Duration::from_secs(minutes * 60);
++            inner.reupload_timers.push(ReuploadTimer {
++                period: time_period,
++                when: self.imm.runtime.now() + duration,
++                kind: ReuploadKind::Refresh,
++            });
++            info!(time_period=?time_period,
++                "reuploading descriptor in {}", humantime::format_duration(duration));
++        }
++        // A failed bounded batch is not a successful publication. Retry its
++        // dirty destinations after a quiet interval, without restarting the
++        // service or uploading again to destinations that already succeeded.
++        if retry && !inner.reupload_timers.iter().any(|timer| {
++            timer.period == time_period && timer.kind == ReuploadKind::Retry
++        }) {
++            let seconds = rng.gen_range_checked(60..=120).expect("low > high?!");
++            let duration = Duration::from_secs(seconds);
++            inner.reupload_timers.push(ReuploadTimer {
++                period: time_period,
++                when: self.imm.runtime.now() + duration,
++                kind: ReuploadKind::Retry,
++            });
++            info!(time_period=?time_period,
++                "retrying failed descriptor destinations in {}",
++                humantime::format_duration(duration));
++        }
+     }
+ 
+     /// Maybe update our list of HsDirs.
+@@ -2492,6 +2531,33 @@ mod test {
+         assert_eq!(pending_uploads(&periods).count(), 0);
+     }
+ 
++    #[test]
++    fn recovery_timer_preserves_clean_destinations_and_stale_retry_is_idle() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        let healthy = RelayIds::builder().ed_identity([1; 32].into()).build().unwrap();
++        let failed = RelayIds::builder().ed_identity([2; 32].into()).build().unwrap();
++        let mut period = create_time_period_ctx(&params[0], vec![]);
++        period.hs_dirs = vec![
++            (healthy.clone(), DescriptorStatus::Clean),
++            (failed.clone(), DescriptorStatus::Dirty),
++        ];
++        assert!(period.prepare_reupload(ReuploadKind::Retry));
++        let jobs: Vec<_> = pending_uploads(std::slice::from_ref(&period))
++            .map(PendingUpload::into_parts).collect();
++        assert_eq!(jobs.len(), 1);
++        assert_eq!(jobs[0].1, vec![failed]);
++        period.hs_dirs[1].1 = DescriptorStatus::Clean;
++        assert!(!period.prepare_reupload(ReuploadKind::Retry));
++        assert_eq!(pending_uploads(std::slice::from_ref(&period)).count(), 0);
++        // Ordinary renewal still renews the entire descriptor.
++        assert!(period.prepare_reupload(ReuploadKind::Refresh));
++        let jobs: Vec<_> = pending_uploads(std::slice::from_ref(&period))
++            .map(PendingUpload::into_parts).collect();
++        assert_eq!(jobs[0].1.len(), 2);
++        assert!(jobs[0].1.contains(&healthy));
++    }
++
+     #[test]
+     fn upload_result_status_bootstrapping() {
+         let netdir = construct_netdir();
+diff --git a/crates/tor-hsservice/src/publish/reupload_timer.rs b/crates/tor-hsservice/src/publish/reupload_timer.rs
+index 26af333..a669fd3 100644
+--- a/crates/tor-hsservice/src/publish/reupload_timer.rs
++++ b/crates/tor-hsservice/src/publish/reupload_timer.rs
+@@ -2,6 +2,15 @@
+ 
+ use super::*;
+ 
++/// Whether to renew a descriptor or retry only destinations still dirty.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum ReuploadKind {
++    /// Periodic renewal, including destinations that previously succeeded.
++    Refresh,
++    /// Recovery after a bounded upload batch exhausted its retries.
++    Retry,
++}
++
+ /// A type that represents when a descriptor should be republished.
+ ///
+ /// A `ReuploadTimer` is "greater" than another if its `when` timestamp is earlier.
+@@ -9,6 +18,8 @@ use super::*;
+ /// This type is used in a max-heap to extract the earliest reupload the publisher can schedule.
+ #[derive(Clone, Copy, Debug)]
+ pub(super) struct ReuploadTimer {
++    /// Which destinations the timer may schedule.
++    pub(super) kind: ReuploadKind,
+     /// The TP for which to republish the descriptor.
+     pub(super) period: TimePeriod,
+     /// The earliest time when the descriptor should be republished.
+@@ -66,16 +77,19 @@ mod test {
+         let later = now + ONE_SEC;
+         let later_still = now + ONE_SEC * 2;
+         let timer1 = ReuploadTimer {
++            kind: ReuploadKind::Refresh,
+             period: TimePeriod::from_parts(1, 2, 3),
+             when: now,
+         };
+ 
+         let timer2 = ReuploadTimer {
++            kind: ReuploadKind::Refresh,
+             period: TimePeriod::from_parts(4, 5, 6),
+             when: later,
+         };
+ 
+         let timer3 = ReuploadTimer {
++            kind: ReuploadKind::Retry,
+             period: TimePeriod::from_parts(7, 8, 9),
+             when: later_still,
+         };

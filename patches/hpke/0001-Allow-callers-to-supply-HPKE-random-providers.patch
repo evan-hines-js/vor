@@ -1,0 +1,146 @@
+From bdef2afecb9156daad90f580907088dc47d811ed Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 08 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Allow callers to supply HPKE random providers
+
+---
+ .../hpke/rust_crypto_provider/src/lib.rs      | 39 ++++++++++++-------
+ crates/protocols/hpke/src/lib.rs              | 14 ++++++-
+ crates/protocols/hpke/tests/injected_rng.rs   | 37 ++++++++++++++++++
+ 3 files changed, 75 insertions(+), 15 deletions(-)
+ create mode 100644 crates/protocols/hpke/tests/injected_rng.rs
+
+diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+index 451589da8..c0564da71 100644
+--- a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
++++ b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+@@ -51,6 +51,30 @@ pub struct HpkeRustCryptoPrng {
+     fake_rng: Vec<u8>,
+ }
+ 
++impl HpkeRustCryptoPrng {
++    /// Wrap a supplied stream. Production callers must seed it securely and
++    /// must never reuse or rewind a stream.
++    pub fn from_rng(rng: rand_chacha::ChaCha20Rng) -> Self {
++        #[cfg(feature = "deterministic-prng")]
++        let (rng, fake_rng) = {
++            let mut rng = rng;
++            let mut fake_rng = alloc::vec![0u8; 256];
++            rng.fill_bytes(&mut fake_rng);
++            (rng, fake_rng)
++        };
++        Self {
++            rng,
++            #[cfg(feature = "deterministic-prng")]
++            fake_rng,
++        }
++    }
++
++    /// Seed a new stream, e.g. with fresh entropy from an application's provider.
++    pub fn from_seed(seed: [u8; 32]) -> Self {
++        Self::from_rng(rand_chacha::ChaCha20Rng::from_seed(seed))
++    }
++}
++
+ impl Zeroize for HpkeRustCryptoPrng {
+     fn zeroize(&mut self) {
+         // ChaCha20Rng doesn't implement zeroize and fake_rng is just for testing.
+@@ -290,20 +314,7 @@ impl HpkeCrypto for HpkeRustCrypto {
+     type HpkePrng = HpkeRustCryptoPrng;
+ 
+     fn prng() -> Self::HpkePrng {
+-        let rng = rand_chacha::ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng));
+-
+-        #[cfg(feature = "deterministic-prng")]
+-        {
+-            use rand::Rng;
+-
+-            let mut fake_rng = alloc::vec![0u8; 256];
+-            let mut rng = rng;
+-            rng.fill_bytes(&mut fake_rng);
+-
+-            HpkeRustCryptoPrng { fake_rng, rng }
+-        }
+-        #[cfg(not(feature = "deterministic-prng"))]
+-        HpkeRustCryptoPrng { rng }
++        Self::HpkePrng::from_rng(rand_chacha::ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)))
+     }
+ 
+     /// Returns an error if the KDF algorithm is not supported by this crypto provider.
+diff --git a/crates/protocols/hpke/src/lib.rs b/crates/protocols/hpke/src/lib.rs
+index 59efaf99e..87aec1a4f 100644
+--- a/crates/protocols/hpke/src/lib.rs
++++ b/crates/protocols/hpke/src/lib.rs
+@@ -497,13 +497,25 @@ impl<Crypto: HpkeCrypto> Hpke<Crypto> {
+         kem_id: KemAlgorithm,
+         kdf_id: KdfAlgorithm,
+         aead_id: AeadAlgorithm,
++    ) -> Self {
++        Self::with_prng(mode, kem_id, kdf_id, aead_id, Crypto::prng())
++    }
++
++    /// Use caller-supplied entropy. Production callers must supply a securely
++    /// seeded generator and must not rewind or reuse streams.
++    pub fn with_prng(
++        mode: Mode,
++        kem_id: KemAlgorithm,
++        kdf_id: KdfAlgorithm,
++        aead_id: AeadAlgorithm,
++        prng: Crypto::HpkePrng,
+     ) -> Self {
+         Self {
+             mode,
+             kem_id,
+             kdf_id,
+             aead_id,
+-            prng: Crypto::prng(),
++            prng,
+         }
+     }
+ 
+diff --git a/crates/protocols/hpke/tests/injected_rng.rs b/crates/protocols/hpke/tests/injected_rng.rs
+new file mode 100644
+index 000000000..eb595ddda
+--- /dev/null
++++ b/crates/protocols/hpke/tests/injected_rng.rs
+@@ -0,0 +1,37 @@
++use hpke_rs::{Hpke, Mode};
++use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
++use hpke_rs_rust_crypto::{HpkeRustCrypto, HpkeRustCryptoPrng};
++
++fn sender(seed: [u8; 32]) -> Hpke<HpkeRustCrypto> {
++    Hpke::with_prng(
++        Mode::Base,
++        KemAlgorithm::DhKem25519,
++        KdfAlgorithm::HkdfSha256,
++        AeadAlgorithm::Aes128Gcm,
++        HpkeRustCryptoPrng::from_seed(seed),
++    )
++}
++
++#[test]
++fn injected_randomness_replays_and_advances() {
++    let mut first = sender([1; 32]);
++    let mut replay = sender([1; 32]);
++    let mut other = sender([2; 32]);
++    let (private, public) = first.derive_key_pair(&[3; 32]).unwrap().into_keys();
++    let seal = |hpke: &mut Hpke<HpkeRustCrypto>| {
++        hpke.seal(&public, b"info", b"aad", b"secret", None, None, None)
++            .unwrap()
++    };
++    let initial = seal(&mut first);
++    assert_eq!(initial, seal(&mut replay));
++    assert_ne!(initial, seal(&mut other));
++    let next = seal(&mut first);
++    assert_ne!(initial, next);
++    assert_eq!(next, seal(&mut replay));
++    assert_eq!(
++        first
++            .open(&initial.0, &private, b"info", b"aad", &initial.1, None, None, None)
++            .unwrap(),
++        b"secret"
++    );
++}
+-- 
+2.39.5 (Apple Git-154)
+

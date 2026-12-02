@@ -1,0 +1,868 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Add an optional zeroize feature to the memory storage
+
+MemoryStorage holds every entity OpenMLS stores, signature keys, HPKE
+key pairs and epoch secrets among them, as serialized bytes in a plain
+HashMap. Overwriting, deleting or dropping a value frees its bytes
+unwiped, and serde_json::to_vec grows its buffer while it serializes,
+freeing partial copies of each secret on the way.
+
+A new optional `zeroize` feature, off by default, stores values as
+Zeroizing<Vec<u8>> (the public StoredValue alias), so a value is wiped
+when it is overwritten, deleted, or dropped with the storage, and lists
+rewritten in place are wiped before they are rewritten. Keys are
+identifiers and are left as they are. Without the feature StoredValue
+is Vec<u8> and behavior is unchanged.
+
+Independently of the feature, values and keys are serialized into a
+buffer of exactly their length (one measuring pass, then one write), so
+no reallocation happens; the bytes are identical to serde_json::to_vec.
+---
+ memory_storage/Cargo.toml         | 3 +
+ memory_storage/src/lib.rs         | 288 +++++++++++++++++++++++++++++++------------------
+ memory_storage/src/persistence.rs | 5 +-
+ 3 files changed, 188 insertions(+), 108 deletions(-)
+
+diff --git a/memory_storage/Cargo.toml b/memory_storage/Cargo.toml
+--- a/memory_storage/Cargo.toml
++++ b/memory_storage/Cargo.toml
+@@ -17,12 +17,15 @@
+ serde_json = "1.0"
+ serde = { workspace = true, features = ["derive"] }
+ log = { version = "0.4" }
++zeroize = { version = "1.9.0", optional = true }
+ hex = { version = "0.4", features = ["serde"], optional = true }
+ base64 = { version = "0.22", optional = true }
+ 
+ [features]
+ test-utils = ["hex", "openmls_traits/test-utils"] # Enable test utilites
+ persistence = ["base64"]
++# Wipe stored values when they are overwritten, deleted or dropped.
++zeroize = ["dep:zeroize"]
+ extensions-draft = ["openmls_traits/extensions-draft"]
+ draft-ietf-mls-pq-ciphersuites = [
+     "openmls_traits/draft-ietf-mls-pq-ciphersuites",
+diff --git a/memory_storage/src/lib.rs b/memory_storage/src/lib.rs
+--- a/memory_storage/src/lib.rs
++++ b/memory_storage/src/lib.rs
+@@ -12,9 +12,27 @@
+ #[cfg(feature = "persistence")]
+ pub mod persistence;
+ 
++/// A stored value. With the `zeroize` feature it is wiped when it is
++/// overwritten, deleted, or dropped with the storage.
++#[cfg(feature = "zeroize")]
++pub type StoredValue = zeroize::Zeroizing<Vec<u8>>;
++/// A stored value.
++#[cfg(not(feature = "zeroize"))]
++pub type StoredValue = Vec<u8>;
++
++/// Empty a stored value's bytes before rewriting them; with the `zeroize`
++/// feature, wipe them first.
++fn clear_for_rewrite(bytes: &mut Vec<u8>) {
++    #[cfg(feature = "zeroize")]
++    zeroize::Zeroize::zeroize(bytes);
++    bytes.clear();
++}
++
++/// Keys are identifiers (group ids, public keys, references); values hold
++/// the serialized entities, secrets among them.
+ #[derive(Debug, Default)]
+ pub struct MemoryStorage {
+-    pub values: RwLock<HashMap<Vec<u8>, Vec<u8>>>,
++    pub values: RwLock<HashMap<Vec<u8>, StoredValue>>,
+ }
+ 
+ // For testing we want to clone.
+@@ -74,7 +92,7 @@
+             let k = read_bytes(r, k_len)?;
+             let v = read_bytes(r, v_len)?;
+ 
+-            map.insert(k, v);
++            map.insert(k, v.into());
+             count -= 1;
+         }
+ 
+@@ -100,7 +118,7 @@
+         log::debug!("  write key: {}", hex::encode(&storage_key));
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+ 
+-        values.insert(storage_key, value.to_vec());
++        values.insert(storage_key, value.into());
+         Ok(())
+     }
+ 
+@@ -118,14 +136,16 @@
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+ 
+         // fetch value from db, falling back to an empty list if doens't exist
+-        let list_bytes = values.entry(storage_key).or_insert_with(|| b"[]".to_vec());
++        let list_bytes: &mut Vec<u8> = values
++            .entry(storage_key)
++            .or_insert_with(|| b"[]".to_vec().into());
+ 
+         // parse old value and push new data
+         let mut list: Vec<Vec<u8>> = serde_json::from_slice(list_bytes)?;
+         list.push(value);
+ 
+         // write back, reusing the old buffer
+-        list_bytes.clear();
++        clear_for_rewrite(list_bytes);
+         serde_json::to_writer(list_bytes, &list)?;
+ 
+         Ok(())
+@@ -145,7 +165,9 @@
+         log::trace!("{}", std::backtrace::Backtrace::capture());
+ 
+         // fetch value from db, falling back to an empty list if doens't exist
+-        let list_bytes = values.entry(storage_key).or_insert_with(|| b"[]".to_vec());
++        let list_bytes: &mut Vec<u8> = values
++            .entry(storage_key)
++            .or_insert_with(|| b"[]".to_vec().into());
+ 
+         // parse old value, find value to delete and remove it from list
+         let mut list: Vec<Vec<u8>> = serde_json::from_slice(list_bytes)?;
+@@ -154,7 +176,7 @@
+         }
+ 
+         // write back, reusing the old buffer
+-        list_bytes.clear();
++        clear_for_rewrite(list_bytes);
+         serde_json::to_writer(list_bytes, &list)?;
+ 
+         Ok(())
+@@ -299,13 +321,13 @@
+         proposal: &QueuedProposal,
+     ) -> Result<(), Self::Error> {
+         // write proposal to key (group_id, proposal_ref)
+-        let key = serde_json::to_vec(&(group_id, proposal_ref))?;
+-        let value = serde_json::to_vec(proposal)?;
++        let key = to_json(&(group_id, proposal_ref))?;
++        let value = to_json(proposal)?;
+         self.write::<CURRENT_VERSION>(QUEUED_PROPOSAL_LABEL, &key, value)?;
+ 
+         // update proposal list for group_id
+-        let key = serde_json::to_vec(group_id)?;
+-        let value = serde_json::to_vec(proposal_ref)?;
++        let key = to_json(group_id)?;
++        let value = to_json(proposal_ref)?;
+         self.append::<CURRENT_VERSION>(PROPOSAL_QUEUE_REFS_LABEL, &key, value)?;
+ 
+         Ok(())
+@@ -321,8 +343,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             TREE_LABEL,
+-            &serde_json::to_vec(&group_id).unwrap(),
+-            serde_json::to_vec(&tree).unwrap(),
++            &to_json(&group_id).unwrap(),
++            to_json(&tree).unwrap(),
+         )
+     }
+ 
+@@ -336,9 +358,9 @@
+     ) -> Result<(), Self::Error> {
+         let mut values = self.values.write().unwrap();
+         let key = build_key::<CURRENT_VERSION, &GroupId>(INTERIM_TRANSCRIPT_HASH_LABEL, group_id);
+-        let value = serde_json::to_vec(&interim_transcript_hash).unwrap();
+-
+-        values.insert(key, value);
++        let value = to_json(&interim_transcript_hash).unwrap();
++
++        values.insert(key, value.into());
+         Ok(())
+     }
+ 
+@@ -352,9 +374,9 @@
+     ) -> Result<(), Self::Error> {
+         let mut values = self.values.write().unwrap();
+         let key = build_key::<CURRENT_VERSION, &GroupId>(GROUP_CONTEXT_LABEL, group_id);
+-        let value = serde_json::to_vec(&group_context).unwrap();
+-
+-        values.insert(key, value);
++        let value = to_json(&group_context).unwrap();
++
++        values.insert(key, value.into());
+         Ok(())
+     }
+ 
+@@ -368,9 +390,9 @@
+     ) -> Result<(), Self::Error> {
+         let mut values = self.values.write().unwrap();
+         let key = build_key::<CURRENT_VERSION, &GroupId>(CONFIRMATION_TAG_LABEL, group_id);
+-        let value = serde_json::to_vec(&confirmation_tag).unwrap();
+-
+-        values.insert(key, value);
++        let value = to_json(&confirmation_tag).unwrap();
++
++        values.insert(key, value.into());
+         Ok(())
+     }
+ 
+@@ -385,9 +407,9 @@
+         let mut values = self.values.write().unwrap();
+         let key =
+             build_key::<CURRENT_VERSION, &SignaturePublicKey>(SIGNATURE_KEY_PAIR_LABEL, public_key);
+-        let value = serde_json::to_vec(&signature_key_pair).unwrap();
+-
+-        values.insert(key, value);
++        let value = to_json(&signature_key_pair).unwrap();
++
++        values.insert(key, value.into());
+         Ok(())
+     }
+ 
+@@ -398,7 +420,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Vec<ProposalRef>, Self::Error> {
+-        self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &serde_json::to_vec(group_id)?)
++        self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn queued_proposals<
+@@ -410,12 +432,12 @@
+         group_id: &GroupId,
+     ) -> Result<Vec<(ProposalRef, QueuedProposal)>, Self::Error> {
+         let refs: Vec<ProposalRef> =
+-            self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &serde_json::to_vec(group_id)?)?;
++            self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &to_json(group_id)?)?;
+ 
+         refs.into_iter()
+             .map(|proposal_ref| -> Result<_, _> {
+                 let key = (group_id, &proposal_ref);
+-                let key = serde_json::to_vec(&key)?;
++                let key = to_json(&key)?;
+ 
+                 let proposal = self.read(QUEUED_PROPOSAL_LABEL, &key)?.unwrap();
+                 Ok((proposal_ref, proposal))
+@@ -523,8 +545,8 @@
+         hash_ref: &HashReference,
+         key_package: &KeyPackage,
+     ) -> Result<(), Self::Error> {
+-        let key = serde_json::to_vec(&hash_ref).unwrap();
+-        let value = serde_json::to_vec(&key_package).unwrap();
++        let key = to_json(&hash_ref).unwrap();
++        let value = to_json(&key_package).unwrap();
+ 
+         self.write::<CURRENT_VERSION>(KEY_PACKAGE_LABEL, &key, value)
+             .unwrap();
+@@ -542,8 +564,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             PSK_LABEL,
+-            &serde_json::to_vec(&psk_id).unwrap(),
+-            serde_json::to_vec(&psk).unwrap(),
++            &to_json(&psk_id).unwrap(),
++            to_json(&psk).unwrap(),
+         )
+     }
+ 
+@@ -557,8 +579,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             ENCRYPTION_KEY_PAIR_LABEL,
+-            &serde_json::to_vec(public_key).unwrap(),
+-            serde_json::to_vec(key_pair).unwrap(),
++            &to_json(public_key).unwrap(),
++            to_json(key_pair).unwrap(),
+         )
+     }
+ 
+@@ -569,7 +591,7 @@
+         &self,
+         hash_ref: &KeyPackageRef,
+     ) -> Result<Option<KeyPackage>, Self::Error> {
+-        let key = serde_json::to_vec(&hash_ref).unwrap();
++        let key = to_json(&hash_ref).unwrap();
+         self.read(KEY_PACKAGE_LABEL, &key)
+     }
+ 
+@@ -577,7 +599,7 @@
+         &self,
+         psk_id: &PskId,
+     ) -> Result<Option<PskBundle>, Self::Error> {
+-        self.read(PSK_LABEL, &serde_json::to_vec(&psk_id).unwrap())
++        self.read(PSK_LABEL, &to_json(&psk_id).unwrap())
+     }
+ 
+     fn encryption_key_pair<
+@@ -589,7 +611,7 @@
+     ) -> Result<Option<HpkeKeyPair>, Self::Error> {
+         self.read(
+             ENCRYPTION_KEY_PAIR_LABEL,
+-            &serde_json::to_vec(public_key).unwrap(),
++            &to_json(public_key).unwrap(),
+         )
+     }
+ 
+@@ -601,7 +623,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             SIGNATURE_KEY_PAIR_LABEL,
+-            &serde_json::to_vec(public_key).unwrap(),
++            &to_json(public_key).unwrap(),
+         )
+     }
+ 
+@@ -611,7 +633,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             ENCRYPTION_KEY_PAIR_LABEL,
+-            &serde_json::to_vec(&public_key).unwrap(),
++            &to_json(&public_key).unwrap(),
+         )
+     }
+ 
+@@ -621,18 +643,18 @@
+     ) -> Result<(), Self::Error> {
+         #[cfg(feature = "virtual-clients-draft")]
+         {
+-            let serialized_ref = serde_json::to_vec(&hash_ref)?;
++            let serialized_ref = to_json(&hash_ref)?;
+             self.delete::<CURRENT_VERSION>(RETAINED_KEY_PACKAGE_MATERIAL_LABEL, &serialized_ref)?;
+             self.delete::<CURRENT_VERSION>(RETAINED_KEY_PACKAGE_EPOCH_LABEL, &serialized_ref)?;
+         }
+-        self.delete::<CURRENT_VERSION>(KEY_PACKAGE_LABEL, &serde_json::to_vec(&hash_ref)?)
++        self.delete::<CURRENT_VERSION>(KEY_PACKAGE_LABEL, &to_json(&hash_ref)?)
+     }
+ 
+     fn delete_psk<PskKey: traits::PskId<CURRENT_VERSION>>(
+         &self,
+         psk_id: &PskKey,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(PSK_LABEL, &serde_json::to_vec(&psk_id)?)
++        self.delete::<CURRENT_VERSION>(PSK_LABEL, &to_json(&psk_id)?)
+     }
+ 
+     fn group_state<
+@@ -642,7 +664,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Option<GroupState>, Self::Error> {
+-        self.read(GROUP_STATE_LABEL, &serde_json::to_vec(&group_id)?)
++        self.read(GROUP_STATE_LABEL, &to_json(&group_id)?)
+     }
+ 
+     fn write_group_state<
+@@ -655,8 +677,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             GROUP_STATE_LABEL,
+-            &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(group_state)?,
++            &to_json(group_id)?,
++            to_json(group_state)?,
+         )
+     }
+ 
+@@ -664,7 +686,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(GROUP_STATE_LABEL, &serde_json::to_vec(group_id)?)
++        self.delete::<CURRENT_VERSION>(GROUP_STATE_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn message_secrets<
+@@ -674,7 +696,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Option<MessageSecrets>, Self::Error> {
+-        self.read(MESSAGE_SECRETS_LABEL, &serde_json::to_vec(group_id)?)
++        self.read(MESSAGE_SECRETS_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn write_message_secrets<
+@@ -687,8 +709,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             MESSAGE_SECRETS_LABEL,
+-            &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(message_secrets)?,
++            &to_json(group_id)?,
++            to_json(message_secrets)?,
+         )
+     }
+ 
+@@ -696,7 +718,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(MESSAGE_SECRETS_LABEL, &serde_json::to_vec(group_id)?)
++        self.delete::<CURRENT_VERSION>(MESSAGE_SECRETS_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn resumption_psk_store<
+@@ -706,7 +728,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Option<ResumptionPskStore>, Self::Error> {
+-        self.read(RESUMPTION_PSK_STORE_LABEL, &serde_json::to_vec(group_id)?)
++        self.read(RESUMPTION_PSK_STORE_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn write_resumption_psk_store<
+@@ -719,8 +741,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             RESUMPTION_PSK_STORE_LABEL,
+-            &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(resumption_psk_store)?,
++            &to_json(group_id)?,
++            to_json(resumption_psk_store)?,
+         )
+     }
+ 
+@@ -728,7 +750,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(RESUMPTION_PSK_STORE_LABEL, &serde_json::to_vec(group_id)?)
++        self.delete::<CURRENT_VERSION>(RESUMPTION_PSK_STORE_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn own_leaf_index<
+@@ -738,7 +760,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Option<LeafNodeIndex>, Self::Error> {
+-        self.read(OWN_LEAF_NODE_INDEX_LABEL, &serde_json::to_vec(group_id)?)
++        self.read(OWN_LEAF_NODE_INDEX_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn write_own_leaf_index<
+@@ -751,8 +773,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             OWN_LEAF_NODE_INDEX_LABEL,
+-            &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(own_leaf_index)?,
++            &to_json(group_id)?,
++            to_json(own_leaf_index)?,
+         )
+     }
+ 
+@@ -760,7 +782,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(OWN_LEAF_NODE_INDEX_LABEL, &serde_json::to_vec(group_id)?)
++        self.delete::<CURRENT_VERSION>(OWN_LEAF_NODE_INDEX_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn group_epoch_secrets<
+@@ -770,7 +792,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Option<GroupEpochSecrets>, Self::Error> {
+-        self.read(EPOCH_SECRETS_LABEL, &serde_json::to_vec(group_id)?)
++        self.read(EPOCH_SECRETS_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn write_group_epoch_secrets<
+@@ -783,8 +805,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             EPOCH_SECRETS_LABEL,
+-            &serde_json::to_vec(group_id)?,
+-            serde_json::to_vec(group_epoch_secrets)?,
++            &to_json(group_id)?,
++            to_json(group_epoch_secrets)?,
+         )
+     }
+ 
+@@ -792,7 +814,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(EPOCH_SECRETS_LABEL, &serde_json::to_vec(group_id)?)
++        self.delete::<CURRENT_VERSION>(EPOCH_SECRETS_LABEL, &to_json(group_id)?)
+     }
+ 
+     fn write_encryption_epoch_key_pairs<
+@@ -807,7 +829,7 @@
+         key_pairs: &[HpkeKeyPair],
+     ) -> Result<(), Self::Error> {
+         let key = epoch_key_pairs_id(group_id, epoch, leaf_index)?;
+-        let value = serde_json::to_vec(key_pairs)?;
++        let value = to_json(key_pairs)?;
+         log::debug!("Writing encryption epoch key pairs");
+         #[cfg(feature = "test-utils")]
+         {
+@@ -869,11 +891,11 @@
+     ) -> Result<(), Self::Error> {
+         // Get all proposal refs for this group.
+         let proposal_refs: Vec<ProposalRef> =
+-            self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &serde_json::to_vec(group_id)?)?;
++            self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &to_json(group_id)?)?;
+         let mut values = self.values.write().unwrap();
+         for proposal_ref in proposal_refs {
+             // Delete all proposals.
+-            let key = serde_json::to_vec(&(group_id, proposal_ref))?;
++            let key = to_json(&(group_id, proposal_ref))?;
+             values.remove(&key);
+         }
+ 
+@@ -891,7 +913,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Option<MlsGroupJoinConfig>, Self::Error> {
+-        self.read(JOIN_CONFIG_LABEL, &serde_json::to_vec(group_id).unwrap())
++        self.read(JOIN_CONFIG_LABEL, &to_json(group_id).unwrap())
+     }
+ 
+     fn write_mls_join_config<
+@@ -902,8 +924,8 @@
+         group_id: &GroupId,
+         config: &MlsGroupJoinConfig,
+     ) -> Result<(), Self::Error> {
+-        let key = serde_json::to_vec(group_id).unwrap();
+-        let value = serde_json::to_vec(config).unwrap();
++        let key = to_json(group_id).unwrap();
++        let value = to_json(config).unwrap();
+ 
+         self.write::<CURRENT_VERSION>(JOIN_CONFIG_LABEL, &key, value)
+     }
+@@ -915,7 +937,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<Vec<LeafNode>, Self::Error> {
+-        self.read_list(OWN_LEAF_NODES_LABEL, &serde_json::to_vec(group_id).unwrap())
++        self.read_list(OWN_LEAF_NODES_LABEL, &to_json(group_id).unwrap())
+     }
+ 
+     fn append_own_leaf_node<
+@@ -926,8 +948,8 @@
+         group_id: &GroupId,
+         leaf_node: &LeafNode,
+     ) -> Result<(), Self::Error> {
+-        let key = serde_json::to_vec(group_id)?;
+-        let value = serde_json::to_vec(leaf_node)?;
++        let key = to_json(group_id)?;
++        let value = to_json(leaf_node)?;
+         self.append::<CURRENT_VERSION>(OWN_LEAF_NODES_LABEL, &key, value)
+     }
+ 
+@@ -935,21 +957,21 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(OWN_LEAF_NODES_LABEL, &serde_json::to_vec(group_id).unwrap())
++        self.delete::<CURRENT_VERSION>(OWN_LEAF_NODES_LABEL, &to_json(group_id).unwrap())
+     }
+ 
+     fn delete_group_config<GroupId: traits::GroupId<CURRENT_VERSION>>(
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(JOIN_CONFIG_LABEL, &serde_json::to_vec(group_id).unwrap())
++        self.delete::<CURRENT_VERSION>(JOIN_CONFIG_LABEL, &to_json(group_id).unwrap())
+     }
+ 
+     fn delete_tree<GroupId: traits::GroupId<CURRENT_VERSION>>(
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(TREE_LABEL, &serde_json::to_vec(group_id).unwrap())
++        self.delete::<CURRENT_VERSION>(TREE_LABEL, &to_json(group_id).unwrap())
+     }
+ 
+     fn delete_confirmation_tag<GroupId: traits::GroupId<CURRENT_VERSION>>(
+@@ -958,7 +980,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             CONFIRMATION_TAG_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
++            &to_json(group_id).unwrap(),
+         )
+     }
+ 
+@@ -966,7 +988,7 @@
+         &self,
+         group_id: &GroupId,
+     ) -> Result<(), Self::Error> {
+-        self.delete::<CURRENT_VERSION>(GROUP_CONTEXT_LABEL, &serde_json::to_vec(group_id).unwrap())
++        self.delete::<CURRENT_VERSION>(GROUP_CONTEXT_LABEL, &to_json(group_id).unwrap())
+     }
+ 
+     fn delete_interim_transcript_hash<GroupId: traits::GroupId<CURRENT_VERSION>>(
+@@ -975,7 +997,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             INTERIM_TRANSCRIPT_HASH_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
++            &to_json(group_id).unwrap(),
+         )
+     }
+ 
+@@ -987,12 +1009,12 @@
+         group_id: &GroupId,
+         proposal_ref: &ProposalRef,
+     ) -> Result<(), Self::Error> {
+-        let key = serde_json::to_vec(group_id).unwrap();
+-        let value = serde_json::to_vec(proposal_ref).unwrap();
++        let key = to_json(group_id).unwrap();
++        let value = to_json(proposal_ref).unwrap();
+ 
+         self.remove_item::<CURRENT_VERSION>(PROPOSAL_QUEUE_REFS_LABEL, &key, value)?;
+ 
+-        let key = serde_json::to_vec(&(group_id, proposal_ref)).unwrap();
++        let key = to_json(&(group_id, proposal_ref)).unwrap();
+         self.delete::<CURRENT_VERSION>(QUEUED_PROPOSAL_LABEL, &key)
+     }
+ 
+@@ -1007,8 +1029,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             APPLICATION_EXPORT_TREE_LABEL,
+-            &serde_json::to_vec(&group_id).unwrap(),
+-            serde_json::to_vec(&application_export_tree).unwrap(),
++            &to_json(&group_id).unwrap(),
++            to_json(&application_export_tree).unwrap(),
+         )
+     }
+ 
+@@ -1041,7 +1063,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             APPLICATION_EXPORT_TREE_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
++            &to_json(group_id).unwrap(),
+         )
+     }
+ 
+@@ -1056,8 +1078,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             VC_EMULATION_EPOCH_STATE_LABEL,
+-            &serde_json::to_vec(epoch_id).unwrap(),
+-            serde_json::to_vec(vc_emulation_epoch_state).unwrap(),
++            &to_json(epoch_id).unwrap(),
++            to_json(vc_emulation_epoch_state).unwrap(),
+         )
+     }
+ 
+@@ -1082,13 +1104,13 @@
+         &self,
+         epoch_id: &EpochId,
+     ) -> Result<bool, Self::Error> {
+-        let serialized_epoch_id = serde_json::to_vec(epoch_id)?;
++        let serialized_epoch_id = to_json(epoch_id)?;
+         // Hold the write lock across the liveness check and the deletion so a
+         // material stored concurrently cannot be orphaned.
+         let mut values = self.values.write().unwrap();
+         let referenced = values
+             .iter()
+-            .any(|(key, value)| is_epoch_tag(key) && value == &serialized_epoch_id);
++            .any(|(key, value)| is_epoch_tag(key) && value.as_slice() == serialized_epoch_id.as_slice());
+         if referenced {
+             return Ok(false);
+         }
+@@ -1114,8 +1136,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             VC_EMULATION_BINDING_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
+-            serde_json::to_vec(bindings).unwrap(),
++            &to_json(group_id).unwrap(),
++            to_json(bindings).unwrap(),
+         )
+     }
+ 
+@@ -1142,7 +1164,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             VC_EMULATION_BINDING_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
++            &to_json(group_id).unwrap(),
+         )
+     }
+ 
+@@ -1157,8 +1179,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             REGISTERED_VC_EMULATION_EPOCH_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
+-            serde_json::to_vec(registered).unwrap(),
++            &to_json(group_id).unwrap(),
++            to_json(registered).unwrap(),
+         )
+     }
+ 
+@@ -1186,7 +1208,7 @@
+     ) -> Result<(), Self::Error> {
+         self.delete::<CURRENT_VERSION>(
+             REGISTERED_VC_EMULATION_EPOCH_LABEL,
+-            &serde_json::to_vec(group_id).unwrap(),
++            &to_json(group_id).unwrap(),
+         )
+     }
+ 
+@@ -1201,8 +1223,8 @@
+     ) -> Result<(), Self::Error> {
+         self.write::<CURRENT_VERSION>(
+             VC_OPERATION_TREE_LABEL,
+-            &serde_json::to_vec(epoch_id).unwrap(),
+-            serde_json::to_vec(vc_operation_tree).unwrap(),
++            &to_json(epoch_id).unwrap(),
++            to_json(vc_operation_tree).unwrap(),
+         )
+     }
+ 
+@@ -1234,7 +1256,7 @@
+         operation_tree: &VcOperationTree,
+         materials: &[(KeyPackageRef, RetainedKeyPackageMaterial)],
+     ) -> Result<(), Self::Error> {
+-        let serialized_epoch_id = serde_json::to_vec(epoch_id)?;
++        let serialized_epoch_id = to_json(epoch_id)?;
+         // Take the write lock once so the advanced tree and all materials are
+         // written together. A reader cannot observe an advanced tree without
+         // the materials it produced.
+@@ -1243,19 +1265,19 @@
+             VC_OPERATION_TREE_LABEL,
+             serialized_epoch_id.clone(),
+         );
+-        values.insert(tree_key, serde_json::to_vec(operation_tree)?);
++        values.insert(tree_key, to_json(operation_tree)?.into());
+         for (hash_ref, record) in materials {
+-            let serialized_ref = serde_json::to_vec(hash_ref)?;
++            let serialized_ref = to_json(hash_ref)?;
+             let material_key = build_key_from_vec::<CURRENT_VERSION>(
+                 RETAINED_KEY_PACKAGE_MATERIAL_LABEL,
+                 serialized_ref.clone(),
+             );
+-            values.insert(material_key, serde_json::to_vec(record)?);
++            values.insert(material_key, to_json(record)?.into());
+             let epoch_tag_key = build_key_from_vec::<CURRENT_VERSION>(
+                 RETAINED_KEY_PACKAGE_EPOCH_LABEL,
+                 serialized_ref,
+             );
+-            values.insert(epoch_tag_key, serialized_epoch_id.clone());
++            values.insert(epoch_tag_key, serialized_epoch_id.clone().into());
+         }
+         Ok(())
+     }
+@@ -1284,11 +1306,11 @@
+         &self,
+         epoch_id: &EpochId,
+     ) -> Result<bool, Self::Error> {
+-        let serialized_epoch_id = serde_json::to_vec(epoch_id)?;
++        let serialized_epoch_id = to_json(epoch_id)?;
+         let values = self.values.read().unwrap();
+         let referenced = values
+             .iter()
+-            .any(|(key, value)| is_epoch_tag(key) && value == &serialized_epoch_id);
++            .any(|(key, value)| is_epoch_tag(key) && value.as_slice() == serialized_epoch_id.as_slice());
+         Ok(referenced)
+     }
+ 
+@@ -1299,7 +1321,7 @@
+         &self,
+         hash_ref: &KeyPackageRef,
+     ) -> Result<(), Self::Error> {
+-        let serialized_ref = serde_json::to_vec(hash_ref)?;
++        let serialized_ref = to_json(hash_ref)?;
+         self.delete::<CURRENT_VERSION>(RETAINED_KEY_PACKAGE_MATERIAL_LABEL, &serialized_ref)?;
+         self.delete::<CURRENT_VERSION>(RETAINED_KEY_PACKAGE_EPOCH_LABEL, &serialized_ref)
+     }
+@@ -1319,9 +1341,29 @@
+     storage_key.starts_with(RETAINED_KEY_PACKAGE_EPOCH_LABEL)
+ }
+ 
++/// Serialize `value` into a buffer of exactly its length: growing a buffer
++/// would free partial copies of a serialized secret unwiped.
++fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
++    struct Length(usize);
++    impl std::io::Write for Length {
++        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
++            self.0 = self.0.saturating_add(bytes.len());
++            Ok(bytes.len())
++        }
++        fn flush(&mut self) -> std::io::Result<()> {
++            Ok(())
++        }
++    }
++    let mut length = Length(0);
++    serde_json::to_writer(&mut length, value)?;
++    let mut out = Vec::with_capacity(length.0);
++    serde_json::to_writer(&mut out, value)?;
++    Ok(out)
++}
++
+ /// Build a key with version and label.
+ fn build_key<const V: u16, K: Serialize>(label: &[u8], key: K) -> Vec<u8> {
+-    build_key_from_vec::<V>(label, serde_json::to_vec(&key).unwrap())
++    build_key_from_vec::<V>(label, to_json(&key).unwrap())
+ }
+ 
+ fn epoch_key_pairs_id(
+@@ -1329,9 +1371,9 @@
+     epoch: &impl traits::EpochKey<CURRENT_VERSION>,
+     leaf_index: u32,
+ ) -> Result<Vec<u8>, <MemoryStorage as StorageProvider<CURRENT_VERSION>>::Error> {
+-    let mut key = serde_json::to_vec(group_id)?;
+-    key.extend_from_slice(&serde_json::to_vec(epoch)?);
+-    key.extend_from_slice(&serde_json::to_vec(&leaf_index)?);
++    let mut key = to_json(group_id)?;
++    key.extend_from_slice(&to_json(epoch)?);
++    key.extend_from_slice(&to_json(&leaf_index)?);
+     Ok(key)
+ }
+ 
+@@ -1340,3 +1382,35 @@
+         Self::SerializationError
+     }
+ }
++
++#[cfg(test)]
++mod wiping_tests {
++    use super::*;
++
++    #[test]
++    fn serialized_values_are_allocated_at_their_exact_length() {
++        let value = (vec![7u8; 1000], "a secret", 12345u64);
++        let json = to_json(&value).unwrap();
++        assert_eq!(json, serde_json::to_vec(&value).unwrap());
++        assert_eq!(json.capacity(), json.len());
++    }
++
++    #[cfg(feature = "zeroize")]
++    #[test]
++    fn stored_values_are_wiped_when_replaced_removed_or_dropped() {
++        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
++        let storage = MemoryStorage::default();
++        storage
++            .write::<CURRENT_VERSION>(b"label", b"key", b"secret".to_vec())
++            .unwrap();
++        storage
++            .write::<CURRENT_VERSION>(b"label", b"key", b"other".to_vec())
++            .unwrap();
++        let values = storage.values.read().unwrap();
++        assert_eq!(values.len(), 1);
++        for value in values.values() {
++            wiped_on_drop(value);
++            assert_eq!(value.as_slice(), b"other");
++        }
++    }
++}
+diff --git a/memory_storage/src/persistence.rs b/memory_storage/src/persistence.rs
+--- a/memory_storage/src/persistence.rs
++++ b/memory_storage/src/persistence.rs
+@@ -61,7 +61,10 @@
+                 for (key, value) in ser_ks.values {
+                     ks_map.insert(
+                         base64::prelude::BASE64_STANDARD.decode(key).unwrap(),
+-                        base64::prelude::BASE64_STANDARD.decode(value).unwrap(),
++                        base64::prelude::BASE64_STANDARD
++                            .decode(value)
++                            .unwrap()
++                            .into(),
+                     );
+                 }
+                 Ok(())
+-- 
+2.50.1
+

@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in Vor went wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us! Issues are public, so keep passwords, vault
+        contents, invitations, onion addresses and real names out of them.
+        Security problems go through the Security tab instead (SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Vor version or commit
+      placeholder: v0.1.0, or the output of git rev-parse HEAD
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15.1 (arm64), Windows 11, Ubuntu 24.04…
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, one step per line. A made-up test vault is perfect.
+      placeholder: |
+        1. Make a vault
+        2. Go online
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Vor's log (standard error) is redacted by default: it shows where
+        events came from and leaves out network details, so it is safe to
+        paste. A log written with VOR_DEBUG_TOR=1 holds details that can
+        identify your device. Never post one, here or anywhere.
+      render: text

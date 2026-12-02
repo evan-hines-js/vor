@@ -1,0 +1,20 @@
+{
+  "world": "sim_world",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "Unreachable { slot: 1, from: 0 }",
+  "actions": [
+    {
+      "request_removal": {
+        "requester": 0,
+        "target": 2
+      }
+    },
+    {
+      "restart": {
+        "slot": 0
+      }
+    },
+    "heal"
+  ]
+}

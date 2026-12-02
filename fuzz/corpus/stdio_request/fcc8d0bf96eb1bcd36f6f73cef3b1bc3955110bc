@@ -1,0 +1,8 @@
+{"configuration":{"daemon":{"endpoint":{"adind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"approve_pa2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz4lrr7snrwyfdbjlehg1iuvmyd.onion","kind":"onion","port":18083},"password":"pw","u1sername":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges"5optfad.onion\",\"nomvmeuvsjz2lrr7snrwyfdbjlehg1iuvmyd.onion","kind":"onion","posername":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges"5optfad.onioj\",\"noise\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68cpaymenÿ"stts"9dve_payment","offer":"07070707070707070707070707070707070707070707070'0707070707070707afef054ef6bd1e7e2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz4lrr7snrwyfdbjlehg1iuvmyd.onion","kind":"onion","port":18083},"password":"pw","u1sername":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges"5optfad.onion\ecret\":\"e8923b8011c9597f5a49423ef8641

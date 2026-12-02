@@ -1,0 +1,279 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Add an optional zeroize feature that wipes handshake secrets
+
+The handshake's chaining key and hash, every HKDF and HMAC
+intermediate, each derived cipher key and every DH output stay in
+memory after they go out of scope: SymmetricStateData is Copy, and the
+checkpoints write_message and read_message take are dropped unwiped. A
+later read of the process's memory recovers them.
+
+A new optional `zeroize` feature, off by default, wipes them.
+SymmetricStateData becomes Clone instead of Copy and wipes h and ck on
+drop, so the live state and every checkpoint are wiped. mix_key,
+mix_key_and_hash and split wipe their HKDF outputs and cipher keys; the
+default Hash::hmac, Hash::hkdf and Cipher::rekey wipe their
+intermediates; DH outputs and dangerously_get_raw_split's HKDF outputs
+are wiped after use. The feature is confined to one module, src/wipe.rs:
+without it, wiping is a no-op and behavior is unchanged.
+
+Keys held by the resolvers' primitives (Dh25519, CipherChaChaPoly and
+the rest) are left to the resolvers; a caller that wants them wiped
+supplies its own through CryptoResolver.
+---
+ Cargo.toml            | 3 +++
+ src/handshakestate.rs | 12 +++++++++---
+ src/lib.rs            | 1 +
+ src/symmetricstate.rs | 44 ++++++++++++++++++++++++++++++++++++++++++--
+ src/types.rs          | 11 +++++++++++
+ src/wipe.rs           | 13 +++++++++++++
+ 6 files changed, 79 insertions(+), 5 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -36,6 +36,8 @@
+ vector-tests = []
+ hfs = []
+ risky-raw-split = []
++# Wipe handshake secrets (chaining key, hash, HKDF and DH outputs) after use.
++zeroize = ["dep:zeroize"]
+ 
+ # Backwards-compatibility aliases
+ pqclean_kyber1024 = ["use-pqcrypto-kyber1024"]
+@@ -69,6 +71,7 @@
+ 
+ [dependencies]
+ subtle = { version = "2.4", default-features = false }
++zeroize = { version = "1.8", default-features = false, optional = true }
+ 
+ # default crypto provider
+ getrandom = { version = "0.3", optional = true }
+diff --git a/src/handshakestate.rs b/src/handshakestate.rs
+--- a/src/handshakestate.rs
++++ b/src/handshakestate.rs
+@@ -14,6 +14,7 @@
+     transportstate::TransportState,
+     types::{Dh, Hash, Random},
+     utils::Toggle,
++    wipe::Wipe,
+ };
+ #[cfg(not(feature = "std"))]
+ use alloc::boxed::Box;
+@@ -268,8 +269,9 @@
+                     },
+                 },
+                 Token::Dh(t) => {
+-                    let dh_out = self.dh(t)?;
++                    let mut dh_out = self.dh(t)?;
+                     self.symmetricstate.mix_key(&dh_out[..self.dh_len()]);
++                    dh_out.zeroize();
+                 },
+                 #[cfg(feature = "hfs")]
+                 Token::E1 => {
+@@ -402,8 +404,9 @@
+                     },
+                 },
+                 Token::Dh(t) => {
+-                    let dh_out = self.dh(t)?;
++                    let mut dh_out = self.dh(t)?;
+                     self.symmetricstate.mix_key(&dh_out[..self.dh_len()]);
++                    dh_out.zeroize();
+                 },
+                 #[cfg(feature = "hfs")]
+                 Token::E1 => {
+@@ -511,7 +514,10 @@
+     pub fn dangerously_get_raw_split(&mut self) -> ([u8; CIPHERKEYLEN], [u8; CIPHERKEYLEN]) {
+         let mut output = ([0u8; MAXHASHLEN], [0u8; MAXHASHLEN]);
+         self.symmetricstate.split_raw(&mut output.0, &mut output.1);
+-        (output.0[..CIPHERKEYLEN].try_into().unwrap(), output.1[..CIPHERKEYLEN].try_into().unwrap())
++        let split =
++            (output.0[..CIPHERKEYLEN].try_into().unwrap(), output.1[..CIPHERKEYLEN].try_into().unwrap());
++        output.zeroize();
++        split
+     }
+ 
+     /// Convert this `HandshakeState` into a `TransportState` with an internally stored nonce.
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -162,6 +162,7 @@
+ mod symmetricstate;
+ mod transportstate;
+ mod utils;
++mod wipe;
+ 
+ pub mod params;
+ pub mod resolvers;
+diff --git a/src/symmetricstate.rs b/src/symmetricstate.rs
+--- a/src/symmetricstate.rs
++++ b/src/symmetricstate.rs
+@@ -6,14 +6,31 @@
+     constants::{CIPHERKEYLEN, MAXHASHLEN},
+     error::Error,
+     types::Hash,
++    wipe::Wipe,
+ };
+ 
+-#[derive(Copy, Clone)]
++#[derive(Clone)]
+ pub(crate) struct SymmetricStateData {
+     h: [u8; MAXHASHLEN],
+     ck: [u8; MAXHASHLEN],
+     has_key: bool,
+ }
++
++impl SymmetricStateData {
++    fn wipe(&mut self) {
++        self.h.zeroize();
++        self.ck.zeroize();
++    }
++}
++
++impl Drop for SymmetricStateData {
++    fn drop(&mut self) {
++        self.wipe();
++    }
++}
++
++#[cfg(feature = "zeroize")]
++impl zeroize::ZeroizeOnDrop for SymmetricStateData {}
+ 
+ impl Default for SymmetricStateData {
+     fn default() -> Self {
+@@ -63,6 +80,8 @@
+         self.inner.ck = hkdf_output.0;
+         self.cipherstate.set(&cipher_key, 0);
+         self.inner.has_key = true;
++        hkdf_output.zeroize();
++        cipher_key.zeroize();
+     }
+ 
+     pub fn mix_hash(&mut self, data: &[u8]) {
+@@ -91,6 +110,8 @@
+         let mut cipher_key = [0_u8; CIPHERKEYLEN];
+         cipher_key.copy_from_slice(&hkdf_output.2[..CIPHERKEYLEN]);
+         self.cipherstate.set(&cipher_key, 0);
++        hkdf_output.zeroize();
++        cipher_key.zeroize();
+     }
+ 
+     pub fn has_key(&self) -> bool {
+@@ -139,6 +160,8 @@
+         cipher_keys.1.copy_from_slice(&hkdf_output.1[..CIPHERKEYLEN]);
+         child1.set(&cipher_keys.0, 0);
+         child2.set(&cipher_keys.1, 0);
++        hkdf_output.zeroize();
++        cipher_keys.zeroize();
+     }
+ 
+     pub fn split_raw(&mut self, out1: &mut [u8], out2: &mut [u8]) {
+@@ -147,7 +170,7 @@
+     }
+ 
+     pub(crate) fn checkpoint(&mut self) -> SymmetricStateData {
+-        self.inner
++        self.inner.clone()
+     }
+ 
+     pub(crate) fn restore(&mut self, checkpoint: SymmetricStateData) {
+@@ -159,3 +182,20 @@
+         &self.inner.h[..hash_len]
+     }
+ }
++
++#[cfg(all(test, feature = "zeroize"))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn chaining_key_and_hash_are_wiped_on_drop() {
++        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
++        let mut data = SymmetricStateData { h: [1; MAXHASHLEN], ck: [2; MAXHASHLEN], has_key: true };
++        wiped_on_drop(&data);
++        let checkpoint = data.clone();
++        data.wipe();
++        assert_eq!(data.h, [0; MAXHASHLEN]);
++        assert_eq!(data.ck, [0; MAXHASHLEN]);
++        assert_eq!(checkpoint.ck, [2; MAXHASHLEN], "a checkpoint is its own copy");
++    }
++}
+diff --git a/src/types.rs b/src/types.rs
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -2,6 +2,7 @@
+ 
+ use crate::{
+     constants::{CIPHERKEYLEN, MAXBLOCKLEN, MAXHASHLEN, TAGLEN},
++    wipe::Wipe,
+     Error,
+ };
+ 
+@@ -87,6 +88,8 @@
+         key.copy_from_slice(&ciphertext[..CIPHERKEYLEN]);
+ 
+         self.set(&key);
++        ciphertext.zeroize();
++        key.zeroize();
+     }
+ }
+ 
+@@ -132,6 +135,9 @@
+         self.input(&opad[..block_len]);
+         self.input(&inner_output[..hash_len]);
+         self.result(out);
++        ipad.zeroize();
++        opad.zeroize();
++        inner_output.zeroize();
+     }
+ 
+     /// Derive keys as specified in the Noise spec.
+@@ -151,6 +157,7 @@
+         self.hmac(chaining_key, input_key_material, &mut temp_key);
+         self.hmac(&temp_key, &[1_u8], out1);
+         if outputs == 1 {
++            temp_key.zeroize();
+             return;
+         }
+ 
+@@ -158,7 +165,9 @@
+         copy_slices!(out1[0..hash_len], &mut in2);
+         in2[hash_len] = 2;
+         self.hmac(&temp_key, &in2[..=hash_len], out2);
++        in2.zeroize();
+         if outputs == 2 {
++            temp_key.zeroize();
+             return;
+         }
+ 
+@@ -166,6 +175,8 @@
+         copy_slices!(out2[0..hash_len], &mut in3);
+         in3[hash_len] = 3;
+         self.hmac(&temp_key, &in3[..=hash_len], out3);
++        in3.zeroize();
++        temp_key.zeroize();
+     }
+ }
+ 
+diff --git a/src/wipe.rs b/src/wipe.rs
+new file mode 100644
+--- /dev/null
++++ b/src/wipe.rs
+@@ -0,0 +1,13 @@
++//! Wiping of secrets after use: real with the `zeroize` feature, a no-op
++//! without it. Call `.zeroize()` with `Wipe` in scope.
++
++#[cfg(feature = "zeroize")]
++pub(crate) use zeroize::Zeroize as Wipe;
++
++#[cfg(not(feature = "zeroize"))]
++pub(crate) trait Wipe {
++    fn zeroize(&mut self) {}
++}
++
++#[cfg(not(feature = "zeroize"))]
++impl<T: ?Sized> Wipe for T {}
+-- 
+2.50.1
+

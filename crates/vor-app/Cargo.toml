@@ -1,0 +1,117 @@
+[package]
+license.workspace = true
+name = "vor-app"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+borsh.workspace = true
+libc = "0.2"
+futures.workspace = true
+ed25519-dalek.workspace = true
+async-trait.workspace = true
+vor-keys.workspace = true
+vor-authenticator.workspace = true
+vor-files.workspace = true
+vor-fs.workspace = true
+rand.workspace = true
+rand_chacha = "0.10"
+sha2.workspace = true
+sha1 = "0.11"
+hmac = { workspace = true }
+form_urlencoded = "1.2.2"
+vor-vault.workspace = true
+vor-bundle.workspace = true
+rusqlite = { workspace = true }
+vor-core.workspace = true
+vor-crypto.workspace = true
+vor-gossip = { workspace = true, optional = true }
+vor-overlay = { workspace = true, optional = true }
+vor-ids.workspace = true
+vor-onion.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+safelog.workspace = true
+tracing-subscriber.workspace = true
+zeroize = { workspace = true, features = ["serde"] }
+hex.workspace = true
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+keepass = { version = "0.17.0", default-features = false, features = ["zeroize"] }
+unicode-normalization = "0.1"
+secrecy = "0.10.3"
+base64 = "0.23"
+
+[dev-dependencies]
+vor-authenticator = { workspace = true, features = ["software"] }
+sha2.workspace = true
+async-trait.workspace = true
+rusqlite.workspace = true
+vor-sim.workspace = true
+openmls_rust_crypto.workspace = true
+tempfile.workspace = true
+vor-test-fixtures.workspace = true
+vor-files = { workspace = true, features = ["test-utils"] }
+vor-onion = { workspace = true, features = ["sim"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+default = ["networked"]
+networked = ["vor-onion/tor", "dep:vor-gossip", "dep:vor-overlay"]
+uat = ["networked", "vor-authenticator/software", "vor-onion/loopback", "tokio/fs", "tokio/signal"]
+
+[[bin]]
+name = "vor-uat"
+path = "src/bin/vor-uat.rs"
+required-features = ["uat"]
+
+[[bin]]
+name = "vor-headless"
+path = "src/bin/vor-headless.rs"
+
+# These suites exercise shared-vault behavior and require the networked build.
+[[test]]
+name = "app_world"
+required-features = ["networked"]
+
+[[test]]
+name = "bridges"
+required-features = ["networked"]
+
+[[test]]
+name = "file_state"
+required-features = ["networked"]
+
+[[test]]
+name = "files"
+required-features = ["networked"]
+
+[[test]]
+name = "native_files"
+required-features = ["networked"]
+
+[[test]]
+name = "network"
+required-features = ["networked"]
+
+[[test]]
+name = "network_lease"
+required-features = ["networked"]
+
+[[test]]
+name = "split"
+required-features = ["networked"]
+
+[[test]]
+name = "tor_relays"
+required-features = ["networked"]
+
+[target.'cfg(vor_loom)'.dev-dependencies]
+loom.workspace = true

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH 1/2] tor-circmgr: let the onion circuit pool go dormant
+
+Add HsCircPool::set_dormant. While dormant, the background launcher
+builds no circuits: it skips its iterations and stops a refill that is
+already under way before its next attempt, instead of retrying until the
+pool is full. Waking fires the launcher so the pool refills at once.
+
+A suspended TaskSchedule only stops the launcher between iterations; a
+refill that started before dormancy could otherwise keep retrying failed
+circuits for minutes.
+---
+ crates/tor-circmgr/src/hspool.rs | 30 +++++++++++++++++++++++++++++-
+ 1 file changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/crates/tor-circmgr/src/hspool.rs b/crates/tor-circmgr/src/hspool.rs
+--- a/crates/tor-circmgr/src/hspool.rs
++++ b/crates/tor-circmgr/src/hspool.rs
+@@ -6,7 +6,10 @@
+ 
+ use std::{
+     ops::Deref,
+-    sync::{Arc, Mutex, Weak},
++    sync::{
++        Arc, Mutex, Weak,
++        atomic::{AtomicBool, Ordering},
++    },
+ };
+ 
+ use crate::{
+@@ -380,6 +383,20 @@
+     /// Return the current wall-clock time from the runtime.
+     pub fn wallclock(&self) -> SystemTime {
+         self.0.circmgr.mgr.peek_runtime().wallclock()
++    }
++
++    /// Stop or restart building preemptive circuits.
++    ///
++    /// While dormant, the background launcher builds no circuits, including
++    /// the remaining attempts of a refill that was already under way.
++    /// Leaving dormancy makes the launcher refill the pool at once.
++    pub fn set_dormant(&self, dormant: bool) {
++        self.0.dormant.store(dormant, Ordering::SeqCst);
++        if !dormant {
++            if let Some(handle) = self.0.launcher_handle.get() {
++                handle.fire();
++            }
++        }
+     }
+ }
+ 
+@@ -395,6 +412,8 @@
+     //
+     // TODO MSRV TBD: Replace with OnceLock (#1996)
+     launcher_handle: OnceCell<TaskHandle>,
++    /// Whether the background launcher is to build no circuits.
++    dormant: AtomicBool,
+     /// The mutable state of this pool.
+     inner: Mutex<Inner<B::Tunnel>>,
+ }
+@@ -420,6 +439,7 @@
+         Self {
+             circmgr,
+             launcher_handle: OnceCell::new(),
++            dormant: AtomicBool::new(false),
+             inner: Mutex::new(Inner { pool }),
+         }
+     }
+@@ -1148,6 +1168,10 @@
+                 break;
+             }
+         };
++        if pool.dormant.load(Ordering::SeqCst) {
++            // Waking up fires the schedule again.
++            continue;
++        }
+         let now = pool.circmgr.mgr.peek_runtime().now();
+         pool.remove_closed();
+         let mut circs_to_launch = {
+@@ -1168,6 +1192,10 @@
+ 
+         // TODO: refactor this to launch the circuits in parallel
+         'inner: while circs_to_launch.n_to_launch() > 0 {
++            if pool.dormant.load(Ordering::SeqCst) {
++                // We are dormant: build nothing until we are woken up.
++                break 'inner;
++            }
+             max_attempts -= 1;
+             if max_attempts == 0 {
+                 // We want to avoid retrying over and over in a tight loop if all our attempts
+-- 
+2.39.5 (Apple Git-154)
+

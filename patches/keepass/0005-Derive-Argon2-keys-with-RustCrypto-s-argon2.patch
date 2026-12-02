@@ -1,0 +1,389 @@
+From dee726afb173379e32b6cb8ac73952987e119e72 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH 5/5] Derive Argon2 keys with RustCrypto's argon2
+
+rust-argon2 allocates Argon2's working memory itself and frees it
+unwiped. Every block in it is computed from the composite key, so that
+memory (up to the database's whole Argon2 memory setting) stays readable
+after a database is opened. It also truncates parameters with `as`
+casts, so an out-of-range memory or iteration count silently derived a
+different key.
+
+RustCrypto's `argon2` crate, which this crate's other primitives come
+from, lets the caller supply the working memory
+(`hash_password_into_with_memory`). The memory is allocated here as a
+`Secret`, so with the `zeroize` feature (which now forwards to
+`argon2/zeroize`) it is wiped once the key is derived. Its reservation
+uses `try_reserve_exact`, so a memory setting the system cannot meet is
+an error rather than an abort. Memory and iterations that do not fit
+Argon2's 32-bit parameters are refused with
+`CryptographyError::KdfParameterOutOfRange`.
+
+This changes the public KDF types: `KdfConfig::Argon2` and `Argon2id`
+carry `argon2::Version` from RustCrypto (`V0x10`, `V0x13`) instead of
+rust-argon2's (`Version10`, `Version13`), and `CryptographyError::Argon2`
+wraps RustCrypto's `argon2::Error`. The crate is used without its default
+`password-hash` features. RustCrypto's Argon2 computes lanes in turn
+rather than in parallel threads, so a database with several lanes takes
+longer to open on a multi-core machine; its `parallel` feature (rayon)
+could restore that.
+
+The existing tests that open KeePassXC-written Argon2d and Argon2id
+databases pass unchanged, and a new test checks that out-of-range
+parameters are errors.
+---
+ Cargo.toml               |   3 +-
+ src/config.rs            |  20 +++----
+ src/crypt/kdf.rs         | 119 +++++++++++++++++++++------------------
+ src/crypt/mod.rs         |   4 ++
+ src/format/kdbx4/mod.rs  |   4 +-
+ tests/common/mod.rs      |   4 +-
+ tests/kdbx41_features.rs |   2 +-
+ 7 files changed, 86 insertions(+), 70 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index d84410b..2d45024 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -35,6 +35,7 @@ _merge = []
+ # crate and in the RustCrypto crates it uses. See `src/secret.rs`.
+ zeroize = [
+   "aes/zeroize",
++  "argon2/zeroize",
+   "cbc/zeroize",
+   "chacha20/zeroize",
+   "cipher/zeroize",
+@@ -65,7 +66,7 @@ chrono = { version = "0.4.23", default-features = false, features = [
+ ] }
+ 
+ # cryptography
+-rust-argon2 = "3.0"
++argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+ sha1 = { version = "0.11", optional = true }
+ sha2 = "0.11"
+ aes = "0.9"
+diff --git a/src/config.rs b/src/config.rs
+index b46f65e..6f19a5c 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -65,7 +65,7 @@ impl Default for DatabaseConfig {
+                 iterations: 50,
+                 memory: 1024 * 1024,
+                 parallelism: 4,
+-                version: argon2::Version::Version13,
++                version: argon2::Version::V0x13,
+             },
+             public_custom_data: None,
+         }
+@@ -291,7 +291,7 @@ fn serialize_argon2_version<S: serde::Serializer>(
+     version: &argon2::Version,
+     serializer: S,
+ ) -> Result<<S as serde::Serializer>::Ok, <S as serde::Serializer>::Error> {
+-    serializer.serialize_u32(version.as_u32())
++    serializer.serialize_u32(u32::from(*version))
+ }
+ 
+ impl KdfConfig {
+@@ -334,7 +334,7 @@ impl KdfConfig {
+                 iterations: *iterations,
+                 parallelism: *parallelism,
+                 version: *version,
+-                variant: argon2::Variant::Argon2d,
++                algorithm: argon2::Algorithm::Argon2d,
+             }),
+             KdfConfig::Argon2id {
+                 memory,
+@@ -347,7 +347,7 @@ impl KdfConfig {
+                 iterations: *iterations,
+                 parallelism: *parallelism,
+                 version: *version,
+-                variant: argon2::Variant::Argon2id,
++                algorithm: argon2::Algorithm::Argon2id,
+             }),
+         }
+     }
+@@ -374,7 +374,7 @@ impl KdfConfig {
+                 vd.set(KDF_SALT, seed.to_vec());
+                 vd.set(KDF_ITERATIONS, *iterations);
+                 vd.set(KDF_PARALLELISM, *parallelism);
+-                vd.set(KDF_VERSION, version.as_u32());
++                vd.set(KDF_VERSION, u32::from(*version));
+             }
+             KdfConfig::Argon2id {
+                 memory,
+@@ -387,7 +387,7 @@ impl KdfConfig {
+                 vd.set(KDF_SALT, seed.to_vec());
+                 vd.set(KDF_ITERATIONS, *iterations);
+                 vd.set(KDF_PARALLELISM, *parallelism);
+-                vd.set(KDF_VERSION, version.as_u32());
++                vd.set(KDF_VERSION, u32::from(*version));
+             }
+         }
+ 
+@@ -414,8 +414,8 @@ impl TryFrom<VariantDictionary> for (KdfConfig, Vec<u8>) {
+             let version: u32 = *vd.get_typed(KDF_VERSION)?;
+ 
+             let version = match version {
+-                0x10 => argon2::Version::Version10,
+-                0x13 => argon2::Version::Version13,
++                0x10 => argon2::Version::V0x10,
++                0x13 => argon2::Version::V0x13,
+                 _ => return Err(KdfConfigError::InvalidKDFVersion { version }),
+             };
+ 
+@@ -436,8 +436,8 @@ impl TryFrom<VariantDictionary> for (KdfConfig, Vec<u8>) {
+             let version: u32 = *vd.get_typed(KDF_VERSION)?;
+ 
+             let version = match version {
+-                0x10 => argon2::Version::Version10,
+-                0x13 => argon2::Version::Version13,
++                0x10 => argon2::Version::V0x10,
++                0x13 => argon2::Version::V0x13,
+                 _ => return Err(KdfConfigError::InvalidKDFVersion { version }),
+             };
+ 
+diff --git a/src/crypt/kdf.rs b/src/crypt/kdf.rs
+index b2a896a..e0deaa7 100644
+--- a/src/crypt/kdf.rs
++++ b/src/crypt/kdf.rs
+@@ -1,4 +1,4 @@
+-use std::convert::TryInto;
++use std::convert::{TryFrom, TryInto};
+ 
+ use aes::Aes256;
+ use cipher::{BlockCipherEncrypt, KeyInit};
+@@ -6,6 +6,7 @@ use hybrid_array::{typenum::U32, Array as GenericArray};
+ use sha2::{Digest, Sha256};
+ 
+ use super::CryptographyError;
++use crate::secret::secret;
+ 
+ pub(crate) trait Kdf {
+     fn transform_key(
+@@ -37,8 +38,8 @@ impl Kdf for AesKdf {
+         let block2: GenericArray<u8, _> = composite_key[16..]
+             .try_into()
+             .map_err(|_| CryptographyError::InvalidLength(cipher::InvalidLength))?;
+-        let mut block1 = crate::secret::secret(block1);
+-        let mut block2 = crate::secret::secret(block2);
++        let mut block1 = secret(block1);
++        let mut block2 = secret(block2);
+         for _ in 0..self.rounds {
+             cipher.encrypt_block(&mut block1);
+             cipher.encrypt_block(&mut block2);
+@@ -59,7 +60,7 @@ pub struct Argon2Kdf {
+     pub iterations: u64,
+     pub parallelism: u32,
+     pub version: argon2::Version,
+-    pub variant: argon2::Variant,
++    pub algorithm: argon2::Algorithm,
+ }
+ 
+ impl Kdf for Argon2Kdf {
+@@ -67,74 +68,84 @@ impl Kdf for Argon2Kdf {
+         &self,
+         composite_key: &GenericArray<u8, U32>,
+     ) -> Result<GenericArray<u8, U32>, CryptographyError> {
+-        // Disable Argon2 multithreading on wasm32 targets to avoid panics on platforms without thread support.
+-        let thread_mode = if cfg!(target_arch = "wasm32") {
+-            argon2::ThreadMode::Sequential
+-        } else {
+-            argon2::ThreadMode::Parallel
+-        };
+-
+-        let config = argon2::Config {
+-            thread_mode,
+-            ad: &[],
+-            hash_length: 32,
+-            lanes: self.parallelism,
+-            mem_cost: (self.memory / 1024) as u32,
+-            secret: &[],
+-            time_cost: self.iterations as u32,
+-            variant: self.variant,
+-            version: self.version,
+-        };
+-
+-        let key = crate::secret::secret(argon2::hash_raw(composite_key, &self.salt, &config)?);
+-
+-        key.as_slice()
+-            .try_into()
+-            .map_err(|_| CryptographyError::InvalidLength(cipher::InvalidLength))
++        // KDBX stores the memory in bytes and Argon2 counts it in KiB. Values that do not fit
++        // Argon2's 32-bit parameters are refused rather than truncated.
++        let memory =
++            u32::try_from(self.memory / 1024).map_err(|_| CryptographyError::KdfParameterOutOfRange)?;
++        let iterations =
++            u32::try_from(self.iterations).map_err(|_| CryptographyError::KdfParameterOutOfRange)?;
++        let params = argon2::Params::new(memory, iterations, self.parallelism, Some(32))?;
++
++        // The working memory is allocated here, as a Secret, so the zeroize feature wipes it once
++        // the key is derived: its blocks are computed from the composite key. A reservation that
++        // cannot be met is an error rather than an abort.
++        let mut blocks = Vec::new();
++        blocks
++            .try_reserve_exact(params.block_count())
++            .map_err(|_| argon2::Error::OutOfMemory)?;
++        blocks.resize(params.block_count(), argon2::Block::new());
++        let mut blocks = secret(blocks);
++
++        let mut key = secret(GenericArray::<u8, U32>::default());
++        argon2::Argon2::new(self.algorithm, self.version, params).hash_password_into_with_memory(
++            composite_key,
++            &self.salt,
++            &mut key,
++            blocks.as_mut_slice(),
++        )?;
++
++        Ok(GenericArray::clone(&key))
+     }
+ }
+ 
+ #[cfg(test)]
++#[allow(clippy::expect_used)]
+ mod tests {
+-    use argon2::{hash_raw, Config, ThreadMode, Variant, Version};
++    use argon2::{Algorithm, Version};
+     use hybrid_array::{typenum::U32, Array as GenericArray};
+ 
+     use super::{Argon2Kdf, Kdf};
+ 
++    fn kdf(memory: u64, iterations: u64, parallelism: u32) -> Argon2Kdf {
++        Argon2Kdf {
++            memory,
++            salt: vec![9_u8; 32],
++            iterations,
++            parallelism,
++            version: Version::V0x13,
++            algorithm: Algorithm::Argon2id,
++        }
++    }
++
+     #[test]
+     fn argon2_memory_is_interpreted_as_bytes() {
+         let composite_key = GenericArray::<u8, U32>::from([7_u8; 32]);
+-        let salt = vec![9_u8; 32];
+-        let kdf = Argon2Kdf {
+-            memory: 64 * 1024,
+-            salt: salt.clone(),
+-            iterations: 1,
+-            parallelism: 1,
+-            version: Version::Version13,
+-            variant: Variant::Argon2id,
+-        };
+-
+-        let expected = hash_raw(
+-            &composite_key,
+-            &salt,
+-            &Config {
+-                thread_mode: ThreadMode::Parallel,
+-                ad: &[],
+-                hash_length: 32,
+-                lanes: 1,
+-                mem_cost: 64,
+-                secret: &[],
+-                time_cost: 1,
+-                variant: Variant::Argon2id,
+-                version: Version::Version13,
+-            },
++
++        let mut expected = [0u8; 32];
++        argon2::Argon2::new(
++            Algorithm::Argon2id,
++            Version::V0x13,
++            argon2::Params::new(64, 1, 1, Some(32)).expect("params"),
+         )
++        .hash_password_into(&composite_key, &[9_u8; 32], &mut expected)
+         .expect("argon2 test vector should derive successfully");
+ 
+-        let actual = kdf
++        let actual = kdf(64 * 1024, 1, 1)
+             .transform_key(&composite_key)
+             .expect("argon2 kdf should derive successfully");
+ 
+         assert_eq!(actual.as_slice(), expected.as_slice());
+     }
++
++    #[test]
++    fn parameters_past_argon2s_range_are_errors() {
++        let composite_key = GenericArray::<u8, U32>::from([7_u8; 32]);
++        for kdf in [
++            kdf(u64::MAX, 1, 1),
++            kdf(64 * 1024, u64::MAX, 1),
++            kdf(64 * 1024, 1, 0),
++        ] {
++            assert!(kdf.transform_key(&composite_key).is_err());
++        }
++    }
+ }
+diff --git a/src/crypt/mod.rs b/src/crypt/mod.rs
+index acc5bb0..ebc1b94 100644
+--- a/src/crypt/mod.rs
++++ b/src/crypt/mod.rs
+@@ -78,4 +78,8 @@ pub enum CryptographyError {
+     /// Errors related to the Argon2 key derivation function
+     #[error(transparent)]
+     Argon2(#[from] argon2::Error),
++
++    /// A key derivation parameter is outside the range the algorithm accepts
++    #[error("key derivation parameter out of range")]
++    KdfParameterOutOfRange,
+ }
+diff --git a/src/format/kdbx4/mod.rs b/src/format/kdbx4/mod.rs
+index 4e642d4..d36d396 100644
+--- a/src/format/kdbx4/mod.rs
++++ b/src/format/kdbx4/mod.rs
+@@ -160,13 +160,13 @@ mod kdbx4_tests {
+                 iterations: 10,
+                 memory: 65536,
+                 parallelism: 2,
+-                version: argon2::Version::Version13,
++                version: argon2::Version::V0x13,
+             },
+             KdfConfig::Argon2id {
+                 iterations: 10,
+                 memory: 65536,
+                 parallelism: 2,
+-                version: argon2::Version::Version13,
++                version: argon2::Version::V0x13,
+             },
+         ];
+ 
+diff --git a/tests/common/mod.rs b/tests/common/mod.rs
+index baabbca..b94c6cc 100644
+--- a/tests/common/mod.rs
++++ b/tests/common/mod.rs
+@@ -104,7 +104,7 @@ pub fn fast_argon2() -> KdfConfig {
+         iterations: 1,
+         memory: 64 * 1024,
+         parallelism: 1,
+-        version: argon2::Version::Version13,
++        version: argon2::Version::V0x13,
+     }
+ }
+ 
+@@ -113,7 +113,7 @@ pub fn fast_argon2id() -> KdfConfig {
+         iterations: 1,
+         memory: 64 * 1024,
+         parallelism: 1,
+-        version: argon2::Version::Version13,
++        version: argon2::Version::V0x13,
+     }
+ }
+ 
+diff --git a/tests/kdbx41_features.rs b/tests/kdbx41_features.rs
+index 2fcaa19..86d1019 100644
+--- a/tests/kdbx41_features.rs
++++ b/tests/kdbx41_features.rs
+@@ -24,7 +24,7 @@ fn fast_kdbx41_config() -> DatabaseConfig {
+         iterations: 1,
+         memory: 64 * 1024,
+         parallelism: 1,
+-        version: argon2::Version::Version13,
++        version: argon2::Version::V0x13,
+     };
+     cfg
+ }
+-- 
+2.39.5 (Apple Git-154)
+

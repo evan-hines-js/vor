@@ -1,0 +1,165 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vor-chaos
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: peers
+  namespace: vor-chaos
+spec:
+  clusterIP: None
+  selector:
+    app: vor-chaos-peer
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: peer
+  namespace: vor-chaos
+spec:
+  serviceName: peers
+  replicas: 8
+  podManagementPolicy: Parallel
+  # Explicit pod replacement preserves egress evidence until the harness has
+  # inspected it. Image-only updates can retain the existing network namespace.
+  updateStrategy:
+    type: OnDelete
+    rollingUpdate: null
+  selector:
+    matchLabels:
+      app: vor-chaos-peer
+  template:
+    metadata:
+      labels:
+        app: vor-chaos-peer
+    spec:
+      automountServiceAccountToken: false
+      # In its own PID namespace the app would be init, which discards SIGSTOP
+      # and SIGKILL sent from inside. Sharing the pod namespace lets the harness
+      # freeze or kill it from the app container as the same unprivileged UID.
+      shareProcessNamespace: true
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # Kind's local-path provisioner creates world-writable volume roots.
+      # Keep Arti's permission checks enabled by securing the application home.
+      initContainers:
+        - name: egress-policy
+          image: vor-chaos-egress:4e2d6f2
+          imagePullPolicy: Never
+          command: ["python3", "/opt/vor-test/egress.py", "install", "--manifest", "/egress-config/manifest.json", "--evidence", "/egress-evidence/policy.json"]
+          # The pod's own name selects its allowlist: bridges or public relays.
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_ADMIN"]
+          volumeMounts:
+            - name: egress-config
+              mountPath: /egress-config
+              readOnly: true
+            - name: egress-evidence
+              mountPath: /egress-evidence
+        - name: private-home
+          image: vor-chaos-egress:4e2d6f2
+          imagePullPolicy: Never
+          command: ["/bin/sh", "-c", "chown 10001:10001 /data && chmod 0700 /data"]
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "FOWNER"]
+          volumeMounts:
+            - name: vault
+              mountPath: /data
+      containers:
+        - name: vor
+          image: vor-chaos:4e2d6f2
+          imagePullPolicy: Never
+          args: ["--api-stdio", "--read-write"]
+          stdin: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Each concurrent vault runs its own application, with its own Tor
+          # client, in this container: up to five beside the idle entrypoint.
+          # After a pod replacement they all reopen at once, each deriving its
+          # key (Argon2id, 64 MiB per derivation).
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          volumeMounts:
+            - name: vault
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+        # Test-only faults affect this pod's network namespace, never the host.
+        - name: chaos
+          image: vor-chaos-egress:4e2d6f2
+          imagePullPolicy: Never
+          command: ["/bin/sleep", "infinity"]
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_ADMIN"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: egress-config
+              mountPath: /egress-config
+              readOnly: true
+            - name: egress-evidence
+              mountPath: /egress-evidence
+              readOnly: true
+      volumes:
+        # Render with `egress.py render`: it names the immutable ConfigMap by
+        # its manifest's content hash and adds it to the applied documents.
+        - name: egress-config
+          configMap:
+            name: EGRESS_CONFIGMAP
+        - name: egress-evidence
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: vault
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

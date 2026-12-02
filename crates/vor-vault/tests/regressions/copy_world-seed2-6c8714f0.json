@@ -1,0 +1,21 @@
+{
+  "world": "copy_world",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "Harness(\"byzantine signer\")",
+  "actions": [
+    {
+      "byzantine": {
+        "slot": 3,
+        "to": 1,
+        "attack": {
+          "phantom": {
+            "key": 1,
+            "count": 15,
+            "twin": 1
+          }
+        }
+      }
+    }
+  ]
+}

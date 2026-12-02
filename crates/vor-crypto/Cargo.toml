@@ -1,0 +1,66 @@
+[package]
+license.workspace = true
+name = "vor-crypto"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+curve25519-dalek = "5"
+rand = { workspace = true }
+vor-core = { workspace = true }
+vor-ids = { workspace = true }
+vor-keys = { workspace = true }
+openmls = { workspace = true }
+openmls_rust_crypto = { workspace = true }
+# Turns on wiping of the MLS state OpenMLS stores in memory.
+openmls_memory_storage = { workspace = true }
+openmls_traits = { workspace = true }
+openmls_basic_credential = { workspace = true }
+tls_codec = { workspace = true }
+borsh = { workspace = true }
+ed25519-dalek = { workspace = true }
+snow = { workspace = true }
+ml-kem = { workspace = true }
+subtle = { workspace = true }
+chacha20poly1305 = { workspace = true }
+# The MLS ciphersuite runs AES-128-GCM inside OpenMLS and HPKE, on aes-gcm
+# 0.10 over aes 0.8; these entries turn on its key-schedule wiping there.
+mls-aes-gcm = { package = "aes-gcm", version = "0.10", default-features = false, features = ["aes", "zeroize"] }
+mls-aes = { package = "aes", version = "0.8", features = ["zeroize"] }
+mls-ghash = { package = "ghash", version = "0.5", features = ["zeroize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[features]
+# A constructor of hosted keys from any seed and entry signers at a chosen
+# epoch, for tests only.
+test-utils = []
+
+[dev-dependencies]
+hmac = { workspace = true }
+hex.workspace = true
+# Pins the epoch blinding to Tor's own key blinding.
+tor-llcrypto = { workspace = true, features = ["hsv3-client", "hsv3-service"] }
+# Independent reference derivations and Arti's onion-service key types for the
+# known-answer vectors and differential tests in `tests/onion_blinding.rs`.
+tor-hscrypto.workspace = true
+hkdf.workspace = true
+sha3 = "0.12"
+data-encoding = "2"
+vor-test-fixtures.workspace = true
+# The invitation QR code the app renders, checked at its error-correction level.
+qrcode = { version = "0.14.1", default-features = false }
+rand_chacha = "0.10"
+# The generator `openmls_rust_crypto::RustCrypto::with_rng` takes: OpenMLS
+# 0.9's RustCrypto provider is built on rand_chacha 0.3.
+openmls_chacha = { package = "rand_chacha", version = "0.3" }
+vor-sim.workspace = true
+# Enable fast Argon2 in tests — see `vor-keys` `test-utils` feature.
+vor-keys = { workspace = true, features = ["test-utils"] }

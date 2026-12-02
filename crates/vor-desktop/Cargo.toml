@@ -1,0 +1,76 @@
+[package]
+license.workspace = true
+name = "vor-desktop"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+default-run = "vor-desktop"
+
+# The workspace lints, except that unsafe code is denied instead of
+# forbidden: the platform modules of `system.rs` and `secrets.rs` call the
+# platform directly (AppKit, IOKit power, Carbon, Win32, GTK) and allow it
+# there.
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vor_loom)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[features]
+default = ["security-keys", "networked"]
+networked = ["vor-app/networked"]
+# FIDO2 security keys over USB HID.
+security-keys = ["dep:vor-authenticator", "vor-authenticator/usb"]
+# Runs from the USB stick that holds its homes and leaves nothing on the
+# computer (`src/footprint.rs`). Combines with either feature set.
+portable = []
+
+[dependencies]
+vor-app.workspace = true
+vor-fs.workspace = true
+vor-crypto.workspace = true
+vor-authenticator = { workspace = true, optional = true }
+tokio.workspace = true
+tauri = { version = "2", default-features = false, features = ["wry", "common-controls-v6", "x11", "dbus", "custom-protocol"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = { version = "2.5", default-features = false }
+rand.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSGeometry", "NSNotification", "NSDistributedNotificationCenter", "NSOperation", "NSRange", "NSString", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSPasteboard", "NSResponder", "NSScrollView", "NSSecureTextField", "NSText", "NSTextField", "NSTextView", "NSView", "NSWindow", "NSWindowRestoration", "NSWorkspace"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemServices",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
+# The GTK that Tauri draws its window with, for the native secret fields.
+gtk = "0.18"
+
+[build-dependencies]
+tauri-build = { version = "2" }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util", "macros", "rt"] }
+
+[target.'cfg(vor_loom)'.dev-dependencies]
+loom.workspace = true

@@ -1,0 +1,22 @@
+{"kind":"list"}
+{"kind":"open""username":"owner"}},"kind":4ef6bd1e7e2918a0f"070707070707070707070707070{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"01010101010101010101010101010101010101010101010e":"secret","expected":[]}
+{"kind":"101010101010101010101010101010101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"0word":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"010101010"owner"}},"kind":4ef6bd1e7e2918a0f"070707070707070707070707070{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"01010101010101010101010101010101010101010101010e":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"0word":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010101T101010e":"":"set_value","key":"Work/Email","value":"secret","expected":[]secret","expected":[]}
+{"kind":"reveal","revision":"010101010101010101010101010101010101010101010101010101010101010"1}
+{"kind":"resolve","key":"Work/Email","selected":"0101010101010101010101010101010101010101010501010101010101010101","expected":["0101010101010101010101010101010101010101010101010101010101010101"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vault\":\"0707070707070"":{"endpoint":{"address":"525.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoinq":{"address":"5vesrrr2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"525.0.2.1","70707070707070707070707070707070707070707070707070707070707afef0a9205568c3fedc0f89cde}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

@@ -1,0 +1,24 @@
+name: Feature idea
+description: Something Vor could do.
+labels: [idea]
+body:
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would you like to do?
+      description: The moment you wished Vor could help, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: shape
+    attributes:
+      label: How might it work?
+      description: Optional. A sketch, a flow, or how another app does it.
+  - type: textarea
+    id: privacy
+    attributes:
+      label: Who would learn something new?
+      description: |
+        Optional. Vor keeps what people learn about each other small. If
+        this idea changes what members, the network, or someone holding a
+        lost laptop could see, say what it would reveal.

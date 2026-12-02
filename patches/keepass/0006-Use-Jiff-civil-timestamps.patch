@@ -1,0 +1,1727 @@
+Subject: [PATCH] Replace unmaintained chrono with Jiff civil timestamps
+
+Keep KDBX timestamps timezone-free, preserve Unix-epoch defaults, and use
+checked duration arithmetic for untrusted encoded timestamps. Cover epoch
+and .NET calendar boundaries in timestamp round-trip regressions.
+
+Licensed under the keepass crate's MIT license.
+
+diff --git a/src/db/merge.rs b/src/db/merge.rs
+--- a/src/db/merge.rs
++++ b/src/db/merge.rs
+@@ -6,7 +6,7 @@
+
+ use std::{collections::HashSet, ops::Deref};
+
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+ use thiserror::Error;
+
+ use crate::{
+@@ -55,7 +55,7 @@
+ pub enum MergeError {
+     /// An entry has two history items sharing the same timestamp, so their order is ambiguous.
+     #[error("Found history entries with the same timestamp ({0}) for entry {1}.")]
+-    DuplicateHistoryEntries(NaiveDateTime, EntryId),
++    DuplicateHistoryEntries(DateTime, EntryId),
+
+     /// A group could not be moved to its merged location.
+     #[error(transparent)]
+@@ -85,8 +85,11 @@
+ }
+
+ /// Get the last update time (modification or location change) of a group, considering its entries and subgroups.
+-fn get_last_update(group: GroupRef<'_>) -> Option<NaiveDateTime> {
+-    let last_update = group.times.last_modification.or(group.times.location_changed);
++fn get_last_update(group: GroupRef<'_>) -> Option<DateTime> {
++    let last_update = group
++        .times
++        .last_modification
++        .or(group.times.location_changed);
+
+     group
+         .entries()
+@@ -103,7 +106,11 @@
+ /// Merge groups from `source` into `dest`, appending to a log of the merge process.
+ ///
+ /// NOTE: this function will also call `merge_entries` to handle entries within the groups.
+-fn merge_groups(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog) -> Result<(), MergeError> {
++fn merge_groups(
++    dest_db: &mut Database,
++    source_db: &Database,
++    log: &mut MergeLog,
++) -> Result<(), MergeError> {
+     let dest_groups = dest_db.groups.keys().cloned().collect::<HashSet<_>>();
+     let source_groups = source_db.groups.keys().cloned().collect::<HashSet<_>>();
+
+@@ -174,7 +181,8 @@
+         // does the parent exist in dest?
+         if let Some(mut parent) = dest_db.group_mut(parent_id) {
+             // yes - re-add the group
+-            #[allow(clippy::expect_used)] // id was selected from source_groups.difference(dest_groups)
++            #[allow(clippy::expect_used)]
++            // id was selected from source_groups.difference(dest_groups)
+             let mut dest_group = parent
+                 .add_group_with_id(id)
+                 .expect("group to be re-added should not exist yet");
+@@ -215,7 +223,9 @@
+         // was the group deleted in source?
+         if let Some(deletion_time) = source_db.deleted_objects.get(&id.uuid()) {
+             let dest_last_updated = get_last_update(dest.as_ref());
+-            if let (Some(deletion_time), Some(dest_last_updated)) = (deletion_time, dest_last_updated) {
++            if let (Some(deletion_time), Some(dest_last_updated)) =
++                (deletion_time, dest_last_updated)
++            {
+                 // if the group was deleted and then later modified in dest, do not delete it
+                 if *deletion_time < dest_last_updated {
+                     continue;
+@@ -344,7 +354,10 @@
+         dest.tags = source.tags.clone();
+         dest.icon = source.icon.clone();
+         dest.custom_data = source.custom_data.clone();
+-        dest.times.last_modification = source.times.last_modification.or(dest.times.last_modification);
++        dest.times.last_modification = source
++            .times
++            .last_modification
++            .or(dest.times.last_modification);
+         dest.times.expiry = source.times.expiry;
+         dest.times.expires = source.times.expires;
+         dest.is_expanded = source.is_expanded;
+@@ -370,7 +383,11 @@
+ }
+
+ /// Merge entries from `source` into `dest`, appending to a log of the merge process.
+-fn merge_entries(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog) -> Result<(), MergeError> {
++fn merge_entries(
++    dest_db: &mut Database,
++    source_db: &Database,
++    log: &mut MergeLog,
++) -> Result<(), MergeError> {
+     let dest_entries = dest_db.entries.keys().cloned().collect::<HashSet<_>>();
+     let source_entries = source_db.entries.keys().cloned().collect::<HashSet<_>>();
+
+@@ -422,7 +439,8 @@
+             continue;
+         };
+
+-        #[allow(clippy::expect_used)] // id was selected from source_entries.difference(dest_entries)
++        #[allow(clippy::expect_used)]
++        // id was selected from source_entries.difference(dest_entries)
+         let mut entry = parent
+             .add_entry_with_id(id)
+             .expect("entry to be (re-)added should not exist yet");
+@@ -447,7 +465,8 @@
+                 .last_modification
+                 .or(dest_entry.times.location_changed);
+
+-            if let (Some(deletion_time), Some(dest_update_time)) = (deletion_time, dest_update_time) {
++            if let (Some(deletion_time), Some(dest_update_time)) = (deletion_time, dest_update_time)
++            {
+                 // if the entry was deleted and then later modified in dest, do not delete it
+                 if *deletion_time < dest_update_time {
+                     continue;
+@@ -538,7 +557,8 @@
+         }
+
+         let source_history = source_entry.history.clone().unwrap_or_else(|| {
+-            log.warnings.push(format!("Source entry {} had no history.", id));
++            log.warnings
++                .push(format!("Source entry {} had no history.", id));
+             History::default()
+         });
+
+@@ -621,7 +641,11 @@
+ }
+
+ /// Merge two histories together, returning the merged history.
+-fn merge_history(dest: &History, source: &History, log: &mut MergeLog) -> Result<History, MergeError> {
++fn merge_history(
++    dest: &History,
++    source: &History,
++    log: &mut MergeLog,
++) -> Result<History, MergeError> {
+     let mut entries: Vec<Entry> = Vec::new();
+
+     let mut entries_dest: Vec<Entry> = dest.entries.to_vec();
+@@ -703,9 +727,17 @@
+ }
+
+ /// Merge custom icons, returning the merged history
+-fn merge_icons(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog) -> Result<(), MergeError> {
++fn merge_icons(
++    dest_db: &mut Database,
++    source_db: &Database,
++    log: &mut MergeLog,
++) -> Result<(), MergeError> {
+     let dest_icons = dest_db.custom_icons.keys().cloned().collect::<HashSet<_>>();
+-    let source_icons = source_db.custom_icons.keys().cloned().collect::<HashSet<_>>();
++    let source_icons = source_db
++        .custom_icons
++        .keys()
++        .cloned()
++        .collect::<HashSet<_>>();
+
+     // Handle icons that exist only in source and might need to be added.
+     for &id in source_icons.difference(&dest_icons) {
+@@ -750,7 +782,8 @@
+         if let Some(deletion_time) = source_db.deleted_objects.get(&id.uuid()) {
+             let dest_last_modification = dest_icon.last_modification_time;
+
+-            if let (Some(deletion_time), Some(dest_last_modification)) = (deletion_time, dest_last_modification)
++            if let (Some(deletion_time), Some(dest_last_modification)) =
++                (deletion_time, dest_last_modification)
+             {
+                 // if the icon was deleted and then later modified in dest, do not delete it
+                 if *deletion_time < dest_last_modification {
+@@ -867,7 +900,8 @@
+     use crate::db::{fields, EntryId, GroupId, History, Times};
+     use crate::Database;
+
+-    const ROOT_GROUP_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000001"));
++    const ROOT_GROUP_ID: GroupId =
++        GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000001"));
+     const GROUP1_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000002"));
+     const GROUP2_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000003"));
+     const SUBGROUP1_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000004"));
+@@ -926,7 +960,7 @@
+     }
+
+     fn assert_history_ordered(history: &History) {
+-        let mut last_modification_time: Option<&chrono::NaiveDateTime> = None;
++        let mut last_modification_time: Option<&jiff::civil::DateTime> = None;
+         for entry in &history.entries {
+             if last_modification_time.is_none() {
+                 last_modification_time = entry.times.last_modification.as_ref();
+@@ -1551,7 +1585,9 @@
+         assert!(!destination_db
+             .deleted_objects
+             .contains_key(&deleted_group_id.uuid()));
+-        assert!(!destination_db.deleted_objects.contains_key(&new_entry_id.uuid()));
++        assert!(!destination_db
++            .deleted_objects
++            .contains_key(&new_entry_id.uuid()));
+     }
+
+     /// Test that a new entry in a non-root group in source is added to destination when merging.
+@@ -1690,7 +1726,10 @@
+
+         let entry = destination_db.entry(ENTRY2_ID).unwrap();
+         assert_eq!(entry.parent().id(), GROUP2_ID);
+-        assert_eq!(entry.times.location_changed, Some(location_changed_timestamp));
++        assert_eq!(
++            entry.times.location_changed,
++            Some(location_changed_timestamp)
++        );
+     }
+
+     /// Test that an entry is relocated in source and modified in both source and destination
+@@ -1728,9 +1767,12 @@
+         sleep();
+
+         // perform second edit of entry in destination
+-        destination_db.entry_mut(ENTRY2_ID).unwrap().edit_tracking(|e| {
+-            e.set_unprotected("Title", "entry2_modified_in_destination");
+-        });
++        destination_db
++            .entry_mut(ENTRY2_ID)
++            .unwrap()
++            .edit_tracking(|e| {
++                e.set_unprotected("Title", "entry2_modified_in_destination");
++            });
+
+         let entry_modified_timestamp = destination_db
+             .entry(ENTRY2_ID)
+@@ -1754,11 +1796,20 @@
+         assert!(destination_db.entry(ENTRY2_ID).is_some());
+         let entry = destination_db.entry(ENTRY2_ID).unwrap();
+         assert_eq!(entry.parent().id(), GROUP2_ID);
+-        assert_eq!(entry.times.location_changed, Some(location_changed_timestamp));
++        assert_eq!(
++            entry.times.location_changed,
++            Some(location_changed_timestamp)
++        );
+
+         // check that content from destination is kept
+-        assert_eq!(entry.get(fields::TITLE), Some("entry2_modified_in_destination"));
+-        assert_eq!(entry.times.last_modification, Some(entry_modified_timestamp));
++        assert_eq!(
++            entry.get(fields::TITLE),
++            Some("entry2_modified_in_destination")
++        );
++        assert_eq!(
++            entry.times.last_modification,
++            Some(entry_modified_timestamp)
++        );
+
+         // and the source's edit is in the history
+         let history = entry.history.clone().unwrap();
+@@ -1824,11 +1875,17 @@
+
+         let entry = destination_db.entry(ENTRY2_ID).unwrap();
+         assert_eq!(entry.parent().id(), GROUP2_ID);
+-        assert_eq!(entry.times.location_changed, Some(location_changed_timestamp));
++        assert_eq!(
++            entry.times.location_changed,
++            Some(location_changed_timestamp)
++        );
+
+         // check that content from source is kept
+         assert_eq!(entry.get(fields::TITLE), Some("entry2_modified_in_source"));
+-        assert_eq!(entry.times.last_modification, Some(entry_modified_timestamp));
++        assert_eq!(
++            entry.times.last_modification,
++            Some(entry_modified_timestamp)
++        );
+     }
+
+     /// Test that an entry can be relocated into a newly created group
+@@ -1858,9 +1915,12 @@
+         sleep();
+
+         // modify the entry in source
+-        source_db.entry_mut(new_entry_id).unwrap().edit_tracking(|e| {
+-            e.set_unprotected("Title", "new_entry_modified_in_source");
+-        });
++        source_db
++            .entry_mut(new_entry_id)
++            .unwrap()
++            .edit_tracking(|e| {
++                e.set_unprotected("Title", "new_entry_modified_in_source");
++            });
+
+         // relocate the entry to the new group in source
+         source_db
+@@ -1883,7 +1943,10 @@
+         assert!(destination_db.entry(new_entry_id).is_some());
+         let entry = destination_db.entry(new_entry_id).unwrap();
+         assert_eq!(entry.parent().id(), new_group_id);
+-        assert_eq!(entry.get(fields::TITLE), Some("new_entry_modified_in_source"));
++        assert_eq!(
++            entry.get(fields::TITLE),
++            Some("new_entry_modified_in_source")
++        );
+     }
+
+     /// Test that a group relocation in source is reflected in destination when merging.
+@@ -1944,7 +2007,10 @@
+
+         let group = destination_db.group(SUBGROUP1_ID).unwrap();
+         assert_eq!(group.parent().unwrap().id(), GROUP2_ID);
+-        assert_eq!(group.times.location_changed, Some(location_changed_timestamp));
++        assert_eq!(
++            group.times.location_changed,
++            Some(location_changed_timestamp)
++        );
+     }
+
+     /// Test that an entry updated in destination is not touched when merging.
+@@ -1959,9 +2025,12 @@
+         sleep();
+
+         // update entry in destination
+-        destination_db.entry_mut(ENTRY1_ID).unwrap().edit_tracking(|e| {
+-            e.set_unprotected("Title", "entry1_updated");
+-        });
++        destination_db
++            .entry_mut(ENTRY1_ID)
++            .unwrap()
++            .edit_tracking(|e| {
++                e.set_unprotected("Title", "entry1_updated");
++            });
+
+         // perform the merge - this should not change anything since source is older
+         let merge_result = destination_db.merge(&source_db).unwrap();
+@@ -1969,7 +2038,12 @@
+         assert_eq!(merge_result.events.len(), 0);
+
+         // check that history is preserved
+-        let merged_history = destination_db.entry(ENTRY1_ID).unwrap().history.clone().unwrap();
++        let merged_history = destination_db
++            .entry(ENTRY1_ID)
++            .unwrap()
++            .history
++            .clone()
++            .unwrap();
+         assert_history_ordered(&merged_history);
+         assert_eq!(merged_history.entries.len(), 1);
+
+@@ -2010,7 +2084,12 @@
+         assert_eq!(merge_result.events.len(), 1);
+
+         // check that history is preserved
+-        let merged_history = destination_db.entry(ENTRY1_ID).unwrap().history.clone().unwrap();
++        let merged_history = destination_db
++            .entry(ENTRY1_ID)
++            .unwrap()
++            .history
++            .clone()
++            .unwrap();
+         assert_history_ordered(&merged_history);
+         assert_eq!(merged_history.entries.len(), 1);
+
+@@ -2042,9 +2121,12 @@
+         sleep();
+
+         // update entry in destination
+-        destination_db.entry_mut(ENTRY1_ID).unwrap().edit_tracking(|e| {
+-            e.set_unprotected("Title", "entry1_updated_from_destination");
+-        });
++        destination_db
++            .entry_mut(ENTRY1_ID)
++            .unwrap()
++            .edit_tracking(|e| {
++                e.set_unprotected("Title", "entry1_updated_from_destination");
++            });
+
+         sleep();
+
+@@ -2100,9 +2182,12 @@
+         sleep();
+
+         // update entry in destination
+-        destination_db.entry_mut(ENTRY1_ID).unwrap().edit_tracking(|e| {
+-            e.set_unprotected("Title", "entry1_updated_from_destination");
+-        });
++        destination_db
++            .entry_mut(ENTRY1_ID)
++            .unwrap()
++            .edit_tracking(|e| {
++                e.set_unprotected("Title", "entry1_updated_from_destination");
++            });
+
+         let merge_result = destination_db.merge(&source_db).unwrap();
+         assert_eq!(merge_result.warnings.len(), 0);
+@@ -2110,7 +2195,10 @@
+
+         // the newer destination change stays current
+         let entry = destination_db.entry(ENTRY1_ID).unwrap();
+-        assert_eq!(entry.get(fields::TITLE), Some("entry1_updated_from_destination"));
++        assert_eq!(
++            entry.get(fields::TITLE),
++            Some("entry1_updated_from_destination")
++        );
+
+         // and the source change is kept in the history, next to the original
+         let merged_history = entry.history.clone().unwrap();
+@@ -2131,7 +2219,10 @@
+         let merge_result = source_db.merge(&destination_db).unwrap();
+         assert_eq!(merge_result.warnings.len(), 0);
+         let entry = source_db.entry(ENTRY1_ID).unwrap();
+-        assert_eq!(entry.get(fields::TITLE), Some("entry1_updated_from_destination"));
++        assert_eq!(
++            entry.get(fields::TITLE),
++            Some("entry1_updated_from_destination")
++        );
+         assert_eq!(entry.history.clone().unwrap().entries.len(), 2);
+     }
+
+@@ -2194,9 +2285,12 @@
+
+         sleep();
+
+-        source_db.group_mut(SUBGROUP1_ID).unwrap().edit_tracking(|g| {
+-            g.name = "subgroup1_updated_name".to_string();
+-        });
++        source_db
++            .group_mut(SUBGROUP1_ID)
++            .unwrap()
++            .edit_tracking(|g| {
++                g.name = "subgroup1_updated_name".to_string();
++            });
+
+         let modification_timestamp = source_db
+             .group(SUBGROUP1_ID)
+@@ -2332,7 +2426,10 @@
+         assert_eq!(group.name, "subgroup1_updated_name");
+         assert_eq!(group.parent().unwrap().id(), GROUP2_ID);
+         assert_eq!(group.times.last_modification, Some(modification_timestamp));
+-        assert_eq!(group.times.location_changed, Some(location_changed_timestamp));
++        assert_eq!(
++            group.times.location_changed,
++            Some(location_changed_timestamp)
++        );
+     }
+
+     /// Test that a group updated in source and relocated in destionation is merged correctly.
+@@ -2347,9 +2444,12 @@
+         sleep();
+
+         // rename group in source
+-        source_db.group_mut(SUBGROUP1_ID).unwrap().edit_tracking(|g| {
+-            g.name = "subgroup1_updated_name".to_string();
+-        });
++        source_db
++            .group_mut(SUBGROUP1_ID)
++            .unwrap()
++            .edit_tracking(|g| {
++                g.name = "subgroup1_updated_name".to_string();
++            });
+
+         let modification_timestamp = source_db
+             .group(SUBGROUP1_ID)
+@@ -2389,7 +2489,10 @@
+         assert_eq!(group.name, "subgroup1_updated_name");
+         assert_eq!(group.parent().unwrap().id(), GROUP2_ID);
+         assert_eq!(group.times.last_modification, Some(modification_timestamp));
+-        assert_eq!(group.times.location_changed, Some(location_changed_timestamp));
++        assert_eq!(
++            group.times.location_changed,
++            Some(location_changed_timestamp)
++        );
+     }
+
+     #[test]
+@@ -2431,8 +2534,16 @@
+             .unwrap()
+             .times
+             .location_changed = None;
+-        source_db.group_mut(GROUP1_ID).unwrap().times.last_modification = None;
+-        source_db.group_mut(GROUP1_ID).unwrap().times.location_changed = None;
++        source_db
++            .group_mut(GROUP1_ID)
++            .unwrap()
++            .times
++            .last_modification = None;
++        source_db
++            .group_mut(GROUP1_ID)
++            .unwrap()
++            .times
++            .location_changed = None;
+
+         let merge_result = destination_db.merge(&source_db).unwrap();
+         assert_eq!(merge_result.warnings.len(), 3);
+@@ -2489,14 +2600,27 @@
+             .unwrap()
+             .times
+             .location_changed = None;
+-        source_db.entry_mut(ENTRY1_ID).unwrap().times.last_modification = None;
+-        source_db.entry_mut(ENTRY1_ID).unwrap().times.location_changed = None;
++        source_db
++            .entry_mut(ENTRY1_ID)
++            .unwrap()
++            .times
++            .last_modification = None;
++        source_db
++            .entry_mut(ENTRY1_ID)
++            .unwrap()
++            .times
++            .location_changed = None;
+
+         // the destination counts as newer, so the source's untimed edit is filed in the history
+         let merge_result = destination_db.merge(&source_db).unwrap();
+         assert_eq!(merge_result.warnings.len(), 4);
+         assert_eq!(merge_result.events.len(), 1);
+-        let history = destination_db.entry(ENTRY1_ID).unwrap().history.clone().unwrap();
++        let history = destination_db
++            .entry(ENTRY1_ID)
++            .unwrap()
++            .history
++            .clone()
++            .unwrap();
+         assert_eq!(
+             history.entries[0].get(fields::TITLE),
+             Some("entry1_updated_title")
+diff --git a/src/db/types/custom_data.rs b/src/db/types/custom_data.rs
+--- a/src/db/types/custom_data.rs
++++ b/src/db/types/custom_data.rs
+@@ -1,4 +1,4 @@
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+
+ /// Custom data field for an [Entry][crate::db::Entry] or [Meta][crate::db::Meta] for database-wide
+ /// custom data
+@@ -9,7 +9,7 @@
+     pub value: Option<CustomDataValue>,
+
+     /// Time the custom data item was last modified
+-    pub last_modification_time: Option<NaiveDateTime>,
++    pub last_modification_time: Option<DateTime>,
+ }
+
+ /// Value of a [CustomDataItem]
+diff --git a/src/db/types/icon.rs b/src/db/types/icon.rs
+--- a/src/db/types/icon.rs
++++ b/src/db/types/icon.rs
+@@ -3,7 +3,7 @@
+     ops::{Deref, DerefMut},
+ };
+
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+ use thiserror::Error;
+ use uuid::Uuid;
+
+@@ -62,7 +62,7 @@
+     pub name: Option<String>,
+
+     /// Last modification timestamp
+-    pub last_modification_time: Option<NaiveDateTime>,
++    pub last_modification_time: Option<DateTime>,
+
+     /// The raw image data
+     pub data: Vec<u8>,
+diff --git a/src/db/types/meta.rs b/src/db/types/meta.rs
+--- a/src/db/types/meta.rs
++++ b/src/db/types/meta.rs
+@@ -1,6 +1,6 @@
+ use std::collections::HashMap;
+
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+ use uuid::Uuid;
+
+ use crate::db::{Color, CustomDataItem};
+@@ -16,19 +16,19 @@
+     pub database_name: Option<String>,
+
+     /// time the database name was last changed
+-    pub database_name_changed: Option<NaiveDateTime>,
++    pub database_name_changed: Option<DateTime>,
+
+     /// description of the database
+     pub database_description: Option<String>,
+
+     /// time the database description was last changed
+-    pub database_description_changed: Option<NaiveDateTime>,
++    pub database_description_changed: Option<DateTime>,
+
+     /// default username
+     pub default_username: Option<String>,
+
+     /// time the default username was last changed
+-    pub default_username_changed: Option<NaiveDateTime>,
++    pub default_username_changed: Option<DateTime>,
+
+     /// number of days of maintenance history to keep
+     pub maintenance_history_days: Option<usize>,
+@@ -37,7 +37,7 @@
+     pub color: Option<Color>,
+
+     /// time the master key was last changed
+-    pub master_key_changed: Option<NaiveDateTime>,
++    pub master_key_changed: Option<DateTime>,
+
+     /// Number of days until a change of the master key is recommended. -1 means never.
+     pub master_key_change_rec: Option<isize>,
+@@ -55,13 +55,13 @@
+     pub recyclebin_uuid: Option<Uuid>,
+
+     /// last time the recycle bin was changed
+-    pub recyclebin_changed: Option<NaiveDateTime>,
++    pub recyclebin_changed: Option<DateTime>,
+
+     /// UUID of the group containing entry templates
+     pub entry_templates_group: Option<Uuid>,
+
+     /// last time the group containing entry templates was changed
+-    pub entry_templates_group_changed: Option<NaiveDateTime>,
++    pub entry_templates_group_changed: Option<DateTime>,
+
+     /// UUID of the last selected group
+     pub last_selected_group: Option<Uuid>,
+@@ -76,7 +76,7 @@
+     pub history_max_size: Option<isize>,
+
+     /// Last time the settings were changed
+-    pub settings_changed: Option<NaiveDateTime>,
++    pub settings_changed: Option<DateTime>,
+
+     /// Additional custom data fields
+     pub custom_data: HashMap<String, CustomDataItem>,
+diff --git a/src/db/types/mod.rs b/src/db/types/mod.rs
+--- a/src/db/types/mod.rs
++++ b/src/db/types/mod.rs
+@@ -24,14 +24,16 @@
+     MoveGroupError,
+ };
+ pub use history::History;
+-pub use icon::{CustomIcon, CustomIconId, CustomIconMut, CustomIconNotFoundError, CustomIconRef, Icon};
++pub use icon::{
++    CustomIcon, CustomIconId, CustomIconMut, CustomIconNotFoundError, CustomIconRef, Icon,
++};
+ pub use meta::{MemoryProtection, Meta};
+ pub use times::Times;
+ pub use value::Value;
+
+ use crate::config::DatabaseConfig;
+
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+ use uuid::Uuid;
+
+ /// A decrypted KeePass database
+@@ -60,7 +62,7 @@
+     pub(crate) groups: HashMap<GroupId, Group>,
+
+     /// References to previously-deleted objects and their deletion times.
+-    pub deleted_objects: HashMap<Uuid, Option<NaiveDateTime>>,
++    pub deleted_objects: HashMap<Uuid, Option<DateTime>>,
+ }
+
+ impl Database {
+@@ -199,10 +201,15 @@
+             attachment.entries.clear();
+         }
+         for entry in self.entries.values() {
+-            let versions = entry.history.iter().flat_map(|h| h.entries.iter().enumerate());
++            let versions = entry
++                .history
++                .iter()
++                .flat_map(|h| h.entries.iter().enumerate());
+             let uses = std::iter::once((None, entry))
+                 .chain(versions.map(|(i, version)| (Some(i), version)))
+-                .flat_map(|(index, version)| version.attachments.values().map(move |id| (index, *id)));
++                .flat_map(|(index, version)| {
++                    version.attachments.values().map(move |id| (index, *id))
++                });
+             for (index, id) in uses {
+                 if let Some(attachment) = self.attachments.get_mut(&id) {
+                     attachment.entries.insert((entry.id, index));
+diff --git a/src/db/types/times.rs b/src/db/types/times.rs
+--- a/src/db/types/times.rs
++++ b/src/db/types/times.rs
+@@ -1,27 +1,27 @@
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+
+ /// Timestamps for a [Group][crate::db::Group] or [Entry][crate::db::Entry]
+ ///
+ /// As the KeePass file format does not store time zone information and does not store sub-second
+-/// precision, all times are stored as [NaiveDateTime] with second precision.
+-#[derive(Debug, Default, PartialEq, Eq, Clone)]
++/// precision, all times are stored as [DateTime] with second precision.
++#[derive(Debug, PartialEq, Eq, Clone)]
+ #[non_exhaustive]
+ #[cfg_attr(feature = "serialization", derive(serde::Serialize))]
+ pub struct Times {
+     /// The time of creation
+-    pub creation: Option<NaiveDateTime>,
++    pub creation: Option<DateTime>,
+
+     /// The time of the last modification
+-    pub last_modification: Option<NaiveDateTime>,
++    pub last_modification: Option<DateTime>,
+
+     /// The time of the last access
+-    pub last_access: Option<NaiveDateTime>,
++    pub last_access: Option<DateTime>,
+
+     /// The time of expiration
+-    pub expiry: NaiveDateTime,
++    pub expiry: DateTime,
+
+     /// The time of the last location change, which is updated when an entry is moved to a different group.
+-    pub location_changed: Option<NaiveDateTime>,
++    pub location_changed: Option<DateTime>,
+
+     /// Whether the entry or group expires.
+     ///
+@@ -32,16 +32,29 @@
+     pub usage_count: Option<usize>,
+ }
+
++impl Default for Times {
++    fn default() -> Self {
++        Self {
++            creation: None,
++            last_modification: None,
++            last_access: None,
++            expiry: Self::epoch(),
++            location_changed: None,
++            expires: None,
++            usage_count: None,
++        }
++    }
++}
++
+ // On non-browser targets — including wasm32-wasip1 and wasm32-wasip2 —
+-// chrono::Utc::now() works (wasi clocks via WASI 0.1+ are supported by
+-// chrono's `clock` feature).  The `js_sys::Date::now()` path is only
++// jiff::Timestamp::now() uses the system clock.  The `js_sys::Date::now()` path is only
+ // usable in true browser contexts (target_arch = "wasm32" with target_os
+ // = "unknown"), where wasm-bindgen post-processes the binary to resolve
+ // the placeholder imports.  Targeting "wasm32" alone unintentionally
+ // catches WASI builds and breaks linking.
+ #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ fn now_timestamp() -> i64 {
+-    chrono::Utc::now().timestamp()
++    jiff::Timestamp::now().as_second()
+ }
+
+ #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+@@ -54,15 +67,17 @@
+ impl Times {
+     /// Returns the current time, without the nanoseconds since the last leap second.
+     #[allow(clippy::unwrap_used, clippy::missing_panics_doc)] // current time should always be valid
+-    pub fn now() -> NaiveDateTime {
++    pub fn now() -> DateTime {
+         let now = now_timestamp();
+-        chrono::DateTime::from_timestamp(now, 0).unwrap().naive_utc()
++        jiff::Timestamp::from_second(now)
++            .unwrap()
++            .to_zoned(jiff::tz::TimeZone::UTC)
++            .datetime()
+     }
+
+-    /// Returns the epoch time (January 1, 1970, 00:00:00 UTC) as a `NaiveDateTime`.
+-    #[allow(clippy::unwrap_used, clippy::missing_panics_doc)] // epoch time is always valid
+-    pub fn epoch() -> NaiveDateTime {
+-        chrono::DateTime::from_timestamp(0, 0).unwrap().naive_utc()
++    /// Returns the epoch time (January 1, 1970, 00:00:00 UTC) as a `DateTime`.
++    pub fn epoch() -> DateTime {
++        jiff::civil::date(1970, 1, 1).at(0, 0, 0, 0)
+     }
+
+     /// Creates a new `Times` instance with all timestamps set to the current time, `expires` set
+diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
+--- a/src/format/xml_db/meta.rs
++++ b/src/format/xml_db/meta.rs
+@@ -18,19 +18,39 @@
+ #[derive(Debug, Serialize, Deserialize)]
+ #[serde(rename_all = "PascalCase")]
+ pub struct Meta {
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     generator: Option<String>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     database_name: Option<String>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     database_name_changed: Option<Timestamp>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     database_description: Option<String>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     database_description_changed: Option<Timestamp>,
+
+     #[serde(
+@@ -49,19 +69,39 @@
+     )]
+     default_username_changed: Option<Timestamp>,
+
+-    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_fromstr",
++        skip_serializing_if = "Option::is_none"
++    )]
+     maintenance_history_days: Option<usize>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     color: Option<Color>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     master_key_changed: Option<Timestamp>,
+
+-    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_fromstr",
++        skip_serializing_if = "Option::is_none"
++    )]
+     master_key_change_rec: Option<isize>,
+
+-    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_fromstr",
++        skip_serializing_if = "Option::is_none"
++    )]
+     master_key_change_force: Option<isize>,
+
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -81,28 +121,60 @@
+     )]
+     recycle_bin_uuid: Option<UUID>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     recycle_bin_changed: Option<Timestamp>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     entry_templates_group: Option<UUID>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     entry_templates_group_changed: Option<Timestamp>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     last_selected_group: Option<UUID>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     last_top_visible_group: Option<UUID>,
+
+-    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_fromstr",
++        skip_serializing_if = "Option::is_none"
++    )]
+     history_max_items: Option<isize>,
+
+-    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_fromstr",
++        skip_serializing_if = "Option::is_none"
++    )]
+     history_max_size: Option<isize>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     settings_changed: Option<Timestamp>,
+
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+@@ -156,7 +228,10 @@
+             database_name: db.database_name.clone(),
+             database_name_changed: db.database_name_changed.as_ref().map(|t| (*t).into()),
+             database_description: db.database_description.clone(),
+-            database_description_changed: db.database_description_changed.as_ref().map(|t| (*t).into()),
++            database_description_changed: db
++                .database_description_changed
++                .as_ref()
++                .map(|t| (*t).into()),
+             default_username: db.default_username.clone(),
+             default_username_changed: db.default_username_changed.as_ref().map(|t| (*t).into()),
+             maintenance_history_days: db.maintenance_history_days,
+@@ -170,7 +245,10 @@
+             recycle_bin_uuid: db.recyclebin_uuid.map(UUID),
+             recycle_bin_changed: db.recyclebin_changed.as_ref().map(|t| (*t).into()),
+             entry_templates_group: db.entry_templates_group.map(UUID),
+-            entry_templates_group_changed: db.entry_templates_group_changed.as_ref().map(|t| (*t).into()),
++            entry_templates_group_changed: db
++                .entry_templates_group_changed
++                .as_ref()
++                .map(|t| (*t).into()),
+             last_selected_group: db.last_selected_group.map(UUID),
+             last_top_visible_group: db.last_top_visible_group.map(UUID),
+             history_max_items: db.history_max_items,
+@@ -228,7 +306,8 @@
+
+         // A self-closing element carries no gzip stream even when marked Compressed.
+         if self.compressed.unwrap_or(false) && !data.is_empty() {
+-            data = crate::compression::GZipCompression.decompress(&data, limits.max_payload_size())?;
++            data =
++                crate::compression::GZipCompression.decompress(&data, limits.max_payload_size())?;
+         }
+
+         let data = crate::secret::into_inner(data);
+@@ -281,7 +360,8 @@
+                     .map(|v| v.clone().into())
+                     .unwrap_or(CustomDataValue::String(String::new()));
+
+-                let last_modification_time = item.last_modification_time.as_ref().map(|t| (*t).into());
++                let last_modification_time =
++                    item.last_modification_time.as_ref().map(|t| (*t).into());
+
+                 CustomDataItem {
+                     key: key.clone(),
+@@ -306,7 +386,8 @@
+                     .map(|v| v.clone().into())
+                     .unwrap_or(CustomDataValue::String(String::new()));
+
+-                let last_modification_time = item.last_modification_time.as_ref().map(|t| (*t).into());
++                let last_modification_time =
++                    item.last_modification_time.as_ref().map(|t| (*t).into());
+
+                 CustomDataItem {
+                     key,
+@@ -347,7 +428,11 @@
+     key: String,
+     value: CustomDataValue,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     last_modification_time: Option<Timestamp>,
+ }
+
+@@ -501,7 +586,7 @@
+
+     use std::str::FromStr;
+
+-    use chrono::NaiveDateTime;
++    use jiff::civil::DateTime;
+     use uuid::Uuid;
+
+     use super::*;
+@@ -514,7 +599,7 @@
+                     key: "example_key".to_string(),
+                     value: CustomDataValue::String("example_value".to_string()),
+                     last_modification_time: Some(Timestamp::new_base64(
+-                        NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                        DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+                     )),
+                 },
+                 CustomDataItem {
+@@ -593,7 +678,8 @@
+     fn test_serialize_icon() {
+         let icon = Icon {
+             uuid: UUID(Uuid::from_bytes([
+-                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
++                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
++                0x0e, 0x0f,
+             ])),
+             name: Some("my-icon".to_string()),
+             last_modification_time: None,
+@@ -616,7 +702,10 @@
+         let icon: Icon = quick_xml::de::from_str(xml).unwrap();
+         assert_eq!(
+             icon.uuid.0.as_bytes(),
+-            &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]
++            &[
++                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
++                0x0e, 0x0f
++            ]
+         );
+         assert_eq!(icon.data, vec![1, 2, 3, 4, 5]);
+     }
+@@ -627,20 +716,20 @@
+             generator: Some("TestGenerator".to_string()),
+             database_name: Some("TestDB".to_string()),
+             database_name_changed: Some(Timestamp::new_iso8601(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             database_description: Some("A test database".to_string()),
+             database_description_changed: Some(Timestamp::new_base64(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             default_username: Some("admin".to_string()),
+             default_username_changed: Some(Timestamp::new_iso8601(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             maintenance_history_days: Some(30),
+             color: Some(Color { r: 255, g: 0, b: 0 }),
+             master_key_changed: Some(Timestamp::new_base64(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             master_key_change_rec: Some(-1),
+             master_key_change_force: Some(42),
+@@ -654,8 +743,8 @@
+             custom_icons: Some(CustomIcons {
+                 icons: vec![Icon {
+                     uuid: UUID(Uuid::from_bytes([
+-                        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+-                        0x0e, 0x0f,
++                        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
++                        0x0c, 0x0d, 0x0e, 0x0f,
+                     ])),
+                     name: None,
+                     last_modification_time: None,
+@@ -664,27 +753,31 @@
+             }),
+             recycle_bin_enabled: Some(true),
+             recycle_bin_uuid: Some(UUID(Uuid::from_bytes([
+-                0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
++                0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
++                0x1e, 0x1f,
+             ]))),
+             recycle_bin_changed: Some(Timestamp::new_iso8601(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             entry_templates_group: Some(UUID(Uuid::from_bytes([
+-                0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
++                0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
++                0x2e, 0x2f,
+             ]))),
+             entry_templates_group_changed: Some(Timestamp::new_base64(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             last_selected_group: Some(UUID(Uuid::from_bytes([
+-                0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
++                0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,
++                0x3e, 0x3f,
+             ]))),
+             last_top_visible_group: Some(UUID(Uuid::from_bytes([
+-                0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
++                0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
++                0x4e, 0x4f,
+             ]))),
+             history_max_items: Some(10),
+             history_max_size: Some(1048576),
+             settings_changed: Some(Timestamp::new_iso8601(
+-                NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+             )),
+             binaries: Some(Binaries {
+                 binaries: vec![
+@@ -708,14 +801,14 @@
+                         key: "example_key".to_string(),
+                         value: CustomDataValue::String("example_value".to_string()),
+                         last_modification_time: Some(Timestamp::new_base64(
+-                            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                            DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+                         )),
+                     },
+                     CustomDataItem {
+                         key: "binary_key".to_string(),
+                         value: CustomDataValue::Binary(vec![1, 2, 3, 4, 5]),
+                         last_modification_time: Some(Timestamp::new_iso8601(
+-                            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap(),
++                            DateTime::from_str("2023-10-05T12:34:56").unwrap(),
+                         )),
+                     },
+                 ],
+@@ -725,11 +818,15 @@
+         println!("{}", serialized);
+         assert!(serialized.contains("<Generator>TestGenerator</Generator>"));
+         assert!(serialized.contains("<DatabaseName>TestDB</DatabaseName>"));
+-        assert!(serialized.contains("<DatabaseNameChanged>2023-10-05T12:34:56Z</DatabaseNameChanged>"));
++        assert!(
++            serialized.contains("<DatabaseNameChanged>2023-10-05T12:34:56Z</DatabaseNameChanged>")
++        );
+         assert!(serialized.contains("<DatabaseDescription>A test database</DatabaseDescription>"));
+-        assert!(serialized.contains("<DatabaseDescriptionChanged>cKSw3A4AAAA=</DatabaseDescriptionChanged>"));
++        assert!(serialized
++            .contains("<DatabaseDescriptionChanged>cKSw3A4AAAA=</DatabaseDescriptionChanged>"));
+         assert!(serialized.contains("<DefaultUserName>admin</DefaultUserName>"));
+-        assert!(serialized.contains("<DefaultUserNameChanged>2023-10-05T12:34:56Z</DefaultUserNameChanged>"));
++        assert!(serialized
++            .contains("<DefaultUserNameChanged>2023-10-05T12:34:56Z</DefaultUserNameChanged>"));
+         assert!(serialized.contains("<MaintenanceHistoryDays>30</MaintenanceHistoryDays>"));
+         assert!(serialized.contains("<Color>#FF0000</Color>"));
+         assert!(serialized.contains("<MasterKeyChanged>cKSw3A4AAAA=</MasterKeyChanged>"));
+@@ -740,16 +837,23 @@
+         assert!(serialized.contains("<RecycleBinEnabled>True</RecycleBinEnabled>"));
+         assert!(serialized.contains("<RecycleBinUUID>EBESExQVFhcYGRobHB0eHw==</RecycleBinUUID>"));
+         assert!(serialized.contains("<RecycleBinChanged>2023-10-05T12:34:56Z</RecycleBinChanged>"));
+-        assert!(serialized.contains("<EntryTemplatesGroup>ICEiIyQlJicoKSorLC0uLw==</EntryTemplatesGroup>"));
+-        assert!(serialized.contains("<EntryTemplatesGroupChanged>cKSw3A4AAAA=</EntryTemplatesGroupChanged>"));
+-        assert!(serialized.contains("<LastSelectedGroup>MDEyMzQ1Njc4OTo7PD0+Pw==</LastSelectedGroup>"));
+-        assert!(serialized.contains("<LastTopVisibleGroup>QEFCQ0RFRkdISUpLTE1OTw==</LastTopVisibleGroup>"));
++        assert!(serialized
++            .contains("<EntryTemplatesGroup>ICEiIyQlJicoKSorLC0uLw==</EntryTemplatesGroup>"));
++        assert!(serialized
++            .contains("<EntryTemplatesGroupChanged>cKSw3A4AAAA=</EntryTemplatesGroupChanged>"));
++        assert!(
++            serialized.contains("<LastSelectedGroup>MDEyMzQ1Njc4OTo7PD0+Pw==</LastSelectedGroup>")
++        );
++        assert!(serialized
++            .contains("<LastTopVisibleGroup>QEFCQ0RFRkdISUpLTE1OTw==</LastTopVisibleGroup>"));
+         assert!(serialized.contains("<HistoryMaxItems>10</HistoryMaxItems>"));
+         assert!(serialized.contains("<HistoryMaxSize>1048576</HistoryMaxSize>"));
+         assert!(serialized.contains("<SettingsChanged>2023-10-05T12:34:56Z</SettingsChanged>"));
+         assert!(serialized.contains("<Binaries>"));
+-        assert!(serialized.contains(r#"<Binary ID="0" Compressed="False" Protected="False">AQIDBAU=</Binary>"#));
+-        assert!(serialized.contains(r#"<Binary ID="1" Compressed="True" Protected="True">ChQeKDI=</Binary>"#));
++        assert!(serialized
++            .contains(r#"<Binary ID="0" Compressed="False" Protected="False">AQIDBAU=</Binary>"#));
++        assert!(serialized
++            .contains(r#"<Binary ID="1" Compressed="True" Protected="True">ChQeKDI=</Binary>"#));
+         assert!(serialized.contains("<CustomData>"));
+     }
+
+@@ -814,23 +918,23 @@
+         assert_eq!(meta.database_name.unwrap(), "TestDB");
+         assert_eq!(
+             meta.database_name_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(meta.database_description.unwrap(), "A test database");
+         assert_eq!(
+             meta.database_description_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(meta.default_username.unwrap(), "admin");
+         assert_eq!(
+             meta.default_username_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(meta.maintenance_history_days.unwrap(), 30);
+         assert_eq!(meta.color.unwrap(), Color { r: 255, g: 0, b: 0 });
+         assert_eq!(
+             meta.master_key_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(meta.master_key_change_rec.unwrap(), -1);
+         assert_eq!(meta.master_key_change_force.unwrap(), 42);
+@@ -844,39 +948,54 @@
+         assert_eq!(icons.icons.len(), 1);
+         assert_eq!(
+             icons.icons[0].uuid.0.as_bytes(),
+-            &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]
++            &[
++                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
++                0x0e, 0x0f
++            ]
+         );
+         assert_eq!(icons.icons[0].data, vec![1, 2, 3, 4, 5]);
+         assert!(meta.recycle_bin_enabled.unwrap());
+         assert_eq!(
+             meta.recycle_bin_uuid.unwrap().0.as_bytes(),
+-            &[0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f]
++            &[
++                0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
++                0x1e, 0x1f
++            ]
+         );
+         assert_eq!(
+             meta.recycle_bin_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(
+             meta.entry_templates_group.unwrap().0.as_bytes(),
+-            &[0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f]
++            &[
++                0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
++                0x2e, 0x2f
++            ]
+         );
+         assert_eq!(
+             meta.entry_templates_group_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(
+             meta.last_selected_group.unwrap().0.as_bytes(),
+-            &[0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f]
++            &[
++                0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d,
++                0x3e, 0x3f
++            ]
+         );
+         assert_eq!(
+             meta.last_top_visible_group.unwrap().0.as_bytes(),
+-            &[0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f]
++            &[
++                0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
++                0x4e, 0x4f
++            ]
+         );
+         assert_eq!(meta.history_max_items.unwrap(), 10);
+         assert_eq!(meta.history_max_size.unwrap(), 1048576);
+         assert_eq!(
+             meta.settings_changed.unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+
+         let binaries = meta.binaries.unwrap();
+@@ -905,7 +1024,7 @@
+         }
+         assert_eq!(
+             cd.items[0].last_modification_time.as_ref().unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
+         );
+         assert_eq!(cd.items[1].key, "binary_key");
+         match &cd.items[1].value {
+@@ -914,7 +1033,7 @@
+         }
+         assert_eq!(
+             cd.items[1].last_modification_time.as_ref().unwrap().time,
+-            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
+-        );
+-    }
+-}
++            DateTime::from_str("2023-10-05T12:34:56").unwrap()
++        );
++    }
++}
+diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
+--- a/src/format/xml_db/mod.rs
++++ b/src/format/xml_db/mod.rs
+@@ -24,7 +24,8 @@
+     crypt::ciphers::Cipher,
+     db::{DatabaseOpenError, GroupId, LimitExceeded, OpenLimits, Value},
+     format::xml_db::{
+-        custom_serde::cs_opt_string, entry::UnprotectError, group::Group, meta::Meta, timestamp::Timestamp,
++        custom_serde::cs_opt_string, entry::UnprotectError, group::Group, meta::Meta,
++        timestamp::Timestamp,
+     },
+ };
+ #[cfg(feature = "save_kdbx4")]
+@@ -102,7 +103,8 @@
+         format: impl FnOnce(ParseXmlError) -> DatabaseOpenError,
+     ) -> DatabaseOpenError {
+         match self {
+-            ParseXmlError::Limit(limit) | ParseXmlError::Unprotect(UnprotectError::Limit(limit)) => {
++            ParseXmlError::Limit(limit)
++            | ParseXmlError::Unprotect(UnprotectError::Limit(limit)) => {
+                 DatabaseOpenError::Limit(limit)
+             }
+             error => format(error),
+@@ -158,7 +160,8 @@
+         header_attachments: Vec<Value<Vec<u8>>>,
+         limits: &OpenLimits,
+     ) -> Result<crate::db::Database, UnprotectError> {
+-        let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
++        let mut db =
++            crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
+
+         let mut attachments = HashMap::new();
+
+@@ -221,9 +224,12 @@
+             })
+             .unwrap_or_default();
+
+-        self.root
+-            .group
+-            .xml_to_db_handle(db.root_mut(), &attachments, &custom_icons, inner_decryptor)?;
++        self.root.group.xml_to_db_handle(
++            db.root_mut(),
++            &attachments,
++            &custom_icons,
++            inner_decryptor,
++        )?;
+
+         db.attachments = attachments;
+         db.custom_icons = custom_icons;
+@@ -250,9 +256,12 @@
+                 let history_len = entry.history.as_ref().map_or(0, |h| h.entries.len());
+
+                 for i in 0..history_len {
+-                    #[allow(clippy::indexing_slicing)] // We just checked that the index is in bounds
+-                    if let Some(crate::db::Icon::Custom(icon_id)) =
+-                        entry.history.as_ref().and_then(|h| h.entries[i].icon.as_ref())
++                    #[allow(clippy::indexing_slicing)]
++                    // We just checked that the index is in bounds
++                    if let Some(crate::db::Icon::Custom(icon_id)) = entry
++                        .history
++                        .as_ref()
++                        .and_then(|h| h.entries[i].icon.as_ref())
+                     {
+                         if let Some(icon) = db.custom_icons.get_mut(icon_id) {
+                             icon.entries.insert((entry_id, Some(i)));
+@@ -278,7 +287,10 @@
+
+     /// Convert from database representation to XML representation.
+     #[cfg(feature = "save_kdbx4")]
+-    fn db_to_xml(db: &crate::db::Database, inner_cipher: &mut dyn Cipher) -> Result<Self, CryptographyError> {
++    fn db_to_xml(
++        db: &crate::db::Database,
++        inner_cipher: &mut dyn Cipher,
++    ) -> Result<Self, CryptographyError> {
+         use crate::format::xml_db::meta::Icon;
+
+         let group = Group::db_to_xml(db.root(), inner_cipher)?;
+@@ -504,14 +516,18 @@
+         let uuid: UUID = quick_xml::de::from_str(uuid_str).unwrap();
+         assert_eq!(
+             uuid.0.as_bytes(),
+-            &[0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f]
++            &[
++                0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
++                0x0e, 0x0f
++            ]
+         );
+     }
+
+     #[test]
+     fn test_serialize_uuid() {
+         let uuid = UUID(Uuid::from_bytes([
+-            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
++            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
++            0x0e, 0x0f,
+         ]));
+         let serialized = quick_xml::se::to_string(&Test(uuid)).unwrap();
+         assert_eq!(serialized, "<Test>AAECAwQFBgcICQoLDA0ODw==</Test>");
+@@ -522,11 +538,13 @@
+         let deleted_object = DeletedObject {
+             uuid: UUID(Uuid::nil()),
+             deletion_time: Some(Timestamp::new_iso8601(
+-                chrono::NaiveDateTime::parse_from_str("2026-08-15T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap(),
++                jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-08-15T12:34:56")
++                    .unwrap(),
+             )),
+         };
+
+-        let serialized = quick_xml::se::to_string_with_root("DeletedObject", &deleted_object).unwrap();
++        let serialized =
++            quick_xml::se::to_string_with_root("DeletedObject", &deleted_object).unwrap();
+
+         assert!(serialized.contains("<DeletionTime>"));
+         assert!(!serialized.contains("<deletion_time>"));
+@@ -557,10 +575,19 @@
+                </DeletedObjects>
+             </Root>
+         </KeePassFile>"#;
+-        let mut cipher = crate::config::InnerCipherConfig::Plain.get_cipher(&[]).unwrap();
+-        let db = parse_xml(xml.as_bytes(), Vec::new(), &mut *cipher, &OpenLimits::default()).unwrap();
++        let mut cipher = crate::config::InnerCipherConfig::Plain
++            .get_cipher(&[])
++            .unwrap();
++        let db = parse_xml(
++            xml.as_bytes(),
++            Vec::new(),
++            &mut *cipher,
++            &OpenLimits::default(),
++        )
++        .unwrap();
+         let kdbx = KeePassFile::db_to_xml(&db, &mut *cipher).unwrap();
+-        let xml = quick_xml::se::to_string_with_root("DeletedObjects", &kdbx.root.deleted_objects).unwrap();
++        let xml = quick_xml::se::to_string_with_root("DeletedObjects", &kdbx.root.deleted_objects)
++            .unwrap();
+         assert!(xml.contains("<DeletionTime>io8Y4g4AAAA=</DeletionTime>"));
+     }
+ }
+diff --git a/src/format/xml_db/times.rs b/src/format/xml_db/times.rs
+--- a/src/format/xml_db/times.rs
++++ b/src/format/xml_db/times.rs
+@@ -8,21 +8,41 @@
+ #[derive(Debug, Serialize, Deserialize)]
+ #[serde(rename_all = "PascalCase")]
+ pub struct Times {
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     pub creation_time: Option<Timestamp>,
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     pub last_modification_time: Option<Timestamp>,
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     pub last_access_time: Option<Timestamp>,
+     #[serde(default)]
+     pub expiry_time: Timestamp,
+
+     #[serde(default, with = "cs_opt_bool", skip_serializing_if = "Option::is_none")]
+     pub expires: Option<bool>,
+-    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_fromstr",
++        skip_serializing_if = "Option::is_none"
++    )]
+     pub usage_count: Option<usize>,
+
+-    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
++    #[serde(
++        default,
++        with = "cs_opt_string",
++        skip_serializing_if = "Option::is_none"
++    )]
+     pub location_changed: Option<Timestamp>,
+ }
+
+@@ -76,27 +96,27 @@
+
+         assert_eq!(
+             times.creation_time.unwrap().time,
+-            chrono::NaiveDateTime::parse_from_str("2023-10-05T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
++            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-05T12:34:56").unwrap()
+         );
+
+         assert_eq!(
+             times.last_modification_time.unwrap().time,
+-            chrono::NaiveDateTime::parse_from_str("2023-10-06T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
++            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-06T12:34:56").unwrap()
+         );
+
+         assert_eq!(
+             times.last_access_time.unwrap().time,
+-            chrono::NaiveDateTime::parse_from_str("2023-10-07T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
++            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-07T12:34:56").unwrap()
+         );
+
+         assert_eq!(
+             times.expiry_time.time,
+-            chrono::NaiveDateTime::parse_from_str("2023-12-31T23:59:59", "%Y-%m-%dT%H:%M:%S").unwrap()
++            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-12-31T23:59:59").unwrap()
+         );
+
+         assert_eq!(
+             times.location_changed.unwrap().time,
+-            chrono::NaiveDateTime::parse_from_str("2023-10-08T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
++            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-08T12:34:56").unwrap()
+         );
+     }
+ }
+diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
+--- a/src/format/xml_db/timestamp.rs
++++ b/src/format/xml_db/timestamp.rs
+@@ -1,12 +1,11 @@
+ use base64::{engine::general_purpose as base64_engine, Engine as _};
+-use chrono::NaiveDateTime;
++use jiff::civil::DateTime;
+ use serde::{Deserialize, Serialize, Serializer};
+
+ /// In KDBX4, timestamps are stored as seconds, Base64 encoded, since 0001-01-01 00:00:00.
+ /// This function returns the epoch baseline used by KDBX for date serialization.
+-pub fn get_epoch_baseline() -> chrono::NaiveDateTime {
+-    #[allow(clippy::unwrap_used)] // This is a known constant, so unwrap is safe here.
+-    chrono::NaiveDateTime::parse_from_str("0001-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S").unwrap()
++pub fn get_epoch_baseline() -> DateTime {
++    jiff::civil::date(1, 1, 1).at(0, 0, 0, 0)
+ }
+
+ #[derive(Debug, Clone, Copy)]
+@@ -18,18 +17,18 @@
+ #[derive(Debug)]
+ pub struct Timestamp {
+     pub mode: TimestampMode,
+-    pub time: NaiveDateTime,
++    pub time: DateTime,
+ }
+
+ impl Timestamp {
+-    pub fn new_base64(time: NaiveDateTime) -> Self {
++    pub fn new_base64(time: DateTime) -> Self {
+         Timestamp {
+             mode: TimestampMode::Base64,
+             time,
+         }
+     }
+
+-    pub fn new_iso8601(time: NaiveDateTime) -> Self {
++    pub fn new_iso8601(time: DateTime) -> Self {
+         Timestamp {
+             mode: TimestampMode::Iso8601,
+             time,
+@@ -39,18 +38,18 @@
+
+ impl Default for Timestamp {
+     fn default() -> Self {
+-        Timestamp::new_base64(NaiveDateTime::default())
+-    }
+-}
+-
+-impl From<Timestamp> for NaiveDateTime {
++        Timestamp::new_base64(crate::db::Times::epoch())
++    }
++}
++
++impl From<Timestamp> for DateTime {
+     fn from(t: Timestamp) -> Self {
+         t.time
+     }
+ }
+
+-impl From<NaiveDateTime> for Timestamp {
+-    fn from(t: NaiveDateTime) -> Self {
++impl From<DateTime> for Timestamp {
++    fn from(t: DateTime) -> Self {
+         // always use base64 for serialization since that seems to be most compatible with keepass
+         Timestamp::new_base64(t)
+     }
+@@ -63,7 +62,7 @@
+     {
+         let t = String::deserialize(deserializer)?;
+
+-        match chrono::NaiveDateTime::parse_from_str(&t, "%Y-%m-%dT%H:%M:%SZ") {
++        match DateTime::strptime("%Y-%m-%dT%H:%M:%SZ", &t) {
+             Ok(ndt) => Ok(Timestamp::new_iso8601(ndt)),
+
+             // If we don't have a valid ISO 8601 string, assume we have found a Base64 encoded int.
+@@ -78,9 +77,14 @@
+                     .get(0..8)
+                     .and_then(crate::format::exactly)
+                     .ok_or_else(|| serde::de::Error::custom("timestamp is shorter than 8 bytes"))?;
+-                let ndt = chrono::TimeDelta::try_seconds(i64::from_le_bytes(a))
+-                    .and_then(|seconds| get_epoch_baseline().checked_add_signed(seconds))
+-                    .ok_or_else(|| serde::de::Error::custom("timestamp out of range"))?;
++                // Use calendar days for the long epoch offset: duration-to-date
++                // conversion otherwise bounds the offset as Unix epoch days.
++                let seconds = i64::from_le_bytes(a);
++                let ndt = jiff::Span::new()
++                    .try_days(seconds.div_euclid(86_400))
++                    .and_then(|span| span.try_seconds(seconds.rem_euclid(86_400)))
++                    .and_then(|span| get_epoch_baseline().checked_add(span))
++                    .map_err(|_| serde::de::Error::custom("timestamp out of range"))?;
+
+                 Ok(Timestamp::new_base64(ndt))
+             }
+@@ -95,12 +99,11 @@
+     {
+         match self.mode {
+             TimestampMode::Iso8601 => {
+-                let s = self.time.format("%Y-%m-%dT%H:%M:%SZ").to_string();
++                let s = self.time.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+                 serializer.serialize_str(&s)
+             }
+             TimestampMode::Base64 => {
+-                let duration = self.time - get_epoch_baseline();
+-                let seconds = duration.num_seconds();
++                let seconds = self.time.duration_since(get_epoch_baseline()).as_secs();
+                 let b = seconds.to_le_bytes();
+                 let b64 = base64_engine::STANDARD.encode(b);
+                 serializer.serialize_str(&b64)
+@@ -116,6 +119,36 @@
+
+     #[derive(Serialize, Deserialize)]
+     struct Test<T>(T);
++
++    #[test]
++    fn missing_timestamps_keep_the_unix_epoch_default() {
++        let epoch = jiff::civil::date(1970, 1, 1).at(0, 0, 0, 0);
++        assert_eq!(Timestamp::default().time, epoch);
++        assert_eq!(crate::db::Times::default().expiry, epoch);
++    }
++
++    #[test]
++    fn calendar_and_kdbx_seconds_agree_at_format_boundaries() {
++        for (text, seconds) in [
++            ("0001-01-01T00:00:00Z", 0_i64),
++            ("1970-01-01T00:00:00Z", 62_135_596_800),
++            ("9999-12-31T23:59:59Z", 315_537_897_599),
++        ] {
++            let calendar: Timestamp = quick_xml::de::from_str(text).unwrap();
++            let encoded = base64_engine::STANDARD.encode(seconds.to_le_bytes());
++            let binary: Timestamp =
++                quick_xml::de::from_str(&encoded).unwrap_or_else(|error| panic!("{}: {}", text, error));
++            assert_eq!(calendar.time, binary.time);
++            assert_eq!(
++                quick_xml::se::to_string(&Test(calendar)).unwrap(),
++                format!("<Test>{text}</Test>")
++            );
++            assert_eq!(
++                quick_xml::se::to_string(&Test(binary)).unwrap(),
++                format!("<Test>{encoded}</Test>")
++            );
++        }
++    }
+
+     #[test]
+     fn test_deserialize_timestamp_iso8601() {
+@@ -123,7 +156,7 @@
+         let ts: Timestamp = quick_xml::de::from_str(ts_str).unwrap();
+         assert_eq!(
+             ts.time,
+-            NaiveDateTime::parse_from_str("2023-10-05T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
++            DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-05T12:34:56").unwrap()
+         );
+         match ts.mode {
+             TimestampMode::Iso8601 => (),
+@@ -135,7 +168,10 @@
+     fn test_deserialize_timestamp_base64() {
+         let ts_str = "AQAAAAAAAAA="; // Base64 for 1 second since epoch
+         let ts: Timestamp = quick_xml::de::from_str(ts_str).unwrap();
+-        assert_eq!(ts.time, get_epoch_baseline() + chrono::Duration::seconds(1));
++        assert_eq!(
++            ts.time,
++            get_epoch_baseline() + jiff::SignedDuration::from_secs(1)
++        );
+         match ts.mode {
+             TimestampMode::Base64 => (),
+             _ => panic!("Expected Base64 mode"),
+@@ -158,7 +194,7 @@
+     fn test_serialize_timestamp_iso8601() {
+         let ts = Timestamp {
+             mode: TimestampMode::Iso8601,
+-            time: NaiveDateTime::parse_from_str("2023-10-05T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap(),
++            time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-05T12:34:56").unwrap(),
+         };
+         let serialized = quick_xml::se::to_string(&Test(ts)).unwrap();
+         assert_eq!(serialized, "<Test>2023-10-05T12:34:56Z</Test>");
+@@ -168,7 +204,7 @@
+     fn test_serialize_timestamp_base64() {
+         let ts = Timestamp {
+             mode: TimestampMode::Base64,
+-            time: get_epoch_baseline() + chrono::Duration::seconds(1),
++            time: get_epoch_baseline() + jiff::SignedDuration::from_secs(1),
+         };
+
+         let serialized = quick_xml::se::to_string(&Test(ts)).unwrap();
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -25,7 +25,7 @@
+
+ [features]
+ utilities = ["anyhow", "clap", "rpassword", "serialization", "totp"]
+-serialization = ["serde_json", "chrono/serde"]
++serialization = ["serde_json", "jiff/serde"]
+ totp = ["totp-lite", "url", "base32"]
+ save_kdbx4 = []
+ challenge_response = ["sha1", "dep:challenge_response"]
+@@ -59,11 +59,7 @@
+ quick-xml = { version = "0.42", features = ["serialize"] }
+ hex-literal = "1"
+ secrecy = "0.10.3"
+-chrono = { version = "0.4.23", default-features = false, features = [
+-    "serde",
+-    "clock",
+-    "std",
+-] }
++jiff = { version = "0.2.43", default-features = false, features = ["std", "serde"] }
+
+ # cryptography
+ argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Make clipboard image support an optional feature
+
+The desktop clipboard always enables arboard's default `image-data`
+feature, which builds the `image` crate with its PNG and TIFF decoders
+and, on macOS, Core Graphics bindings. Applications that copy only
+text compile and link all of it.
+
+Add a default-on `image` feature that enables arboard's image support.
+Without it, desktop `read_image` and `write_image` return
+Error::Clipboard, as they do on mobile; the commands and permissions
+are unchanged. Default builds are unchanged.
+---
+ plugins/clipboard-manager/Cargo.toml | 11 ++++++++++-
+ plugins/clipboard-manager/src/desktop.rs | 27 +++++++++++++++++++++++++++
+ 2 files changed, 37 insertions(+), 1 deletions(-)
+
+diff --git a/plugins/clipboard-manager/Cargo.toml b/plugins/clipboard-manager/Cargo.toml
+--- a/plugins/clipboard-manager/Cargo.toml
++++ b/plugins/clipboard-manager/Cargo.toml
+@@ -42,4 +42,13 @@
+ tauri = { workspace = true, features = ["wry"] }
+ 
+ [target."cfg(any(target_os = \"macos\", windows, target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\"))".dependencies]
+-arboard = { version = "3.6", features = ["wayland-data-control"] }
++arboard = { version = "3.6", default-features = false, features = [
++  "wayland-data-control",
++] }
++
++[features]
++default = ["image"]
++# Read and write clipboard images on desktop through arboard's image
++# support. Without it, `read_image` and `write_image` return an error, as
++# they do on mobile.
++image = ["arboard/image-data"]
+diff --git a/plugins/clipboard-manager/src/desktop.rs b/plugins/clipboard-manager/src/desktop.rs
+--- a/plugins/clipboard-manager/src/desktop.rs
++++ b/plugins/clipboard-manager/src/desktop.rs
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // SPDX-License-Identifier: MIT
+ 
++#[cfg(feature = "image")]
+ use arboard::ImageData;
+ use serde::de::DeserializeOwned;
+ use tauri::{AppHandle, Runtime, image::Image, plugin::PluginApi};
+@@ -54,6 +55,7 @@
+     ///
+     /// Returns [`crate::Error::Clipboard`] if the clipboard could not be initialized or the
+     /// underlying [`arboard`] operation fails.
++    #[cfg(feature = "image")]
+     pub fn write_image(&self, image: &Image<'_>) -> crate::Result<()> {
+         self.with_clipboard(|c| {
+             c.set_image(ImageData {
+@@ -94,13 +96,38 @@
+         self.with_clipboard(|c| c.clear())
+     }
+ 
++    /// Not supported without the `image` feature.
++    ///
++    /// # Errors
++    ///
++    /// Always returns [`crate::Error::Clipboard`].
++    #[cfg(not(feature = "image"))]
++    pub fn write_image(&self, _image: &Image<'_>) -> crate::Result<()> {
++        Err(crate::Error::Clipboard(
++            "Image support is not enabled".to_string(),
++        ))
++    }
++
+     /// Warning: This method should not be used on the main thread! Otherwise the underlying libraries may deadlock on Linux, freezing the whole app, when trying to copy data copied from this app, for example if the user copies text from the WebView.
++    #[cfg(feature = "image")]
+     pub fn read_image(&self) -> crate::Result<Image<'_>> {
+         let image = self.with_clipboard(|c| c.get_image())?;
+         Ok(Image::new_owned(
+             image.bytes.to_vec(),
+             image.width as u32,
+             image.height as u32,
++        ))
++    }
++
++    /// Not supported without the `image` feature.
++    ///
++    /// # Errors
++    ///
++    /// Always returns [`crate::Error::Clipboard`].
++    #[cfg(not(feature = "image"))]
++    pub fn read_image(&self) -> crate::Result<Image<'_>> {
++        Err(crate::Error::Clipboard(
++            "Image support is not enabled".to_string(),
+         ))
+     }
+ 
+-- 
+2.50.1
+

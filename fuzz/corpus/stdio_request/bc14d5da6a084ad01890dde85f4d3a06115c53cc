@@ -1,0 +1,12 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":3e03c96172b7d967cef6f38bf746a95e7e2918a0f"m
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam6yfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{2b7d967cef6f38bf746a95e7e2918a0f"m
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam6yfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kin2288191ec354ef6bd1e7e2=18a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4yfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"kin2288191ec354ef6bd1e7e2=18a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4yfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridg}
+{"kind":"lock"}

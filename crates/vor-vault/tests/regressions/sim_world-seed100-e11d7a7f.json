@@ -1,0 +1,34 @@
+{
+  "world": "sim_world",
+  "seed": 100,
+  "status": "fixed",
+  "violation": "VersionLost { slot: 1 }",
+  "actions": [
+    {
+      "fault": {
+        "slot": 2,
+        "point": "entry_delete",
+        "abort": false,
+        "op": {
+          "write": {
+            "key": 1,
+            "value": 140
+          }
+        }
+      }
+    },
+    {
+      "transfer": {
+        "from": 2,
+        "to": 1
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 0,
+        "target": 2
+      }
+    },
+    "heal"
+  ]
+}

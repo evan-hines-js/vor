@@ -1,0 +1,10 @@
+{
+  "world": "memory",
+  "seed": 1,
+  "status": "fixed",
+  "violation": "Leak { canary: TotpSecret, phase: Saved }",
+  "actions": [
+    "Create",
+    "AddEntry"
+  ]
+}

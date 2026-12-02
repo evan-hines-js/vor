@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Add an optional fast-key-erasure RustCrypto PRNG
+
+HpkeRustCryptoPrng keeps one ChaCha20 stream for the life of an Hpke
+context, and its Zeroize implementation does nothing, so the state left
+in memory regenerates the ephemeral KEM secrets it produced.
+
+The new fast-key-erasure feature, off by default, makes every draw end
+by re-keying the stream from its own next 32 bytes (fast key erasure),
+so the state left behind reveals nothing already handed out, and makes
+Zeroize overwrite the stream's key. KEM key generation now draws
+through the PRNG's own RngCore methods, so it takes the same path. A
+supplied stream still replays exactly: equal seeds give equal output.
+Without the feature the output is unchanged.
+---
+ crates/protocols/hpke/rust_crypto_provider/Cargo.toml                | 2 ++
+ crates/protocols/hpke/rust_crypto_provider/src/lib.rs                | 44 ++++++++++++++++++++++++++++++--------------
+ crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs | 34 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 66 insertions(+), 14 deletions(-)
+
+diff --git a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
+--- a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
++++ b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
+@@ -46,6 +46,8 @@
+ rand = { version = "0.10" }
+ 
+ [features]
++# Re-key the PRNG from its own output after every draw.
++fast-key-erasure = []
+ default = ["p256", "p384", "k256"]
+ # DH-KEMs over the NIST P-256 and P-384 and the secp256k1 curves.
+ # DH-KEM(X25519) is always built.
+diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+--- a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
++++ b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+@@ -84,11 +84,32 @@
+     pub fn from_seed(seed: [u8; 32]) -> Self {
+         Self::from_rng(rand_chacha::ChaCha20Rng::from_seed(seed))
+     }
++
++    /// Run one draw. With the `fast-key-erasure` feature, the stream then
++    /// replaces its key with its own next 32 bytes of output, so the state
++    /// left behind never reveals what the draw returned. The output stays a
++    /// pure function of the seed.
++    fn draw<T>(&mut self, draw: impl FnOnce(&mut rand_chacha::ChaCha20Rng) -> T) -> T {
++        let out = draw(&mut self.rng);
++        #[cfg(feature = "fast-key-erasure")]
++        {
++            let mut key = [0u8; 32];
++            self.rng.fill_bytes(&mut key);
++            self.rng = rand_chacha::ChaCha20Rng::from_seed(key);
++            key.zeroize();
++        }
++        out
++    }
+ }
+ 
+ impl Zeroize for HpkeRustCryptoPrng {
+     fn zeroize(&mut self) {
+-        // ChaCha20Rng doesn't implement zeroize and fake_rng is just for testing.
++        // With fast key erasure, overwrite the stream's key in place.
++        // fake_rng is just for testing.
++        #[cfg(feature = "fast-key-erasure")]
++        {
++            self.rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
++        }
+     }
+ }
+ 
+@@ -244,32 +265,28 @@
+     ) -> Result<(Vec<u8>, Vec<u8>), Error> {
+         match alg {
+             KemAlgorithm::DhKem25519 => {
+-                let rng = &mut prng.rng;
+-                let sk = X25519StaticSecret::random_from_rng(RandShim(rng));
++                let sk = X25519StaticSecret::random_from_rng(RandShim(prng));
+                 let pk = X25519PublicKey::from(&sk).as_bytes().to_vec();
+                 let sk = sk.to_bytes().to_vec();
+                 Ok((pk, sk))
+             }
+             #[cfg(feature = "p256")]
+             KemAlgorithm::DhKemP256 => {
+-                let rng = &mut prng.rng;
+-                let sk = p256SecretKey::random(&mut RandShim(rng));
++                let sk = p256SecretKey::random(&mut RandShim(prng));
+                 let pk = sk.public_key().to_encoded_point(false).as_bytes().into();
+                 let sk = sk.to_bytes().as_slice().into();
+                 Ok((pk, sk))
+             }
+             #[cfg(feature = "p384")]
+             KemAlgorithm::DhKemP384 => {
+-                let rng = &mut prng.rng;
+-                let sk = p384SecretKey::random(&mut RandShim(rng));
++                let sk = p384SecretKey::random(&mut RandShim(prng));
+                 let pk = sk.public_key().to_encoded_point(false).as_bytes().into();
+                 let sk = sk.to_bytes().as_slice().into();
+                 Ok((pk, sk))
+             }
+             #[cfg(feature = "k256")]
+             KemAlgorithm::DhKemK256 => {
+-                let rng = &mut prng.rng;
+-                let sk = k256SecretKey::random(&mut RandShim(rng));
++                let sk = k256SecretKey::random(&mut RandShim(prng));
+                 let pk = sk.public_key().to_encoded_point(false).as_bytes().into();
+                 let sk = sk.to_bytes().as_slice().into();
+                 Ok((pk, sk))
+@@ -377,15 +394,15 @@
+     type Error = core::convert::Infallible;
+ 
+     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+-        Ok(self.rng.next_u32())
++        Ok(self.draw(|rng| rng.next_u32()))
+     }
+ 
+     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+-        Ok(self.rng.next_u64())
++        Ok(self.draw(|rng| rng.next_u64()))
+     }
+ 
+     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+-        self.rng.fill_bytes(dst);
++        self.draw(|rng| rng.fill_bytes(dst));
+         Ok(())
+     }
+ }
+@@ -410,8 +427,7 @@
+ 
+     #[cfg(not(feature = "deterministic-prng"))]
+     fn try_fill_test_bytes(&mut self, dest: &mut [u8]) -> Result<(), HpkeTestRngError> {
+-        use rand::Rng;
+-        self.rng.fill_bytes(dest);
++        self.draw(|rng| rng.fill_bytes(dest));
+         Ok(())
+     }
+ 
+diff --git a/crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs b/crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs
+@@ -0,0 +1,34 @@
++#![cfg(feature = "fast-key-erasure")]
++
++use hpke_rs_crypto::{types::KemAlgorithm, HpkeCrypto};
++use hpke_rs_rust_crypto::{HpkeRustCrypto, HpkeRustCryptoPrng};
++use rand_chacha::ChaCha20Rng;
++use rand_core::{Rng, SeedableRng};
++
++/// A model of the stream: each draw is followed by re-keying from the
++/// stream's own next 32 bytes.
++fn draw(model: &mut ChaCha20Rng, len: usize) -> Vec<u8> {
++    let mut out = vec![0; len];
++    model.fill_bytes(&mut out);
++    let mut key = [0; 32];
++    model.fill_bytes(&mut key);
++    *model = ChaCha20Rng::from_seed(key);
++    out
++}
++
++/// Every draw ends by re-keying, so the state left behind cannot regenerate
++/// any byte already handed out, and equal seeds still give equal output.
++#[test]
++fn each_draw_rekeys_the_stream_from_its_own_output() {
++    let mut prng = HpkeRustCryptoPrng::from_seed([9; 32]);
++    let mut model = ChaCha20Rng::from_seed([9; 32]);
++    let mut bytes = [0; 16];
++    prng.fill_bytes(&mut bytes);
++    assert_eq!(bytes.to_vec(), draw(&mut model, 16));
++    assert_eq!(prng.next_u64().to_le_bytes().to_vec(), draw(&mut model, 8));
++    let (_, secret) = HpkeRustCrypto::kem_key_gen(KemAlgorithm::DhKem25519, &mut prng).unwrap();
++    assert_eq!(secret, draw(&mut model, 32));
++    let mut after = [0; 5];
++    prng.fill_bytes(&mut after);
++    assert_eq!(after.to_vec(), draw(&mut model, 5));
++}
+-- 
+2.50.1
+

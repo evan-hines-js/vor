@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Report successful publication before slow destinations
+
+Report each accepted descriptor immediately, without releasing its period's
+exclusive upload batch. A slow directory must not hide successful publication
+until its retry budget expires. Final outcomes still schedule bounded retries
+and renewals; changes during a batch remain pending until it finishes.
+---
+ crates/tor-hsservice/src/publish.rs         |  50 +++++++-
+ crates/tor-hsservice/src/publish/reactor.rs | 128 +++++++++++++-------
+ 2 files changed, 127 insertions(+), 51 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 54655e3..bea6988 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -522,6 +522,7 @@ mod test {
+         republish_count: usize,
+         expect_errors: bool,
+         recovery: Option<Arc<AtomicBool>>,
++        partial_success: bool,
+     ) {
+         runtime.clone().block_on(async move {
+             let updates = Arc::new(DescriptorProvider(TestNetDirProvider::from(netdir)));
+@@ -587,6 +588,14 @@ mod test {
+ 
+             runtime.progress_until_stalled().await;
+ 
++            if partial_success {
++                assert_eq!(publish_count.load(Ordering::SeqCst), expected_upload_count);
++                let status = status_rx.next().await.unwrap().publisher_status();
++                assert_ne!(status.state(), State::Bootstrapping,
++                    "successful directories must be reported while another is retrying");
++                return;
++            }
++
+             // We need to manually advance the time, because some of our tests check that the
+             // failed uploads are retried, and there's a sleep() between the retries
+             // (see BackoffSchedule::next_delay).
+@@ -699,6 +708,7 @@ mod test {
+         expect_errors: bool,
+         late_descriptor: bool,
+         recovery: Option<Arc<AtomicBool>>,
++        partial_success: bool,
+     ) {
+         let runtime = MockRuntime::new();
+         let nickname = HsNickname::try_from(TEST_SVC_NICKNAME.to_string()).unwrap();
+@@ -781,6 +791,7 @@ mod test {
+             republish_count,
+             expect_errors,
+             recovery,
++            partial_success,
+         );
+     }
+ 
+@@ -803,19 +814,48 @@ mod test {
+         }
+     }
+ 
++    /// One destination retries while the others accept the descriptor immediately.
++    #[derive(Clone)]
++    struct OneSlowDirectory {
++        responses: Arc<AtomicUsize>,
++        sent: bool,
++    }
++
++    impl Iterator for OneSlowDirectory {
++        type Item = PollReadResult<String>;
++        fn next(&mut self) -> Option<Self::Item> {
++            if self.sent { return None; }
++            self.sent = true;
++            let response = if self.responses.fetch_add(1, Ordering::SeqCst) == 0 {
++                ERR_RESPONSE
++            } else {
++                OK_RESPONSE
++            };
++            Some(Ok(response.into()))
++        }
++    }
++
++    #[test]
++    fn successful_uploads_are_reported_before_a_slow_directory_finishes() {
++        let replies = OneSlowDirectory { responses: Arc::new(AtomicUsize::new(0)), sent: false };
++        test_temp_dir!().used_by(|dir| {
++            publish_after_ipt_change(dir, replies, 1, 0, false, false, None, true);
++        });
++    }
++
+     #[test]
+     fn exhausted_uploads_recover_without_relaunch_or_hourly_wait() {
+         let recovered = Arc::new(AtomicBool::new(false));
+         let replies = RecoveringDirectory { recovered: recovered.clone(), sent: false };
+         test_temp_dir!().used_by(|dir| {
+-            publish_after_ipt_change(dir, replies, 1, 0, true, false, Some(recovered));
++            publish_after_ipt_change(dir, replies, 1, 0, true, false, Some(recovered), false);
+         });
+     }
+ 
+     #[test]
+     fn late_descriptors_publish_only_to_new_directories() {
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true, None));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true, None, false));
+     }
+ 
+     #[test]
+@@ -823,7 +863,7 @@ mod test {
+         // The HSDirs always respond with 200 OK, so we expect to publish hsdir_count times.
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+ 
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false, None));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false, None, false));
+     }
+ 
+     #[test]
+@@ -847,7 +887,7 @@ mod test {
+             ]
+             .into_iter();
+ 
+-            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false, None));
++            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false, None, false));
+         }
+     }
+ 
+@@ -858,7 +898,7 @@ mod test {
+         const REUPLOAD_COUNT: usize = 4;
+ 
+         test_temp_dir!()
+-            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false, None));
++            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false, None, false));
+     }
+ 
+     // TODO (#1120): test that the descriptor is republished when the config changes
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index d69c2f5..72663c8 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -627,6 +627,26 @@ impl TimePeriodContext {
+ 
+     /// Update only the destinations attempted in this batch. Late descriptors
+     /// can add a single destination; its result must not erase other successes.
++    /// Record completed destinations without releasing the period's active batch.
++    fn record_upload_results(&mut self, results: Vec<HsDirUploadStatus>) {
++        let mut relevant = Vec::new();
++        for result in results {
++            let Some((_, status)) = self.hs_dirs.iter_mut()
++                .find(|(id, _)| id == &result.relay_ids) else { continue; };
++            if result.upload_res.is_ok()
++                && self.last_successful.is_none_or(|counter| counter <= result.revision_counter)
++            {
++                self.last_successful = Some(result.revision_counter);
++                if self.batch != UploadBatch::ChangedWhileRunning {
++                    *status = DescriptorStatus::Clean;
++                }
++            }
++            relevant.push(result);
++        }
++        self.set_upload_results(relevant);
++    }
++
++    /// Merge each destination's latest outcome without discarding other destinations.
+     fn set_upload_results(&mut self, upload_results: Vec<HsDirUploadStatus>) {
+         for result in upload_results {
+             match self.upload_results.iter_mut().find(|old| old.relay_ids == result.relay_ids) {
+@@ -886,6 +906,16 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 };
+ 
+                 let changed = match upload_res {
++                    UploadCompletion::Published { time_period, relay_ids, revision_counter } => {
++                        let mut inner = self.inner.lock().expect("poisoned lock");
++                        if let Some(period) = inner.time_periods.iter_mut()
++                            .find(|ctx| ctx.params.time_period() == time_period) {
++                            period.record_upload_results(vec![HsDirUploadStatus {
++                                relay_ids, revision_counter, upload_res: Ok(()),
++                            }]);
++                        }
++                        false
++                    }
+                     UploadCompletion::Finished(result) => self.handle_upload_results(result),
+                     UploadCompletion::Interrupted(period) => {
+                         let mut inner = self.inner.lock().expect("poisoned lock");
+@@ -1019,47 +1049,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             return false;
+         };
+ 
++        period.record_upload_results(results.hsdir_result);
+         let changed = period.batch.finish();
+-        let mut upload_results = vec![];
+-        for upload_res in results.hsdir_result {
+-            let relay = period
+-                .hs_dirs
+-                .iter_mut()
+-                .find(|(relay_ids, _status)| relay_ids == &upload_res.relay_ids);
+-
+-            let Some((_relay, status)): Option<&mut (RelayIds, _)> = relay else {
+-                // This HSDir went away, so the result doesn't matter.
+-                // Continue processing the rest of the results
+-                continue;
+-            };
+-
+-            if upload_res.upload_res.is_ok() {
+-                let update_last_successful = match period.last_successful {
+-                    None => true,
+-                    Some(counter) => counter <= upload_res.revision_counter,
+-                };
+-
+-                if update_last_successful {
+-                    period.last_successful = Some(upload_res.revision_counter);
+-                    // TODO (#1098): Is it possible that this won't update the statuses promptly
+-                    // enough. For example, it's possible for the reactor to see a Dirty descriptor
+-                    // and start an upload task for a descriptor has already been uploaded (or is
+-                    // being uploaded) in another task, but whose upload results have not yet been
+-                    // processed.
+-                    //
+-                    // This is probably made worse by the fact that the statuses are updated in
+-                    // batches (grouped by time period), rather than one by one as the upload tasks
+-                    // complete (updating the status involves locking the inner mutex, and I wanted
+-                    // to minimize the locking/unlocking overheads). I'm not sure handling the
+-                    // updates in batches was the correct decision here.
+-                    if !changed { *status = DescriptorStatus::Clean; }
+-                }
+-            }
+-
+-            upload_results.push(upload_res);
+-        }
+-
+-        period.set_upload_results(upload_results);
+         let time_period = period.params.time_period();
+         let retry = period.upload_results.iter().any(|res| {
+             res.upload_res.as_ref().is_err_and(|err| {
+@@ -1588,6 +1579,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                         ipt_upload_view.clone(),
+                         authorized_clients.clone(),
+                         shutdown_rx,
++                        upload_task_complete_tx.clone(),
+                     )
+                     .await;
+                     let completion = match result {
+@@ -1621,6 +1613,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         ipt_upload_view: IptsPublisherUploadView,
+         authorized_clients: Option<Arc<RestrictedDiscoveryKeys>>,
+         shutdown_rx: broadcast::Receiver<Void>,
++        progress_tx: mpsc::Sender<UploadCompletion>,
+     ) -> Result<UploadCompletion, FatalError> {
+         let time_period = params.time_period();
+         trace!(time_period=?time_period, "uploading descriptor to all HSDirs for this time period");
+@@ -1722,12 +1715,9 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                         // uploaded the descriptor to some, but not all, HSDirs from the specified
+                         // time period.
+                         //
+-                        // Returning an error here means the upload completion task is never
+-                        // notified of the outcome of any of these uploads (which means the
+-                        // descriptor is not marked clean). This is OK, because if we suddenly find
+-                        // out we have no IPTs, it means our built `hsdesc` has an outdated set of
+-                        // IPTs, so we need to go back to the main loop to wait for IPT changes,
+-                        // and generate a fresh descriptor anyway.
++                        // Successes already reported remain recorded. The interrupted task
++                        // releases its batch; the IPT change marks destinations dirty so a
++                        // later batch publishes the fresh introduction points.
+                         //
+                         // Ideally, this shouldn't happen very often (if at all).
+                         let Some(ipts) = ipt_set.ipts.as_mut() else {
+@@ -1823,6 +1813,23 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             // This fails to compile unless the stream is boxed. See https://github.com/rust-lang/rust/issues/104382
+             .boxed()
+             .buffer_unordered(MAX_CONCURRENT_UPLOADS)
++            .then(|result| {
++                let mut progress_tx = progress_tx.clone();
++                async move {
++                    if let Ok(ref status) = result {
++                        // Reachability can be established immediately. Report failures
++                        // with the final batch, once its remaining retries have ended.
++                        if status.upload_res.is_ok() {
++                            progress_tx.send(UploadCompletion::Published {
++                                time_period,
++                                relay_ids: status.relay_ids.clone(),
++                                revision_counter: status.revision_counter,
++                            }).await.map_err(|_| PublishError::Shutdown)?;
++                        }
++                    }
++                    result
++                }
++            })
+             .try_collect::<Vec<_>>()
+             .await;
+ 
+@@ -2403,6 +2410,15 @@ impl RetriableError for UploadError {
+ 
+ /// Every launched task releases its period, even without any upload result.
+ enum UploadCompletion {
++    /// A destination accepted the descriptor; its period remains exclusively owned.
++    Published {
++        /// The period whose descriptor was accepted.
++        time_period: TimePeriod,
++        /// The directory that accepted it.
++        relay_ids: RelayIds,
++        /// The accepted descriptor's revision.
++        revision_counter: RevisionCounter,
++    },
+     /// All destinations produced their bounded outcomes.
+     Finished(TimePeriodUploadResult),
+     /// The task ended before results, for example after losing introduction points.
+@@ -2551,6 +2567,26 @@ mod test {
+         assert!(!periods[0].batch.finish(), "no phantom follow-up without an update");
+     }
+ 
++    #[test]
++    fn reporting_success_never_releases_a_batch_or_loses_a_queued_change() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        let mut periods = vec![create_time_period_ctx(&params[0], vec![])];
++        periods[0].hs_dirs = vec![(RelayIds::empty(), DescriptorStatus::Dirty)];
++        assert_eq!(claim_uploads(&mut periods).len(), 1);
++        periods[0].record_upload_results(vec![create_upload_status(Ok(()))]);
++        assert_eq!(periods[0].batch, UploadBatch::Running);
++        assert_eq!(periods[0].hs_dirs[0].1, DescriptorStatus::Clean);
++        assert!(claim_uploads(&mut periods).is_empty());
++        periods[0].mark_all_dirty();
++        periods[0].record_upload_results(vec![create_upload_status(Ok(()))]);
++        assert_eq!(periods[0].batch, UploadBatch::ChangedWhileRunning);
++        assert_eq!(periods[0].hs_dirs[0].1, DescriptorStatus::Dirty);
++        assert!(claim_uploads(&mut periods).is_empty());
++        assert!(periods[0].batch.finish());
++        assert_eq!(claim_uploads(&mut periods).len(), 1);
++    }
++
+     #[test]
+     fn partial_upload_results_keep_other_reachable_directories() {
+         let netdir = construct_netdir();

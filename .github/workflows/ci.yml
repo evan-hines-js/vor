@@ -1,0 +1,305 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: Rust tests and lints (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      # SQLCipher's crypto is OpenSSL built from source (openssl-src). On
+      # Windows its Configure script needs a native Perl, not Git's MSYS
+      # Perl, and NASM for the AES-NI assembly; without NASM OpenSSL falls
+      # back to table-based AES.
+      - name: Perl and NASM for OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-${{ matrix.os }}-
+      - name: Formatting
+        run: cargo fmt --all -- --check && (cd fuzz && cargo fmt --all -- --check)
+      - name: Lints
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Sensitive-type architectural policy
+        run: cargo run --locked -p vor-invariant-audit -- --security-check > invariant-candidates.jsonl
+      - name: Preserve invariant findings on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: invariant-findings-${{ matrix.os }}
+          path: invariant-candidates.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Tests, including the deterministic simulations and the desktop shell
+        run: cargo test --locked --workspace --all-features --exclude vor-forensics
+      # The Linux and Windows walls probes run in the tests above; macOS
+      # applies its walls only to a signed copy, which this probe makes.
+      - name: Vor's walls, signed with the app's entitlements (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p vor-fs --test sandbox_macos -- --ignored
+      - name: Private-only build boundary
+        run: |
+          cargo check --locked -p vor-desktop --no-default-features --features security-keys
+          cargo clippy --locked -p vor-app --no-default-features --all-targets -- -D warnings
+          cargo test --locked -p vor-app --no-default-features --all-targets
+          python3 scripts/check-offline-deps.py
+      # The memory world reads a production vor-headless process's memory,
+      # which needs root with CAP_SYS_PTRACE; the process itself runs as
+      # nobody, so its binary sits where nobody can run it.
+      - name: Memory world, as root (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p vor-app --bin vor-headless
+          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless
+          VOR_HEADLESS=/tmp/vor-memory/vor-headless \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+            cargo test --locked --release -p vor-forensics
+
+      - name: Private-only backup and restore memory, as root (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p vor-app --no-default-features --bin vor-headless
+          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless-private
+          VOR_HEADLESS=/tmp/vor-memory/vor-headless-private \
+          VOR_MEMORY_PRIVATE_ONLY=1 \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+            cargo test --locked --release -p vor-forensics --test memory_world private_backup
+
+  bundle:
+    name: Desktop app bundle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Pinned tool versions
+        run: grep -v '^#' scripts/tool-versions.env >> "$GITHUB_ENV"
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      # SQLCipher's OpenSSL needs a native Perl, and NASM for its AES-NI code.
+      - name: Perl and NASM for OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-tauri.exe
+            ~/.cargo/bin/cargo-auditable
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            target
+          key: bundle-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'scripts/tool-versions.env') }}
+          restore-keys: bundle-${{ matrix.os }}-
+      - name: Tauri CLI
+        run: cargo tauri --version 2> /dev/null | grep -qxF "tauri-cli $TAURI_CLI_VERSION" || cargo install --locked --force tauri-cli@"$TAURI_CLI_VERSION"
+      # The release builds use cargo-auditable.
+      - name: cargo-auditable
+        run: cargo install --list | grep -qx "cargo-auditable v$CARGO_AUDITABLE_VERSION:" || cargo install --locked --force cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+      # The release workflow bundles the same way, around the reproducible
+      # executable; macOS runs the release script with an ad-hoc signature.
+      - name: Installers
+        run: |
+          out="$RUNNER_TEMP/bundles"
+          mkdir -p "$out"
+          if [ "$RUNNER_OS" = macOS ]; then
+            VOR_SIGNING_IDENTITY=- scripts/release-macos.sh "$RUNNER_TEMP/macos"
+            cp "$RUNNER_TEMP"/macos/*.zip "$out/"
+          else
+            if [ "$RUNNER_OS" = Windows ]; then bundles=msi,nsis; exe=.exe; else bundles=deb; exe=; fi
+            scripts/reproducible-build.sh build "$RUNNER_TEMP/desktop" vor-desktop vor-desktop
+            mkdir -p target/release
+            cp "$RUNNER_TEMP/desktop/vor-desktop$exe" "target/release/vor-desktop$exe"
+            (cd crates/vor-desktop && cargo tauri bundle --bundles "$bundles" --no-sign)
+            find target/release/bundle -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' \) \
+              -exec cp {} "$out/" \;
+          fi
+          ls -l "$out"
+          echo "BUNDLES=$out" >> "$GITHUB_ENV"
+      - name: The package installs the app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          deb=$(find "$BUNDLES" -name '*.deb' | head -n 1)
+          test -n "$deb"
+          contents=$(dpkg-deb --contents "$deb")
+          printf '%s\n' "$contents" | grep -E '\./usr/bin/[^/]+$'
+      - name: Every installer this platform ships was built
+        run: |
+          case "$RUNNER_OS" in
+            Linux) set -- '*.deb' ;;
+            Windows) set -- '*.msi' '*-setup.exe' ;;
+            macOS) set -- '*.zip' ;;
+          esac
+          for p do
+            compgen -G "$BUNDLES/$p" > /dev/null || { echo "missing $p"; exit 1; }
+          done
+      # Unsigned test builds of this commit, kept a week for trying by hand.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vor-desktop-${{ matrix.os }}-unsigned
+          path: ${{ env.BUNDLES }}
+          retention-days: 7
+          if-no-files-found: error
+
+  loom:
+    name: Loom interleaving models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: loom-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: loom-
+      - name: Every interleaving of the shared-state primitives
+        env:
+          RUSTFLAGS: --cfg vor_loom
+        run: cargo test --locked --release -p vor-vault -p vor-app -p vor-desktop -p vor-onion --features vor-onion/tor --lib --bins loom
+
+  uat:
+    name: Browser walkthroughs (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Headless system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libudev-dev pkg-config
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: uat-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: uat-${{ matrix.os }}-
+      - name: Dependencies
+        run: npm ci --ignore-scripts && npx playwright install --with-deps chromium
+      - name: Walkthroughs
+        run: npm run test:uat
+      # The memory spec reads the renderer processes' memory, which needs
+      # root with CAP_SYS_PTRACE.
+      - name: Webview memory, as root (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p vor-forensics --bin vor-memory-scan
+          sudo -E env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" VOR_MEMORY=1 \
+            npx playwright test tests/uat/memory.spec.mjs
+      - name: Keep traces of failed walkthroughs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-traces-${{ matrix.os }}
+          path: test-results
+          retention-days: 14
+
+  supply-chain:
+    name: Supply-chain gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Pinned tool versions
+        run: grep -v '^#' scripts/tool-versions.env >> "$GITHUB_ENV"
+      - name: cargo-deny and cargo-vet
+        run: cargo install --locked cargo-deny@"$CARGO_DENY_VERSION" cargo-vet@"$CARGO_VET_VERSION"
+      - name: cargo deny, cargo vet, vendored crates against their baselines, npm audit and signatures, vendored UI assets
+        run: scripts/supply-chain-check.sh
+
+  fuzz-replay:
+    name: Fuzz corpus replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FUZZ_TOOLCHAIN: nightly-2026-10-15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Headless system libraries (Linux)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libudev-dev pkg-config
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo "+$FUZZ_TOOLCHAIN" install --locked cargo-fuzz@0.13.2
+      - name: Replay every committed corpus and regression input
+        run: scripts/fuzz.sh replay
+

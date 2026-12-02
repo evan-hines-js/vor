@@ -1,0 +1,32 @@
+{
+  "world": "sim_world",
+  "seed": 42,
+  "status": "fixed",
+  "violation": "CatchUpLeft",
+  "actions": [
+    {
+      "transfer": {
+        "from": 2,
+        "to": 0
+      }
+    },
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 2,
+        "target": 1
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 0,
+        "target": 1
+      }
+    },
+    "heal"
+  ]
+}

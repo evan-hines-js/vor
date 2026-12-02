@@ -1,0 +1,427 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use development only Jiff for time fixtures
+
+Replace test and documentation timestamp fixtures with Jiff.
+Use native Duration constants for fixed elapsed times.
+Remove the normal Humantime dependency; production code is unchanged.
+
+---
+diff --git a/crates/tor-netdoc/src/doc/authcert.rs b/crates/tor-netdoc/src/doc/authcert.rs
+--- a/crates/tor-netdoc/src/doc/authcert.rs
++++ b/crates/tor-netdoc/src/doc/authcert.rs
+@@ -762,7 +762,7 @@
+         parse2::{ErrorProblem, ParseError, ParseInput, VerifyFailed, parse_netdoc},
+         types,
+     };
+-    use humantime::parse_rfc3339;
++
+     use std::result::Result;
+     use std::{
+         fs,
+@@ -1218,7 +1218,9 @@
+         let k_auth_sign_rsa = rsa::KeyPair::generate(&mut rng)?;
+
+         let secs = |s| Duration::from_secs(s);
+-        let now = parse_rfc3339("1993-01-01T00:00:00Z")?;
++        let now = "1993-01-01T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)?;
+         let published = now - secs(1000);
+         let expires = published + secs(86400);
+         let tolerance = secs(10);
+@@ -1247,7 +1249,9 @@
+     #[test]
+     fn parse_authcert() -> anyhow::Result<()> {
+         let file = "testdata2/cached-certs--1";
+-        let now = parse_rfc3339("2000-06-01T00:00:05Z")?;
++        let now = "2000-06-01T00:00:05Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)?;
+         let text = fs::read_to_string(file)?;
+         let input = ParseInput::new(&text, file);
+         let doc: AuthCertUnverified = parse_netdoc(&input)?;
+diff --git a/crates/tor-netdoc/src/doc/hsdesc/build/inner.rs b/crates/tor-netdoc/src/doc/hsdesc/build/inner.rs
+--- a/crates/tor-netdoc/src/doc/hsdesc/build/inner.rs
++++ b/crates/tor-netdoc/src/doc/hsdesc/build/inner.rs
+@@ -525,13 +525,14 @@
+     #[test]
+     #[cfg(feature = "hs-pow-full")]
+     fn inner_hsdesc_pow_params() {
+-        use humantime::parse_rfc3339;
+-
+         let mut rng = Config::Deterministic.into_rng();
+         let link_specs = &[LinkSpec::OrPort(Ipv4Addr::LOCALHOST.into(), 8080)];
+         let intros = &[create_intro_point_descriptor(&mut rng, link_specs)];
+
+-        let pow_expiration = parse_rfc3339("1994-04-29T00:00:00Z").unwrap();
++        let pow_expiration = "1994-04-29T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+         let pow_params = PowParams::V1(PowParamsV1::new(
+             TimeRangeBound::new(Seed::from([0; 32]), ..pow_expiration),
+             Effort::new(64),
+diff --git a/crates/tor-netdoc/src/doc/hsdesc/build/outer.rs b/crates/tor-netdoc/src/doc/hsdesc/build/outer.rs
+--- a/crates/tor-netdoc/src/doc/hsdesc/build/outer.rs
++++ b/crates/tor-netdoc/src/doc/hsdesc/build/outer.rs
+@@ -120,9 +120,12 @@
+         let hs_id = ed25519::Keypair::generate(&mut rng);
+         let hs_desc_sign = ed25519::Keypair::generate(&mut rng);
+         let period = TimePeriod::new(
+-            humantime::parse_duration("24 hours").unwrap(),
+-            humantime::parse_rfc3339("2023-02-09T12:00:00Z").unwrap(),
+-            humantime::parse_duration("12 hours").unwrap(),
++            std::time::Duration::from_secs(24 * 3600),
++            "2023-02-09T12:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap(),
++            std::time::Duration::from_secs(12 * 3600),
+         )
+         .unwrap();
+         let (_public, blinded_id, _) = HsIdKeypair::from(ExpandedKeypair::from(&hs_id))
+diff --git a/crates/tor-netdoc/src/doc/hsdesc/build.rs b/crates/tor-netdoc/src/doc/hsdesc/build.rs
+--- a/crates/tor-netdoc/src/doc/hsdesc/build.rs
++++ b/crates/tor-netdoc/src/doc/hsdesc/build.rs
+@@ -400,13 +400,23 @@
+             .unwrap()
+             .check_signature()
+             .unwrap()
+-            .if_valid_at(&humantime::parse_rfc3339(TIMESTAMP).unwrap())
++            .if_valid_at(
++                &TIMESTAMP
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap();
+
+         enc_desc
+             .decrypt(subcredential, hsc_desc_enc)
+             .unwrap()
+-            .if_valid_at(&humantime::parse_rfc3339(TIMESTAMP).unwrap())
++            .if_valid_at(
++                &TIMESTAMP
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap()
+             .check_signature()
+             .unwrap()
+@@ -424,9 +434,12 @@
+         let hs_id = ed25519::Keypair::generate(&mut rng);
+         let hs_desc_sign = ed25519::Keypair::generate(&mut rng);
+         let period = TimePeriod::new(
+-            humantime::parse_duration("24 hours").unwrap(),
+-            humantime::parse_rfc3339("2023-02-09T12:00:00Z").unwrap(),
+-            humantime::parse_duration("12 hours").unwrap(),
++            std::time::Duration::from_secs(24 * 3600),
++            "2023-02-09T12:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap(),
++            std::time::Duration::from_secs(12 * 3600),
+         )
+         .unwrap();
+         let (_, blinded_id, subcredential) = HsIdKeypair::from(ExpandedKeypair::from(&hs_id))
+diff --git a/crates/tor-netdoc/src/doc/hsdesc/inner.rs b/crates/tor-netdoc/src/doc/hsdesc/inner.rs
+--- a/crates/tor-netdoc/src/doc/hsdesc/inner.rs
++++ b/crates/tor-netdoc/src/doc/hsdesc/inner.rs
+@@ -704,7 +704,12 @@
+         let inner_body = std::str::from_utf8(&inner_body).unwrap();
+         let (ed_id, inner) = HsDescInner::parse(inner_body)?;
+         let inner = inner
+-            .if_valid_at(&humantime::parse_rfc3339("2023-01-23T15:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-01-23T15:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap()
+             .check_signature()
+             .unwrap();
+diff --git a/crates/tor-netdoc/src/doc/hsdesc/outer.rs b/crates/tor-netdoc/src/doc/hsdesc/outer.rs
+--- a/crates/tor-netdoc/src/doc/hsdesc/outer.rs
++++ b/crates/tor-netdoc/src/doc/hsdesc/outer.rs
+@@ -332,7 +332,12 @@
+
+         let desc = desc
+             .check_signature()?
+-            .if_valid_at(&humantime::parse_rfc3339("2023-01-23T15:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-01-23T15:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap();
+
+         assert_eq!(desc.lifetime.as_minutes(), 180);
+diff --git a/crates/tor-netdoc/src/doc/hsdesc.rs b/crates/tor-netdoc/src/doc/hsdesc.rs
+--- a/crates/tor-netdoc/src/doc/hsdesc.rs
++++ b/crates/tor-netdoc/src/doc/hsdesc.rs
+@@ -212,7 +212,7 @@
+     /// #    hex!("43cc0d62fc6252f578705ca645a46109e265290343b1137e90189744b20b3f2d").into();
+     /// # let subcredential =
+     /// #    hex!("78210A0D2C72BB7A0CAF606BCD938B9A3696894FDDDBC3B87D424753A7E3DF37").into();
+-    /// # let timestamp = humantime::parse_rfc3339("2023-01-23T15:00:00Z").unwrap();
++    /// # let timestamp = "2023-01-23T15:00:00Z".parse::<jiff::Timestamp>().map(std::time::SystemTime::from).unwrap();
+     /// #
+     /// // Parse the descriptor
+     /// let unchecked_desc = HsDesc::parse(unparsed_desc, &blinded_id)?;
+@@ -621,12 +621,22 @@
+
+         let desc = HsDesc::parse(TEST_DATA, &blinded_id)?
+             .check_signature()?
+-            .if_valid_at(&humantime::parse_rfc3339("2023-01-23T15:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-01-23T15:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap()
+             .decrypt(&TEST_SUBCREDENTIAL.into(), None)
+             .unwrap();
+         let desc = desc
+-            .if_valid_at(&humantime::parse_rfc3339("2023-01-24T03:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-01-24T03:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap();
+         let desc = desc.check_signature().unwrap();
+         Ok(desc)
+@@ -662,7 +672,12 @@
+     fn parse_meta_good() -> Result<()> {
+         let meta = StoredHsDescMeta::parse(TEST_DATA)?
+             .check_signature()?
+-            .if_valid_at(&humantime::parse_rfc3339("2023-01-23T15:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-01-23T15:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap();
+
+         assert_eq!(meta.blinded_id.as_ref(), &TEST_DATA_HS_BLIND_ID);
+@@ -672,7 +687,10 @@
+         );
+         assert_eq!(
+             meta.idx_info.signing_cert_expires,
+-            humantime::parse_rfc3339("2023-01-26T03:00:00Z").unwrap()
++            "2023-01-26T03:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
+         );
+         assert_eq!(meta.idx_info.revision, RevisionCounter::from(19655750));
+
+@@ -692,7 +710,10 @@
+         );
+         assert_eq!(
+             desc.idx_info.signing_cert_expires,
+-            humantime::parse_rfc3339("2023-01-26T03:00:00Z").unwrap()
++            "2023-01-26T03:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
+         );
+         assert_eq!(desc.idx_info.revision, RevisionCounter::from(19655750));
+         assert!(desc.auth_required.is_none());
+@@ -713,9 +734,12 @@
+     fn get_test2_encrypted() -> EncryptedHsDesc {
+         let id: HsIdKey = ed25519::PublicKey::from_bytes(&TEST_HSID_2).unwrap().into();
+         let period = TimePeriod::new(
+-            humantime::parse_duration("24 hours").unwrap(),
+-            humantime::parse_rfc3339("2023-02-09T12:00:00Z").unwrap(),
+-            humantime::parse_duration("12 hours").unwrap(),
++            std::time::Duration::from_secs(24 * 3600),
++            "2023-02-09T12:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap(),
++            std::time::Duration::from_secs(12 * 3600),
+         )
+         .unwrap();
+         assert_eq!(period.interval_num(), TEST_DATA_TIMEPERIOD_2);
+@@ -732,7 +756,12 @@
+             .unwrap()
+             .check_signature()
+             .unwrap()
+-            .if_valid_at(&humantime::parse_rfc3339("2023-02-09T12:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-02-09T12:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap()
+     }
+
+@@ -759,7 +788,12 @@
+             .decrypt(&subcredential, Some(&HsClientDescEncKeypair::new(pk, sk)))
+             .unwrap();
+         let desc = desc
+-            .if_valid_at(&humantime::parse_rfc3339("2023-01-24T03:00:00Z").unwrap())
++            .if_valid_at(
++                &"2023-01-24T03:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap(),
++            )
+             .unwrap();
+         let desc = desc.check_signature().unwrap();
+         assert_eq!(desc.intro_points.len(), 3);
+diff --git a/crates/tor-netdoc/src/doc/microdesc.rs b/crates/tor-netdoc/src/doc/microdesc.rs
+--- a/crates/tor-netdoc/src/doc/microdesc.rs
++++ b/crates/tor-netdoc/src/doc/microdesc.rs
+@@ -583,7 +583,6 @@
+
+     #[test]
+     fn parse_multi() -> Result<()> {
+-        use humantime::parse_rfc3339;
+         let mds: Result<Vec<_>> =
+             MicrodescReader::new(TESTDATA2, &AllowAnnotations::AnnotationsAllowed)?.collect();
+         let mds = mds?;
+@@ -591,7 +590,10 @@
+
+         assert_eq!(
+             mds[0].ann.last_listed.unwrap(),
+-            parse_rfc3339("2020-01-27T18:52:09Z").unwrap()
++            "2020-01-27T18:52:09Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
+         );
+         assert_eq!(
+             mds[0].md().digest(),
+diff --git a/crates/tor-netdoc/src/doc/netstatus.rs b/crates/tor-netdoc/src/doc/netstatus.rs
+--- a/crates/tor-netdoc/src/doc/netstatus.rs
++++ b/crates/tor-netdoc/src/doc/netstatus.rs
+@@ -2645,7 +2645,7 @@
+     use anyhow::Context as _;
+     use assert_matches::assert_matches;
+     use hex_literal::hex;
+-    use humantime::parse_rfc3339;
++
+     use std::fmt::Debug;
+     use std::fs;
+     use std::time::Duration;
+@@ -2896,7 +2896,10 @@
+         assert_eq!(sr2.value.0, sr.value.0);
+         assert_eq!(
+             sr2.timestamp.unwrap().0,
+-            humantime::parse_rfc3339("2022-01-20T12:34:56Z").unwrap()
++            "2022-01-20T12:34:56Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
+         );
+
+         let sr = gettok("foo bar\n").unwrap();
+@@ -3037,8 +3040,12 @@
+                 Err(VVF::AuthCertWrongValidity(_))
+             );
+         };
+-        let t_past = parse_rfc3339("1990-01-01T00:02:25Z")?;
+-        let t_future = parse_rfc3339("2010-01-01T00:02:25Z")?;
++        let t_past = "1990-01-01T00:02:25Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)?;
++        let t_future = "2010-01-01T00:02:25Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)?;
+         with_mutated_lifetime(&|lifetime| lifetime.valid_after.0 = t_future);
+         with_mutated_lifetime(&|lifetime| lifetime.fresh_until.0 = t_past);
+         with_mutated_lifetime(&|lifetime| lifetime.valid_until.0 = t_past);
+@@ -3065,7 +3072,9 @@
+         file: &str,
+     ) -> anyhow::Result<(UV, String, Vec<AuthCert>, Vec<RsaIdentity>, SystemTime)> {
+         let text = fs::read_to_string(file).with_context(|| file.to_owned())?;
+-        let now = parse_rfc3339("2000-01-01T00:02:25Z")?;
++        let now = "2000-01-01T00:02:25Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)?;
+
+         let mut input = ParseInput::new(&text, file);
+         input.retain_unknown_values();
+diff --git a/crates/tor-netdoc/src/doc/routerdesc.rs b/crates/tor-netdoc/src/doc/routerdesc.rs
+--- a/crates/tor-netdoc/src/doc/routerdesc.rs
++++ b/crates/tor-netdoc/src/doc/routerdesc.rs
+@@ -1524,7 +1524,10 @@
+         );
+         assert_eq!(
+             rd.published(),
+-            humantime::parse_rfc3339("2022-11-14T19:58:52Z").unwrap()
++            "2022-11-14T19:58:52Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
+         );
+         assert_eq!(
+             rd.or_ports().collect::<Vec<_>>(),
+diff --git a/crates/tor-netdoc/src/types/misc.rs b/crates/tor-netdoc/src/types/misc.rs
+--- a/crates/tor-netdoc/src/types/misc.rs
++++ b/crates/tor-netdoc/src/types/misc.rs
+@@ -2838,12 +2838,17 @@
+
+     #[test]
+     fn time() -> Result<()> {
+-        use humantime::parse_rfc3339;
+         use std::time::SystemTime;
+
+         let t = "2020-09-29 13:36:33".parse::<Iso8601TimeSp>()?;
+         let t: SystemTime = t.into();
+-        assert_eq!(t, parse_rfc3339("2020-09-29T13:36:33Z").unwrap());
++        assert_eq!(
++            t,
++            "2020-09-29T13:36:33Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
++        );
+
+         assert!("2020-FF-29 13:36:33".parse::<Iso8601TimeSp>().is_err());
+         assert!("2020-09-29Q13:99:33".parse::<Iso8601TimeSp>().is_err());
+@@ -2857,7 +2862,13 @@
+
+         let t = "2020-09-29T13:36:33".parse::<Iso8601TimeNoSp>()?;
+         let t: SystemTime = t.into();
+-        assert_eq!(t, parse_rfc3339("2020-09-29T13:36:33Z").unwrap());
++        assert_eq!(
++            t,
++            "2020-09-29T13:36:33Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
++        );
+
+         assert!("2020-09-29 13:36:33".parse::<Iso8601TimeNoSp>().is_err());
+         assert!("2020-09-29Q13:99:33".parse::<Iso8601TimeNoSp>().is_err());
+diff --git a/crates/tor-netdoc/Cargo.toml b/crates/tor-netdoc/Cargo.toml
+--- a/crates/tor-netdoc/Cargo.toml
++++ b/crates/tor-netdoc/Cargo.toml
+@@ -83,7 +83,6 @@
+ hex = "0.4"
+ hex-literal = { version = "1.1", optional = true }
+ hostname-validator = "1.1.1"
+-humantime = "2"
+ imara-diff = { version = "0.2.0", optional = true }
+ ipnet = "2"
+ iprange = "0.6.7"
+@@ -121,6 +120,7 @@
+ zeroize = "1"
+
+ [dev-dependencies]
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ anyhow = "1.0.104"
+ assert_matches = "1.5.0"
+ hex-literal = "1.1"

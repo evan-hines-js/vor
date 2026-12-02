@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Persist guard times with checked native serde
+
+Persist guard timestamps with the checked SystemTime serde implementation,
+retaining nanoseconds and requiring nullable history fields to be present.
+Use Jiff for duration diagnostics and saturate elapsed retry deadlines.
+Remove Humantime and its serde adapter; the stored JSON format changes
+intentionally with no compatibility decoder.
+
+---
+diff --git a/crates/tor-guardmgr/src/err.rs b/crates/tor-guardmgr/src/err.rs
+--- a/crates/tor-guardmgr/src/err.rs
++++ b/crates/tor-guardmgr/src/err.rs
+@@ -19,7 +19,9 @@
+         suitable.display_frac_rejected(),
+         filtered.display_frac_rejected(),
+         if let Some(retry_at) = retry_at {
+-            format!(" Retrying in {}.", humantime::format_duration(*retry_at - Instant::get()))
++            format!(" Retrying in {}.", jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(
++                &retry_at.saturating_duration_since(Instant::get()),
++            ))
+         } else {
+             "".to_string()
+         },
+@@ -188,3 +190,20 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod time_tests {
++    use super::*;
++
++    #[test]
++    fn an_elapsed_retry_deadline_formats_as_zero() {
++        let error = PickGuardError::AllGuardsDown {
++            retry_at: Some(Instant::get()),
++            running: FilterCount::default(),
++            pending: FilterCount::default(),
++            suitable: FilterCount::default(),
++            filtered: FilterCount::default(),
++        };
++        assert!(error.to_string().ends_with("Retrying in 0s."));
++    }
++}
+diff --git a/crates/tor-guardmgr/src/guard.rs b/crates/tor-guardmgr/src/guard.rs
+--- a/crates/tor-guardmgr/src/guard.rs
++++ b/crates/tor-guardmgr/src/guard.rs
+@@ -141,7 +141,6 @@
+     pt_targets: Vec<PtTarget>,
+
+     /// When, approximately, did we first add this guard to our sample?
+-    #[serde(with = "humantime_serde")]
+     added_at: SystemTime,
+
+     /// What version of this crate added this guard to our sample?
+@@ -156,7 +155,8 @@
+     ///
+     /// (We call a guard "confirmed" if we have successfully used it at
+     /// least once.)
+-    #[serde(with = "humantime_serde")]
++    // Nullable, but omission must not erase recorded guard history.
++    #[serde(deserialize_with = "Deserialize::deserialize")]
+     confirmed_at: Option<SystemTime>,
+
+     /// If this guard is not listed in the current-consensus, this is the
+@@ -164,7 +164,8 @@
+     ///
+     /// A guard counts as "unlisted" if it is absent, unusable, or
+     /// doesn't have the Guard flag.
+-    #[serde(with = "humantime_serde")]
++    // Nullable, but omission must not erase recorded guard history.
++    #[serde(deserialize_with = "Deserialize::deserialize")]
+     unlisted_since: Option<SystemTime>,
+
+     /// True if this guard is listed in the latest consensus, but we don't
+@@ -448,7 +449,9 @@
+                     Some(retry_at) => warn!(
+                         "Could not connect to guard {}. Retrying in {}.",
+                         self,
+-                        humantime::format_duration(retry_at - Instant::get()),
++                        jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(
++                            &retry_at.saturating_duration_since(Instant::get()),
++                        ),
+                     ),
+                     None => warn!(
+                         "Could not connect to guard {}. Next retry time unknown.",
+@@ -992,6 +995,37 @@
+     }
+
+     #[test]
++    fn persisted_guard_times_keep_history_and_nanoseconds() {
++        let mut guard = basic_guard();
++        let base = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
++        guard.added_at = base;
++        guard.confirmed_at = Some(base + Duration::from_secs(60));
++        guard.unlisted_since = Some(base + Duration::from_secs(120));
++        let encoded = serde_json::to_value(&guard).unwrap();
++        let decoded: Guard = serde_json::from_value(encoded.clone()).unwrap();
++        assert_eq!(decoded.guard_id(), guard.guard_id());
++        assert_eq!(decoded.added_at, guard.added_at);
++        assert_eq!(decoded.confirmed_at, guard.confirmed_at);
++        assert_eq!(decoded.unlisted_since, guard.unlisted_since);
++        for field in ["added_at", "confirmed_at", "unlisted_since"] {
++            let mut missing = encoded.clone();
++            missing.as_object_mut().unwrap().remove(field);
++            assert!(serde_json::from_value::<Guard>(missing).is_err(), "{field}");
++            let mut overflow = encoded.clone();
++            overflow[field] = serde_json::json!({
++                "secs_since_epoch": u64::MAX,
++                "nanos_since_epoch": 1_000_000_000u32,
++            });
++            assert!(serde_json::from_value::<Guard>(overflow).is_err(), "{field}");
++        }
++        guard.confirmed_at = None;
++        guard.unlisted_since = None;
++        let decoded: Guard = serde_json::from_value(serde_json::to_value(&guard).unwrap()).unwrap();
++        assert_eq!(decoded.confirmed_at, None);
++        assert_eq!(decoded.unlisted_since, None);
++    }
++
++    #[test]
+     fn simple_accessors() {
+         fn ed(id: [u8; 32]) -> RelayId {
+             RelayId::Ed25519(id.into())
+diff --git a/crates/tor-guardmgr/src/skew.rs b/crates/tor-guardmgr/src/skew.rs
+--- a/crates/tor-guardmgr/src/skew.rs
++++ b/crates/tor-guardmgr/src/skew.rs
+@@ -62,8 +62,9 @@
+         ///
+         /// We don't care about fractions here, since skew only mattes if it's
+         /// on the order of many minutes.
+-        fn fmt_secs(d: Duration) -> humantime::FormattedDuration {
+-            humantime::format_duration(Duration::from_secs(d.as_secs()))
++        fn fmt_secs(d: Duration) -> String {
++            jiff::fmt::friendly::SpanPrinter::new()
++                .unsigned_duration_to_string(&Duration::from_secs(d.as_secs()))
+         }
+
+         match self.estimate {
+diff --git a/crates/tor-guardmgr/src/util.rs b/crates/tor-guardmgr/src/util.rs
+--- a/crates/tor-guardmgr/src/util.rs
++++ b/crates/tor-guardmgr/src/util.rs
+@@ -83,8 +83,8 @@
+     #[test]
+     fn test_randomize_time() {
+         let now = SystemTime::get();
+-        let one_hour = humantime::parse_duration("1hr").unwrap();
+-        let ten_sec = humantime::parse_duration("10s").unwrap();
++        let one_hour = Duration::from_secs(3600);
++        let ten_sec = Duration::from_secs(10);
+         let mut rng = testing_rng();
+
+         for _ in 0..1000 {
+@@ -93,7 +93,7 @@
+             assert!(t <= now);
+         }
+
+-        let close_to_epoch = humantime::parse_rfc3339("1970-01-01T00:30:00Z").unwrap();
++        let close_to_epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1800);
+         for _ in 0..1000 {
+             let t = randomize_time(&mut rng, close_to_epoch, one_hour);
+             assert!(t >= SystemTime::UNIX_EPOCH);
+diff --git a/crates/tor-guardmgr/Cargo.toml b/crates/tor-guardmgr/Cargo.toml
+--- a/crates/tor-guardmgr/Cargo.toml
++++ b/crates/tor-guardmgr/Cargo.toml
+@@ -68,8 +68,7 @@
+ dyn-clone = "1.0.20"
+ educe = "0.4.23"
+ futures = "0.3.34"
+-humantime = "2"
+-humantime-serde = "1.1.1"
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ itertools = "0.15.0"
+ num_enum = "0.7"
+ oneshot-fused-workaround = { path = "../oneshot-fused-workaround", version = "0.8.0" }

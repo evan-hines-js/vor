@@ -1,0 +1,20 @@
+{
+  "world": "app",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "Unsettled { device: 1 }",
+  "actions": [
+    {
+      "ShareFile": {
+        "device": 0,
+        "vault": 0
+      }
+    },
+    {
+      "DamageFiles": {
+        "device": 1
+      }
+    },
+    "Settle"
+  ]
+}

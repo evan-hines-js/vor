@@ -1,0 +1,16 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horseI}
+{"kind":"set_value","key":"Work/Email/,"value":"secret","expected":[]}
+{"kind":"re010101010101010101010101010101010101010101","expected":["0101_value","key":"Work/Email/,"value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101=10101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"010101010101010101010101010101010"expected":[]}
+{"kind":"re010101010101010101010101010101010101010101","expected":["0101_value","key":"Work/Email/,"value":"secret"d":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101=10101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"0101010101010101010###################/,"value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101=10101010101010101010101010101010101"}
+{"kind":"resolve",9c8587c101010101","expected":["0101_value","key":"Work/Email###################################################################################################/,"value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101=10101010101010101010101010101010101"}
+{"kind"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"revealidges":"","programs":""}
+{"kind":"lock"}

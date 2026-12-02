@@ -1,0 +1,44 @@
+{
+  "world": "app",
+  "seed": 42,
+  "status": "fixed",
+  "violation": "ErasedShown { device: 0 }",
+  "actions": [
+    {
+      "Advance": {
+        "seconds": 33
+      }
+    },
+    {
+      "ShareFile": {
+        "device": 1,
+        "vault": 0
+      }
+    },
+    {
+      "Sync": {
+        "device": 0,
+        "vault": 0
+      }
+    },
+    {
+      "Delete": {
+        "device": 1,
+        "vault": 0
+      }
+    },
+    {
+      "Erase": {
+        "device": 0,
+        "vault": 0
+      }
+    },
+    {
+      "Write": {
+        "device": 0,
+        "vault": 0
+      }
+    },
+    "Settle"
+  ]
+}

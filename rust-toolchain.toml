@@ -1,0 +1,5 @@
+# Pinned compiler for reproducible release builds; see docs/SUPPLY_CHAIN.md.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

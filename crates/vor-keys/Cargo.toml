@@ -1,0 +1,35 @@
+[package]
+license.workspace = true
+name = "vor-keys"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+argon2 = { workspace = true }
+borsh = { workspace = true }
+vor-ids = { workspace = true }
+zeroize = { workspace = true }
+aes-gcm = { workspace = true }
+hkdf = { workspace = true }
+subtle = { workspace = true }
+sha2 = { workspace = true }
+region = { workspace = true }
+blake2 = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+
+[features]
+default = []
+# Exposes `MasterKey::for_test`, a deterministic master key for tests.
+# Production builds never enable this.
+test-utils = []
+
+[dev-dependencies]
+vor-keys = { path = ".", features = ["test-utils"] }
+ed25519-dalek = { workspace = true }
+rand_chacha = "0.10"
+hex = { workspace = true }

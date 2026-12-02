@@ -1,0 +1,83 @@
+[package]
+name = "tor-hscrypto"
+version = "0.48.0"
+authors = ["The Tor Project, Inc.", "Nick Mathewson <nickm@torproject.org>"]
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+homepage = "https://gitlab.torproject.org/tpo/core/arti/-/wikis/home"
+description = "Basic onion service cryptography types used by Aerti"
+keywords = ["tor", "arti", "cryptography"]
+categories = ["cryptography"]
+repository = "https://gitlab.torproject.org/tpo/core/arti.git/"
+
+[features]
+default = []
+memquota-memcost = [
+    "tor-memquota",
+    "tor-units/memquota-memcost",
+    "tor-llcrypto/memquota-memcost",
+]
+ope = ["cipher", "zeroize"]
+
+# Onion service proof of work schemes
+hs-pow-full = ["arrayvec", "blake2", "equix", "__is_experimental"]
+
+full = [
+    "memquota-memcost",
+    "ope",
+    "safelog/full",
+    "tor-basic-utils/full",
+    "tor-bytes/full",
+    "tor-llcrypto/full",
+    "tor-units/full",
+    "tor-error/full",
+    "equix?/full",
+    "tor-memquota?/full",
+    "tor-key-forge/full",
+    "web-time-compat/full",
+]
+
+experimental = ["hs-pow-full"]
+__is_experimental = []
+
+[dependencies]
+arrayvec = { version = "0.7.8", optional = true }
+blake2 = { version = "0.11.0", optional = true }
+cipher = { version = "0.5.2", features = ["zeroize"], optional = true }
+data-encoding = "2.11.1"                                                                                    # want MSVC i686 build fix, data-encoding/issues/33
+derive-deftly = { version = "~1.14.0" }
+derive_more = { version = "2.1.1", features = ["full"] }
+digest = "0.11.3"
+equix = { path = "../equix", version = "0.8.0", optional = true }
+hex = "0.4"
+jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+itertools = "0.15.0"
+paste = "1.0.15"
+rand = "0.10.3"
+safelog = { path = "../safelog", version = "0.10.1" }
+serde = { version = "1.0.229", features = ["derive"] }
+signature = "3"
+subtle = "2"
+thiserror = "2"
+tor-basic-utils = { path = "../tor-basic-utils", version = "0.48.0" }
+tor-bytes = { version = "0.48.0", path = "../tor-bytes" }
+tor-error = { version = "0.48.0", path = "../tor-error" }
+tor-key-forge = { version = "0.48.0", path = "../tor-key-forge" }
+tor-llcrypto = { version = "0.48.0", path = "../tor-llcrypto", features = ["hsv3-client", "hsv3-service"] }
+tor-memquota = { version = "0.48.0", path = "../tor-memquota", default-features = false, optional = true }
+tor-units = { path = "../tor-units", version = "0.48.0" }
+void = "1"
+web-time-compat = { path = "../web-time-compat", version = "0.3.0" }
+zeroize = { version = "1", optional = true }
+
+[dev-dependencies]
+hex-literal = "1.1"
+tor-basic-utils = { version = "0.48.0", path = "../tor-basic-utils" }
+
+[[test]]
+name = "pow_v1_vectors"
+required-features = ["hs-pow-full"]
+
+[package.metadata.docs.rs]
+all-features = true

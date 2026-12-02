@@ -1,0 +1,13 @@
+{
+  "world": "sim_world",
+  "seed": 1,
+  "status": "fixed",
+  "violation": "AccessLost { slot: 3 }",
+  "actions": [
+    {
+      "admit_contributor": {
+        "slot": 3
+      }
+    }
+  ]
+}

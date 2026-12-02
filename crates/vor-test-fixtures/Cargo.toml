@@ -1,0 +1,31 @@
+[package]
+license.workspace = true
+name = "vor-test-fixtures"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vor-core = { workspace = true, features = ["test-utils"] }
+vor-ids = { workspace = true }
+vor-crypto = { workspace = true, features = ["test-utils"] }
+vor-vault = { workspace = true, features = ["test-utils"] }
+vor-onion = { workspace = true, features = ["sim"] }
+vor-keys = { workspace = true, features = ["test-utils"] }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+ed25519-dalek = { workspace = true }
+vor-sim = { workspace = true }
+openmls_rust_crypto = { workspace = true }
+# The generator `openmls_rust_crypto::RustCrypto::with_rng` takes: OpenMLS
+# 0.9's RustCrypto provider is built on rand_chacha 0.3.
+openmls_chacha = { package = "rand_chacha", version = "0.3" }
+rusqlite = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = { workspace = true }

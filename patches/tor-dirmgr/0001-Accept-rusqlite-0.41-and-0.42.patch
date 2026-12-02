@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH] tor-dirmgr: accept rusqlite 0.41 and 0.42
+
+rusqlite 0.42 (libsqlite3-sys 0.40) is the first release whose bundled
+SQLCipher, 4.20.0, is built on SQLite 3.54.1, which fixes
+RUSTSEC-2026-0459 / CVE-2026-119375 (uninitialized page-cache memory
+read through a WAL whose page size differs from the database's;
+SQLite commit e5bf119821f25be1d7f10ef0a2edbe175289166e). Only one
+libsqlite3-sys can provide the sqlite3 link name, so an application
+that links SQLCipher through rusqlite needs tor-dirmgr to accept the
+same rusqlite. The directory cache uses no API that changed between
+0.40 and 0.42.
+---
+ crates/tor-dirmgr/Cargo.toml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/tor-dirmgr/Cargo.toml b/crates/tor-dirmgr/Cargo.toml
+--- a/crates/tor-dirmgr/Cargo.toml
++++ b/crates/tor-dirmgr/Cargo.toml
+@@ -90,7 +90,7 @@
+ # project's tree due to linking the native SQLite 3 library. This gives Cargo a wider set of compatible versions to
+ # choose from for projects that directly or indirectly require different `libsqlite3-sys` versions.
+ # When updating the minimum, consult the Arti Team before merging.
+-rusqlite = { version = ">=0.36.0, <0.41.0", features = ["time"] }
++rusqlite = { version = ">=0.36.0, <0.43.0", features = ["time"] }
+ safelog = { path = "../safelog", version = "0.10.1" }
+ scopeguard = "1"
+ serde = { version = "1.0.229", features = ["derive"] }
+-- 
+2.39.5 (Apple Git-154)
+

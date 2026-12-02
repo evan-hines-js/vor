@@ -1,0 +1,36 @@
+name: Advisories
+
+# New RustSec and npm advisories against the pinned dependencies, every day.
+# An advisory published after a commit fails this run even when nothing in
+# the repository changed; every other supply-chain gate runs with CI.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  advisories:
+    name: Advisories against pinned dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Pinned tool versions
+        run: grep -v '^#' scripts/tool-versions.env >> "$GITHUB_ENV"
+      - name: cargo-deny
+        run: cargo install --locked cargo-deny@"$CARGO_DENY_VERSION"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: RustSec advisories over both lockfiles, and npm advisories
+        run: scripts/supply-chain-check.sh advisories

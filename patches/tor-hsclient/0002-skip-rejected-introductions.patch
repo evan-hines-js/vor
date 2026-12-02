@@ -1,0 +1,73 @@
+From 9cf99c038b1d1b805bfc91e4c0813c4add7f830d Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Mon, 16 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Do not retry a rejected introduction key before descriptor
+ refresh
+
+---
+ crates/tor-hsclient/src/connect.rs | 27 +++++++++++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/crates/tor-hsclient/src/connect.rs b/crates/tor-hsclient/src/connect.rs
+index 2e157ae..f303297 100644
+--- a/crates/tor-hsclient/src/connect.rs
++++ b/crates/tor-hsclient/src/connect.rs
+@@ -924,6 +924,12 @@ impl<'c, R: Runtime, M: MocksForConnect<R>> Context<'c, R, M> {
+         self.mocks.test_got_ipts(&usable_intros);
+ 
+         let mut intro_attempts = usable_intros.iter().cycle().take(max_total_attempts);
++        // A relay that rejected this descriptor's introduction key cannot
++        // succeed by receiving it again. Keep other IPTs available, but do
++        // not spend fresh circuits retrying a known stale introduction.
++        // This set is scoped to this descriptor attempt, not to the service:
++        // the bounded descriptor refetch may make the relay usable again.
++        let mut rejected_intros = Vec::new();
+ 
+         // We retain a rendezvous we managed to set up in here.  That way if we created it, and
+         // then failed before we actually needed it, we can reuse it.
+@@ -984,7 +990,8 @@ impl<'c, R: Runtime, M: MocksForConnect<R>> Context<'c, R, M> {
+                     saved_rendezvous = Some(self.establish_rendezvous().await?);
+                 }
+ 
+-                let Some(ipt) = intro_attempts.next() else {
++                let Some(ipt) = intro_attempts
++                    .find(|ipt| !rejected_intros.contains(&ipt.intro_index)) else {
+                     return Ok(None);
+                 };
+                 let intro_index = ipt.intro_index;
+@@ -1094,7 +1101,20 @@ impl<'c, R: Runtime, M: MocksForConnect<R>> Context<'c, R, M> {
+                     if let Some(intro_index) = error.intro_index() {
+                         store_experience(intro_index, Err(error.retry_time()));
+                     }
++                    if let FAE::IntroductionFailed {
++                        intro_index,
++                        status,
++                        ..
++                    } = &error
++                    {
++                        if *status == IntroduceAckStatus::NOT_RECOGNIZED {
++                            rejected_intros.push(*intro_index);
++                        }
++                    }
+                     errors.push_timed(error, self.runtime.now(), Some(self.runtime.wallclock()));
++                    if rejected_intros.len() == usable_intros.len() {
++                        return Err(CE::Failed(errors));
++                    }
+ 
+                     // If we are using proof-of-work DoS mitigation, try harder next time
+                     pow_client.increase_effort();
+@@ -2210,7 +2230,10 @@ mod test {
+         /// (it will essentially try two rounds of `intro_rend_connect()`,
+         /// once with the cached descriptor, and once with the potentially
+         /// new descriptor).
+-        const IPT_RETRY_COUNT: usize = 12;
++        // Three IPTs in this fixture, tried once each per descriptor.
++        // A NOT_RECOGNIZED reply cannot become valid by retrying the same
++        // descriptor at the same IPT. Refetch before spending that work.
++        const IPT_RETRY_COUNT: usize = 6;
+ 
+         // The first introduction will succeed
+         let intro_acks = chain!(
+-- 
+2.39.5 (Apple Git-154)
+

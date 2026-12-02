@@ -1,0 +1,150 @@
+name: Independent rebuild
+
+# A second build of a drafted release, separate from release.yml: fresh
+# runners, a fresh checkout of the tag, no artifact or cache from the
+# release run. Each platform rebuilds with scripts/rebuild-release.sh and
+# compares its result with the draft's own files; the release's lines for
+# every file it confirms go into REBUILD-SHA256SUMS, and every file it
+# leaves unconfirmed, with the reason, into REBUILD-NOT-CONFIRMED.txt. Both
+# are attached to the draft beside SHA256SUMS; the rebuilder signs
+# REBUILD-SHA256SUMS offline with its own key (docs/SUPPLY_CHAIN.md,
+# Independent rebuild). Run it once the release workflow has drafted the
+# release. The same script runs on any other infrastructure.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose draft to rebuild, e.g. v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  rebuild:
+    name: Rebuild ${{ matrix.platform }}-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos, arch: aarch64, files: "*macos*aarch64* *macos*arm64*" }
+          - { os: macos-15-intel, platform: macos, arch: x86_64, files: "*macos*x86_64*" }
+          - { os: windows-2022, platform: windows, arch: x86_64, files: "*windows* *.msi *-setup.exe" }
+          - { os: ubuntu-24.04, platform: linux, arch: x86_64, files: "*linux* *.deb *-src.tar.gz *-vendor.tar.gz" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    permissions:
+      # A draft release's assets are visible only with write access.
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Refuse anything but a release tag
+        run: |
+          case $TAG in
+          v[0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "::error::$TAG is not a release tag"; exit 1 ;;
+          esac
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: The draft's checksums and this platform's files
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          set -f
+          set -- --pattern SHA256SUMS
+          for pattern in ${{ matrix.files }}; do set -- "$@" --pattern "$pattern"; done
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release" "$@"
+          ls -l "$RUNNER_TEMP/release"
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      - name: Perl and NASM for OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Pinned tool versions
+        run: grep -v '^#' scripts/tool-versions.env >> "$GITHUB_ENV"
+      - name: Tauri CLI and cargo-auditable
+        run: cargo install --locked tauri-cli@"$TAURI_CLI_VERSION" cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+      - name: Rebuild and compare
+        run: scripts/rebuild-release.sh "$TAG" "$RUNNER_TEMP/release" "$RUNNER_TEMP/rebuild"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: rebuild-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/rebuild
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Attach the rebuild's checksums to the draft
+    needs: rebuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: rebuild-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+      - name: The draft's checksums and manifest
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/release" --pattern SHA256SUMS --pattern 'vor-*-manifest.json'
+      # The manifest is confirmed when it names the tag's commit and every
+      # file it lists with the hash SHA256SUMS gives it.
+      - name: Combine the platform lists and check the manifest
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          cat "$RUNNER_TEMP"/parts/REBUILD-SHA256SUMS.* | sort -k 2 -u > "$out/REBUILD-SHA256SUMS"
+          cat "$RUNNER_TEMP"/parts/REBUILD-NOT-CONFIRMED.* | sort -u > "$out/REBUILD-NOT-CONFIRMED.txt"
+          manifest=$(cd "$RUNNER_TEMP/release" && ls vor-*-manifest.json)
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          listed=$(jq -r '.artifacts[] | "\(.sha256)  \(.file)"' "$RUNNER_TEMP/release/$manifest" | sort)
+          summed=$(grep -v "  $manifest\$" "$RUNNER_TEMP/release/SHA256SUMS" | sort)
+          if [ "$(jq -r .commit "$RUNNER_TEMP/release/$manifest")" = "$commit" ] &&
+            [ "$(jq -r .tag "$RUNNER_TEMP/release/$manifest")" = "$TAG" ] &&
+            [ "$listed" = "$summed" ] &&
+            (cd "$RUNNER_TEMP/release" && shasum -a 256 -c --ignore-missing SHA256SUMS); then
+            grep "  $manifest\$" "$RUNNER_TEMP/release/SHA256SUMS" >> "$out/REBUILD-SHA256SUMS"
+            sort -k 2 -u -o "$out/REBUILD-SHA256SUMS" "$out/REBUILD-SHA256SUMS"
+          else
+            echo "$manifest: DIFFERS: it does not describe the tag's commit and SHA256SUMS" >> "$out/REBUILD-NOT-CONFIRMED.txt"
+          fi
+          echo "== REBUILD-SHA256SUMS"; cat "$out/REBUILD-SHA256SUMS"
+          echo "== REBUILD-NOT-CONFIRMED.txt"; cat "$out/REBUILD-NOT-CONFIRMED.txt"
+          # Every line the rebuild confirms is the release's own line.
+          comm -23 <(sort "$out/REBUILD-SHA256SUMS") <(sort "$RUNNER_TEMP/release/SHA256SUMS") > "$RUNNER_TEMP/foreign"
+          [ ! -s "$RUNNER_TEMP/foreign" ] || { echo "::error::lines not in SHA256SUMS"; cat "$RUNNER_TEMP/foreign"; exit 1; }
+          if grep -q ': DIFFERS' "$out/REBUILD-NOT-CONFIRMED.txt"; then
+            echo "::error::A release file differs from its rebuild"
+            exit 1
+          fi
+      - name: Attach to the draft
+        run: gh release upload "$TAG" "$RUNNER_TEMP/out/REBUILD-SHA256SUMS" "$RUNNER_TEMP/out/REBUILD-NOT-CONFIRMED.txt" --clobber

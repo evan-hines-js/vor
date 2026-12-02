@@ -1,0 +1,19 @@
+{
+  "name": "vor-uat",
+  "private": true,
+  "scripts": {
+    "build:uat": "node scripts/vendor-ui.mjs --check && cargo build -p vor-app --features uat --bin vor-uat",
+    "test:uat": "npm run build:uat && playwright test",
+    "test:uat:ui": "npm run build:uat && playwright test --ui",
+    "test:uat:debug": "npm run build:uat && playwright test --debug",
+    "vendor:ui": "node scripts/vendor-ui.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.0",
+    "pngjs": "^7.0.0"
+  },
+  "license": "AGPL-3.0-or-later",
+  "dependencies": {
+    "jsqr": "1.4.0"
+  }
+}

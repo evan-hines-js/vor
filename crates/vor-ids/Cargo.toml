@@ -1,0 +1,23 @@
+[package]
+license.workspace = true
+name = "vor-ids"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+borsh = { workspace = true }
+curve25519-dalek = "5"
+data-encoding = "2"
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+sha2 = { workspace = true }
+sha3 = "0.12"
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+

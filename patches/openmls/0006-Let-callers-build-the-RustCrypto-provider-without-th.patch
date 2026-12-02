@@ -1,0 +1,339 @@
+From 21711e87c68d0c7664624361593b5c4c6b7f3d16 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Let callers build the RustCrypto provider without the NIST
+ curves
+
+openmls_rust_crypto and openmls_basic_credential always build ECDSA
+over P-256 and P-384, and openmls_rust_crypto turns on every HPKE KEM
+of hpke-rs-rust-crypto, including the experimental post-quantum ones.
+An application that uses only the X25519/Ed25519 ciphersuites still
+compiles the elliptic-curve 0.13 stack, ML-DSA, ML-KEM, and X-Wing.
+
+Add a default-on `nist-curves` feature to both crates. It builds ECDSA
+P-256/P-384 and, in openmls_rust_crypto, DH-KEM(P-256) and
+DH-KEM(P-384) of hpke-rs-rust-crypto (whose curve KEMs become optional
+in the companion hpke patch). Without it, the P-256 ciphersuite and
+the post-quantum ciphersuites signed with ECDSA are unsupported, and
+ECDSA key generation, signing, and verification return
+UnsupportedSignatureScheme. ML-DSA and the hpke-rs-rust-crypto
+`experimental` KEMs now come only with draft-ietf-mls-pq-ciphersuites,
+the feature that uses them, and secp256k1, which no MLS ciphersuite
+uses, is no longer built. Default builds support the same ciphersuites
+and signature schemes.
+---
+ basic_credential/Cargo.toml                 | 10 +++--
+ basic_credential/src/lib.rs                 | 28 +++++++++++-
+ openmls_rust_crypto/Cargo.toml              | 18 ++++++--
+ openmls_rust_crypto/src/provider.rs         | 24 +++++++---
+ openmls_rust_crypto/tests/curve_features.rs | 50 +++++++++++++++++++++
+ 5 files changed, 115 insertions(+), 15 deletions(-)
+ create mode 100644 openmls_rust_crypto/tests/curve_features.rs
+
+diff --git a/basic_credential/Cargo.toml b/basic_credential/Cargo.toml
+index 6aeec5dc8..7681fa33d 100644
+--- a/basic_credential/Cargo.toml
++++ b/basic_credential/Cargo.toml
+@@ -17,17 +17,21 @@ serde = { workspace = true }
+ 
+ # Rust Crypto
+ ed25519-dalek = { version = "2.0", features = ["rand_core"] }
+-p256 = { version = "0.13" }
+-p384 = { version = "0.13" }
+-ml-dsa = "0.1.0"
++p256 = { version = "0.13", optional = true }
++p384 = { version = "0.13", optional = true }
++ml-dsa = { version = "0.1.0", optional = true }
+ rand_core = { version = "0.6", features = ["getrandom"] }
+ zeroize = "1.8.2"
+ 
+ [features]
++default = ["nist-curves"]
++# ECDSA over P-256 and P-384.
++nist-curves = ["dep:p256", "dep:p384"]
+ clonable = [] # Make the keys clonable
+ test-utils = [] # Only use for tests!
+ draft-ietf-mls-pq-ciphersuites = [
+     "openmls_traits/draft-ietf-mls-pq-ciphersuites",
++    "dep:ml-dsa",
+ ]
+ 
+ [dev-dependencies]
+diff --git a/basic_credential/src/lib.rs b/basic_credential/src/lib.rs
+index 24223c38a..7c65e6731 100644
+--- a/basic_credential/src/lib.rs
++++ b/basic_credential/src/lib.rs
+@@ -12,7 +12,9 @@ use openmls_traits::{
+     types::{CryptoError, SignatureScheme},
+ };
+ 
+-use p256::ecdsa::{signature::Signer as P256Signer, Signature, SigningKey};
++use ed25519_dalek::Signer as _;
++#[cfg(feature = "nist-curves")]
++use p256::ecdsa::{Signature, SigningKey};
+ 
+ use rand_core::OsRng;
+ use serde::{Deserialize, Serialize};
+@@ -67,12 +69,14 @@ impl Debug for SignatureKeyPair {
+ impl Signer for SignatureKeyPair {
+     fn sign(&self, payload: &[u8]) -> Result<Vec<u8>, SignerError> {
+         match self.signature_scheme {
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP256R1_SHA256 => {
+                 let k = SigningKey::from_bytes(self.private.as_slice().into())
+                     .map_err(|_| SignerError::SigningError)?;
+                 let signature: Signature = k.sign(payload);
+                 Ok(signature.to_der().to_bytes().into())
+             }
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP384R1_SHA384 => {
+                 let k = p384::ecdsa::SigningKey::from_bytes(self.private.as_slice().into())
+                     .map_err(|_| SignerError::SigningError)?;
+@@ -144,6 +148,7 @@ impl SignatureKeyPair {
+     /// Generates a fresh signature keypair using the [`SignatureScheme`].
+     pub fn new(signature_scheme: SignatureScheme) -> Result<Self, CryptoError> {
+         let (private, public) = match signature_scheme {
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP256R1_SHA256 => {
+                 let k = SigningKey::random(&mut OsRng);
+                 let pk = k.verifying_key().to_encoded_point(false).as_bytes().into();
+@@ -153,6 +158,7 @@ impl SignatureKeyPair {
+                 key_bytes.zeroize();
+                 (private, pk)
+             }
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP384R1_SHA384 => {
+                 let k = p384::ecdsa::SigningKey::random(&mut OsRng);
+                 let pk = k.verifying_key().to_encoded_point(false).as_bytes().into();
+@@ -295,6 +301,26 @@ mod tests {
+     use super::*;
+     use tls_codec::{DeserializeBytes as TlsDeserializeBytesTrait, Serialize as TlsSerializeTrait};
+ 
++    #[test]
++    fn ecdsa_keys_exist_exactly_when_the_nist_curves_are_built() {
++        for scheme in [
++            SignatureScheme::ECDSA_SECP256R1_SHA256,
++            SignatureScheme::ECDSA_SECP384R1_SHA384,
++        ] {
++            let generated = SignatureKeyPair::new(scheme);
++            assert_eq!(generated.is_ok(), cfg!(feature = "nist-curves"), "{scheme:?}");
++            if let Ok(pair) = generated {
++                assert!(pair.sign(b"payload").is_ok());
++            }
++        }
++        let foreign = SignatureKeyPair::from_raw(
++            SignatureScheme::ECDSA_SECP256R1_SHA256,
++            vec![1; 32],
++            vec![],
++        );
++        assert_eq!(foreign.sign(b"payload").is_ok(), cfg!(feature = "nist-curves"));
++    }
++
+     #[test]
+     fn test_serde_roundtrip() {
+         let kp = SignatureKeyPair::new(SignatureScheme::ED25519).unwrap();
+diff --git a/openmls_rust_crypto/Cargo.toml b/openmls_rust_crypto/Cargo.toml
+index 134754303..d8b8f60d2 100644
+--- a/openmls_rust_crypto/Cargo.toml
++++ b/openmls_rust_crypto/Cargo.toml
+@@ -27,20 +27,28 @@ hmac = { version = "0.13" }
+ ed25519-dalek = { version = "2.0", features = ["rand_core"] }
+ rand_core = { version = "0.6", features = ["getrandom"] }
+ rand_core_0_10 = { package = "rand_core", version = "0.10" }
+-p256 = { version = "0.13" }
+-p384 = { version = "0.13" }
++p256 = { version = "0.13", optional = true }
++p384 = { version = "0.13", optional = true }
+ hkdf = { version = "0.13" }
+ rand_chacha = { version = "0.3" }
+ hpke-rs-crypto = { version = "0.7" }
+-hpke-rs-rust-crypto = { version = "0.7", features = ["experimental"] }
++hpke-rs-rust-crypto = { version = "0.7", default-features = false }
+ tls_codec = { workspace = true }
+-ml-dsa = "0.1.0"
++ml-dsa = { version = "0.1.0", optional = true }
+ thiserror = { workspace = true }
+ # FF1-AES128 backing for the virtual-clients-draft reuse-guard PRP.
+ fpe = { version = "0.6", optional = true }
+ aes = { version = "0.8", optional = true }
+ 
+ [features]
++default = ["nist-curves"]
++# ECDSA over P-256 and P-384 and DH-KEM(P-256), for the P-256 ciphersuite.
++nist-curves = [
++  "dep:p256",
++  "dep:p384",
++  "hpke-rs-rust-crypto/p256",
++  "hpke-rs-rust-crypto/p384",
++]
+ test-utils = ["openmls_memory_storage/test-utils"]
+ extensions-draft = [
+   "openmls_traits/extensions-draft",
+@@ -49,6 +57,8 @@ extensions-draft = [
+ targeted-messages-draft = ["openmls_traits/targeted-messages-draft"]
+ draft-ietf-mls-pq-ciphersuites = [
+   "openmls_traits/draft-ietf-mls-pq-ciphersuites",
++  "dep:ml-dsa",
++  "hpke-rs-rust-crypto/experimental",
+ ]
+ virtual-clients-draft = [
+   "openmls_traits/virtual-clients-draft",
+diff --git a/openmls_rust_crypto/src/provider.rs b/openmls_rust_crypto/src/provider.rs
+index 844328813..99d9d1daa 100644
+--- a/openmls_rust_crypto/src/provider.rs
++++ b/openmls_rust_crypto/src/provider.rs
+@@ -20,6 +20,7 @@ use openmls_traits::{
+         HpkeCiphertext, HpkeConfig, HpkeKdfType, HpkeKemType, HpkeKeyPair, SignatureScheme,
+     },
+ };
++#[cfg(feature = "nist-curves")]
+ use p256::{
+     ecdsa::{signature::Verifier, Signature, SigningKey, VerifyingKey},
+     EncodedPoint,
+@@ -106,13 +107,15 @@ impl OpenMlsCrypto for RustCrypto {
+     fn supports(&self, ciphersuite: Ciphersuite) -> Result<(), CryptoError> {
+         match ciphersuite {
+             Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
+-            | Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519
+-            | Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256 => Ok(()),
+-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
++            | Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519 => Ok(()),
++            #[cfg(feature = "nist-curves")]
++            Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256 => Ok(()),
++            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", feature = "nist-curves"))]
+             Ciphersuite::MLS_192_MLKEM1024_AES256GCM_SHA384_P384
+-            | Ciphersuite::MLS_128_MLKEM768X25519_AES256GCM_SHA384_Ed25519
++            | Ciphersuite::MLS_128_MLKEM768_AES256GCM_SHA384_P256 => Ok(()),
++            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
++            Ciphersuite::MLS_128_MLKEM768X25519_AES256GCM_SHA384_Ed25519
+             | Ciphersuite::MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519
+-            | Ciphersuite::MLS_128_MLKEM768_AES256GCM_SHA384_P256
+             | Ciphersuite::MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44
+             | Ciphersuite::MLS_192_MLKEM768_AES256GCM_SHA384_MLDSA65
+             | Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87
+@@ -126,8 +129,9 @@ impl OpenMlsCrypto for RustCrypto {
+         vec![
+             Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+             Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519,
++            #[cfg(feature = "nist-curves")]
+             Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256,
+-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
++            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", feature = "nist-curves"))]
+             Ciphersuite::MLS_192_MLKEM1024_AES256GCM_SHA384_P384,
+             #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+             Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA512_MLDSA87,
+@@ -135,7 +139,7 @@ impl OpenMlsCrypto for RustCrypto {
+             Ciphersuite::MLS_128_MLKEM768X25519_AES256GCM_SHA384_Ed25519,
+             #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+             Ciphersuite::MLS_128_MLKEM768X25519_AES128GCM_SHA256_Ed25519,
+-            #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
++            #[cfg(all(feature = "draft-ietf-mls-pq-ciphersuites", feature = "nist-curves"))]
+             Ciphersuite::MLS_128_MLKEM768_AES256GCM_SHA384_P256,
+             #[cfg(feature = "draft-ietf-mls-pq-ciphersuites")]
+             Ciphersuite::MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44,
+@@ -292,6 +296,7 @@ impl OpenMlsCrypto for RustCrypto {
+         alg: openmls_traits::types::SignatureScheme,
+     ) -> Result<(Vec<u8>, Vec<u8>), openmls_traits::types::CryptoError> {
+         match alg {
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP256R1_SHA256 => {
+                 let mut rng = self
+                     .rng
+@@ -311,6 +316,7 @@ impl OpenMlsCrypto for RustCrypto {
+                 let pk = sk.verifying_key().to_bytes().into();
+                 Ok((sk.to_bytes().into(), pk))
+             }
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP384R1_SHA384 => {
+                 let mut rng = self
+                     .rng
+@@ -383,6 +389,7 @@ impl OpenMlsCrypto for RustCrypto {
+         signature: &[u8],
+     ) -> Result<(), openmls_traits::types::CryptoError> {
+         match alg {
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP256R1_SHA256 => {
+                 let k = VerifyingKey::from_encoded_point(
+                     &EncodedPoint::from_bytes(pk).map_err(|_| CryptoError::CryptoLibraryError)?,
+@@ -405,6 +412,7 @@ impl OpenMlsCrypto for RustCrypto {
+                 k.verify_strict(data, &ed25519_dalek::Signature::from(sig))
+                     .map_err(|_| CryptoError::InvalidSignature)
+             }
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP384R1_SHA384 => {
+                 let k = p384::ecdsa::VerifyingKey::from_encoded_point(
+                     &p384::EncodedPoint::from_bytes(pk)
+@@ -471,12 +479,14 @@ impl OpenMlsCrypto for RustCrypto {
+         key: &[u8],
+     ) -> Result<Vec<u8>, openmls_traits::types::CryptoError> {
+         match alg {
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP256R1_SHA256 => {
+                 let k = SigningKey::from_bytes(key.into())
+                     .map_err(|_| CryptoError::CryptoLibraryError)?;
+                 let signature: Signature = k.sign(data);
+                 Ok(signature.to_der().to_bytes().into())
+             }
++            #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP384R1_SHA384 => {
+                 let k = p384::ecdsa::SigningKey::from_bytes(key.into())
+                     .map_err(|_| CryptoError::CryptoLibraryError)?;
+diff --git a/openmls_rust_crypto/tests/curve_features.rs b/openmls_rust_crypto/tests/curve_features.rs
+new file mode 100644
+index 000000000..46cf21e72
+--- /dev/null
++++ b/openmls_rust_crypto/tests/curve_features.rs
+@@ -0,0 +1,50 @@
++use openmls_rust_crypto::RustCrypto;
++use openmls_traits::{
++    crypto::OpenMlsCrypto,
++    types::{Ciphersuite, CryptoError, SignatureScheme},
++};
++
++#[test]
++fn the_p256_ciphersuite_exists_exactly_when_the_nist_curves_are_built() {
++    let crypto = RustCrypto::default();
++    let suite = Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256;
++    assert_eq!(crypto.supports(suite).is_ok(), cfg!(feature = "nist-curves"));
++    assert_eq!(
++        crypto.supported_ciphersuites().contains(&suite),
++        cfg!(feature = "nist-curves")
++    );
++    assert!(crypto
++        .supports(Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519)
++        .is_ok());
++}
++
++#[test]
++fn ecdsa_exists_exactly_when_the_nist_curves_are_built() {
++    let crypto = RustCrypto::default();
++    for scheme in [
++        SignatureScheme::ECDSA_SECP256R1_SHA256,
++        SignatureScheme::ECDSA_SECP384R1_SHA384,
++    ] {
++        match crypto.signature_key_gen(scheme) {
++            Ok((private, public)) => {
++                assert!(cfg!(feature = "nist-curves"));
++                let signature = crypto.sign(scheme, b"payload", &private).unwrap();
++                crypto
++                    .verify_signature(scheme, b"payload", &public, &signature)
++                    .unwrap();
++            }
++            Err(error) => {
++                assert!(!cfg!(feature = "nist-curves"));
++                assert_eq!(error, CryptoError::UnsupportedSignatureScheme);
++                assert_eq!(
++                    crypto.sign(scheme, b"payload", &[1; 32]),
++                    Err(CryptoError::UnsupportedSignatureScheme)
++                );
++                assert_eq!(
++                    crypto.verify_signature(scheme, b"payload", &[], &[]),
++                    Err(CryptoError::UnsupportedSignatureScheme)
++                );
++            }
++        }
++    }
++}
+-- 
+2.39.5 (Apple Git-154)
+

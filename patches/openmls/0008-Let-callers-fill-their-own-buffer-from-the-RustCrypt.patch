@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Let callers fill their own buffer from the RustCrypto stream
+
+Applications that draw their own randomness from the provider (through
+an RngCore adapter, say) can only reach it through random_vec, which
+allocates a vector they then copy out of and drop. When the bytes are
+key material, that intermediate copy is left behind in freed memory.
+
+RustCrypto::fill_bytes writes the next bytes of the stream straight into
+the caller's buffer. random_array and random_vec now share it, so every
+draw takes the one path. Output is unchanged.
+---
+ openmls_rust_crypto/src/provider.rs           | 17 +++++++++++------
+ openmls_rust_crypto/tests/entropy_provider.rs | 11 +++++++++++
+ 2 files changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/openmls_rust_crypto/src/provider.rs b/openmls_rust_crypto/src/provider.rs
+--- a/openmls_rust_crypto/src/provider.rs
++++ b/openmls_rust_crypto/src/provider.rs
+@@ -60,6 +60,15 @@
+         }
+     }
+ 
++    /// Fill `dest` straight from the stream, with no intermediate copy.
++    pub fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), RandError> {
++        self.rng
++            .write()
++            .map_err(|_| RandError::LockPoisoned)?
++            .try_fill_bytes(dest)
++            .map_err(|_| RandError::NotEnoughRandomness)
++    }
++
+     fn hpke_prng(&self) -> Result<HpkeRustCryptoPrng, CryptoError> {
+         self.random_array()
+             .map(HpkeRustCryptoPrng::from_seed)
+@@ -722,18 +731,14 @@
+     type Error = RandError;
+ 
+     fn random_array<const N: usize>(&self) -> Result<[u8; N], Self::Error> {
+-        let mut rng = self.rng.write().map_err(|_| Self::Error::LockPoisoned)?;
+         let mut out = [0u8; N];
+-        rng.try_fill_bytes(&mut out)
+-            .map_err(|_| Self::Error::NotEnoughRandomness)?;
++        self.fill_bytes(&mut out)?;
+         Ok(out)
+     }
+ 
+     fn random_vec(&self, len: usize) -> Result<Vec<u8>, Self::Error> {
+-        let mut rng = self.rng.write().map_err(|_| Self::Error::LockPoisoned)?;
+         let mut out = vec![0u8; len];
+-        rng.try_fill_bytes(&mut out)
+-            .map_err(|_| Self::Error::NotEnoughRandomness)?;
++        self.fill_bytes(&mut out)?;
+         Ok(out)
+     }
+ }
+diff --git a/openmls_rust_crypto/tests/entropy_provider.rs b/openmls_rust_crypto/tests/entropy_provider.rs
+--- a/openmls_rust_crypto/tests/entropy_provider.rs
++++ b/openmls_rust_crypto/tests/entropy_provider.rs
+@@ -66,3 +66,14 @@
+         transcript(&RustCrypto::default())
+     );
+ }
++
++#[test]
++fn fill_bytes_writes_the_next_draw_into_the_callers_buffer() {
++    let filling = RustCrypto::with_rng(ChaCha20Rng::from_seed([9; 32]));
++    let drawing = RustCrypto::with_rng(ChaCha20Rng::from_seed([9; 32]));
++    let mut buffer = [0; 45];
++    filling.fill_bytes(&mut buffer).unwrap();
++    assert_eq!(buffer.to_vec(), drawing.random_vec(45).unwrap());
++    filling.fill_bytes(&mut buffer).unwrap();
++    assert_eq!(buffer.to_vec(), drawing.random_vec(45).unwrap());
++}
+-- 
+2.50.1
+

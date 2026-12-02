@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use a guarded download circuit to confirm rejected uploads
+
+---
+ crates/tor-hsservice/src/publish.rs         |  9 +++
+ crates/tor-hsservice/src/publish/reactor.rs | 84 +++++++++++++++++----
+ 2 files changed, 80 insertions(+), 13 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 5a058c0..2649f2f 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -275,6 +275,7 @@ mod test {
+     impl<I: PollReadIter> Mockable for MockReactorState<I> {
+         type Rng = TestingRng;
+         type Tunnel = MockClientCirc<I>;
++        type ReadbackTunnel = MockClientCirc<I>;
+ 
+         fn thread_rng(&self) -> Self::Rng {
+             testing_rng()
+@@ -302,6 +303,14 @@ mod test {
+             })
+         }
+ 
++        async fn get_or_launch_hs_dir_readback<T>(
++            &self, netdir: &tor_netdir::NetDir, target: T,
++        ) -> Result<Self::ReadbackTunnel, tor_circmgr::Error>
++        where T: tor_linkspec::CircTarget + Send + Sync,
++        {
++            self.get_or_launch_hs_dir(netdir, target).await
++        }
++
+         fn estimate_upload_timeout(&self) -> Duration {
+             // chosen arbitrarily for testing.
+             Duration::from_secs(30)
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 38a2d9c..5f71573 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -73,7 +73,7 @@
+ //! We can also transition from `Broken`, `DegradedReachable`, or `DegradedUnreachable`
+ //! back to `Bootstrapping` (those transitions were omitted for brevity).
+ 
+-use tor_circmgr::ServiceOnionServiceDirTunnel;
++use tor_circmgr::{ClientOnionServiceDirTunnel, ServiceOnionServiceDirTunnel};
+ use tor_config::file_watcher::{
+     self, Event as FileEvent, FileEventReceiver, FileEventSender, FileWatcher, FileWatcherBuilder,
+ };
+@@ -306,6 +306,9 @@ pub(crate) trait Mockable: Clone + Send + Sync + Sized + 'static {
+     /// The type of client circuit.
+     type Tunnel: MockableDirTunnel;
+ 
++    /// A separate download circuit with the consensus download cell limit.
++    type ReadbackTunnel: MockableDirTunnel;
++
+     /// Return a random number generator.
+     fn thread_rng(&self) -> Self::Rng;
+ 
+@@ -318,6 +321,15 @@ pub(crate) trait Mockable: Clone + Send + Sync + Sized + 'static {
+     where
+         T: CircTarget + Send + Sync;
+ 
++    /// Read back from the same directory using a fresh download circuit.
++    async fn get_or_launch_hs_dir_readback<T>(
++        &self,
++        netdir: &NetDir,
++        target: T,
++    ) -> Result<Self::ReadbackTunnel, tor_circmgr::Error>
++    where
++        T: CircTarget + Send + Sync;
++
+     /// Return an estimate-based value for how long we should allow a single
+     /// directory upload operation to complete.
+     ///
+@@ -353,6 +365,19 @@ impl MockableDirTunnel for ServiceOnionServiceDirTunnel {
+     }
+ }
+ 
++#[async_trait]
++impl MockableDirTunnel for ClientOnionServiceDirTunnel {
++    type DataStream = tor_proto::client::stream::DataStream;
++
++    async fn begin_dir_stream(&self) -> Result<Self::DataStream, tor_circmgr::Error> {
++        Self::begin_dir_stream(self).await
++    }
++
++    fn source_info(&self) -> tor_proto::Result<Option<SourceInfo>> {
++        SourceInfo::from_tunnel(self)
++    }
++}
++
+ /// The real version of the mockable state of the reactor.
+ #[derive(Clone, From, Into)]
+ pub(crate) struct Real<R: Runtime>(Arc<HsCircPool<R>>);
+@@ -361,6 +386,7 @@ pub(crate) struct Real<R: Runtime>(Arc<HsCircPool<R>>);
+ impl<R: Runtime> Mockable for Real<R> {
+     type Rng = rand::rngs::ThreadRng;
+     type Tunnel = ServiceOnionServiceDirTunnel;
++    type ReadbackTunnel = ClientOnionServiceDirTunnel;
+ 
+     fn thread_rng(&self) -> Self::Rng {
+         rand::rng()
+@@ -378,6 +404,19 @@ impl<R: Runtime> Mockable for Real<R> {
+         self.0.get_or_launch_svc_dir(netdir, target).await
+     }
+ 
++    async fn get_or_launch_hs_dir_readback<T>(
++        &self,
++        netdir: &NetDir,
++        target: T,
++    ) -> Result<Self::ReadbackTunnel, tor_circmgr::Error>
++    where
++        T: CircTarget + Send + Sync,
++    {
++        // A guarded download circuit: never relax the upload circuit's
++        // anti-tagging limit to accommodate a descriptor-sized response.
++        self.0.get_or_launch_client_dir(netdir, target).await
++    }
++
+     fn estimate_upload_timeout(&self) -> Duration {
+         use tor_circmgr::timeouts::Action;
+         let est_build = self.0.estimate_timeout(&Action::BuildCircuit { length: 4 });
+@@ -714,11 +753,13 @@ impl TimePeriodContext {
+ 
+ /// Send an upload and, after a rejection, check whether its exact bytes are
+ /// already stored. An acknowledgement can be lost after the directory commits.
+-/// Verification stays on the same directory circuit and within the existing
+-/// per-attempt timeout; a rejection alone never counts as success.
+-async fn upload_to_directory<R: Runtime, T: MockableDirTunnel>(
++/// Verification uses a separate, guarded download circuit to the same directory
++/// within the existing per-attempt timeout. The upload circuit retains its
++/// small anti-tagging cell limit; a rejection alone never counts as success.
++async fn upload_to_directory<R: Runtime, T: MockableDirTunnel, D: MockableDirTunnel>(
+     runtime: &R,
+     tunnel: &T,
++    readback: impl std::future::Future<Output = Result<D, tor_circmgr::Error>>,
+     hsdesc: Arc<str>,
+     blind_id: HsBlindId,
+ ) -> Result<(), UploadError> {
+@@ -732,6 +773,7 @@ async fn upload_to_directory<R: Runtime, T: MockableDirTunnel>(
+     if result.as_ref().is_err_and(|error| error.needs_new_descriptor()) {
+         drop(stream);
+         let confirmed = async {
++            let tunnel = readback.await?;
+             let mut request = tor_dirclient::request::HsDescDownloadRequest::new(blind_id);
+             request.set_max_len(hsdesc.len());
+             let source = tunnel.source_info()
+@@ -2003,7 +2045,11 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             .mockable
+             .get_or_launch_hs_dir(netdir, OwnedCircTarget::from_circ_target(hsdir))
+             .await?;
+-        upload_to_directory(&imm.runtime, &tunnel, hsdesc, blind_id).await
++        upload_to_directory(
++            &imm.runtime, &tunnel,
++            imm.mockable.get_or_launch_hs_dir_readback(netdir, OwnedCircTarget::from_circ_target(hsdir)),
++            hsdesc, blind_id,
++        ).await
+     }
+ 
+     /// Upload a descriptor to the specified HSDir, retrying if appropriate.
+@@ -2620,12 +2666,15 @@ mod test {
+     #[test]
+     fn rejected_upload_is_confirmed_only_by_identical_stored_bytes() {
+         use tor_rtcompat::ToplevelBlockOn;
+-        const SENT: &str = "hs-descriptor 3\nrevision-counter 42\nsynthetic signed bytes\n";
++        let body = format!("hs-descriptor 3\nrevision-counter 42\n{}", "synthetic signed bytes\n".repeat(512));
++        let sent = body.as_str();
++        assert!(sent.len() > 8 * 509, "exercise a descriptor exceeding the upload cell budget");
+         let response = |body: &str| format!(
+             "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+         for (readback, expected) in [
+-            (response(SENT), true),
+-            (response("hs-descriptor 3\nrevision-counter 42\nsynthetic SIGNED bytes\n"), false),
++            (response(sent), true),
++            (response(&sent.replacen("signed", "SIGNED", 1)), false),
++            (response(&format!("{sent}extra")), false),
+             ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(), false),
+             ("HTTP/1.0 200 OK\r\nContent-Length: 100\r\n\r\nshort".into(), false),
+         ] {
+@@ -2633,21 +2682,30 @@ mod test {
+             runtime.clone().block_on(async {
+                 let tunnel = DirectoryReplies {
+                     replies: std::sync::Mutex::new([
+-                        Vec::new(), // The acknowledgement was lost after storing SENT.
++                        Vec::new(), // The acknowledgement was lost after storing sent.
+                         b"HTTP/1.0 400 Invalid HS descriptor. Rejected.\r\nContent-Length: 0\r\n\r\n".to_vec(),
+-                        readback.into_bytes(),
+                     ].into()),
+                     requests: Arc::new(std::sync::Mutex::new(Vec::new())),
+                 };
+-                let first = upload_to_directory(&runtime, &tunnel, Arc::from(SENT),
++                let downloads = std::cell::Cell::new(0);
++                let download = || async {
++                    downloads.set(downloads.get() + 1);
++                    Ok(DirectoryReplies {
++                        replies: std::sync::Mutex::new([readback.clone().into_bytes()].into()),
++                        requests: tunnel.requests.clone(),
++                    })
++                };
++                let first = upload_to_directory(&runtime, &tunnel, download(), Arc::from(sent),
+                                                 HsBlindId::from([7; 32])).await;
+                 assert!(first.is_err(), "a lost response alone cannot establish publication");
+-                let result = upload_to_directory(&runtime, &tunnel, Arc::from(SENT),
++                assert_eq!(downloads.get(), 0, "ordinary failures must not launch read-back circuits");
++                let result = upload_to_directory(&runtime, &tunnel, download(), Arc::from(sent),
+                                                  HsBlindId::from([7; 32])).await;
+                 assert_eq!(result.is_ok(), expected,
+                     "a duplicate rejection is success only after exact byte confirmation");
++                assert_eq!(downloads.get(), 1, "one bounded download after rejection");
+                 let requests = tunnel.requests.lock().unwrap();
+-                assert_eq!(requests.len(), 3, "verify on the existing directory circuit");
++                assert_eq!(requests.len(), 3, "POST retries and one separately budgeted GET");
+                 assert!(requests[0].starts_with(b"POST /tor/hs/3/publish "));
+                 assert!(requests[2].starts_with(b"GET /tor/hs/3/"));
+             });

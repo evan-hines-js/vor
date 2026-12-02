@@ -1,0 +1,6 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key425f48591d59db8e806927f45bb5f218f0966b5bde6dfe7079a9b39191746a58618a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":4},"password":"pw","username":{"adDress":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

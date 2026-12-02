@@ -1,0 +1,42 @@
+[package]
+license.workspace = true
+name = "vor-vault"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Sealing arbitrary bytes as one frame, as a modified client may, for tests
+# only.
+test-utils = ["vor-fs/test-utils", "vor-keys/test-utils"]
+
+[dependencies]
+sha2.workspace = true
+rand.workspace = true
+scopeguard = "1.2.0"
+futures.workspace = true
+rusqlite = { workspace = true, features = ["hooks", "backup"] }
+vor-core = { workspace = true }
+vor-ids = { workspace = true }
+vor-overlay.workspace = true
+vor-fs = { workspace = true }
+vor-crypto = { workspace = true }
+vor-keys = { workspace = true }
+borsh = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+vor-sim = { workspace = true }
+rand_chacha = "0.10"
+openmls_rust_crypto = { workspace = true }
+vor-test-fixtures = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(vor_loom)'.dev-dependencies]
+loom.workspace = true

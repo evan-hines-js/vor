@@ -1,0 +1,28 @@
+[package]
+license.workspace = true
+name = "vor-bundle"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+borsh = { workspace = true }
+ed25519-dalek = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+vor-core = { workspace = true }
+vor-crypto = { workspace = true }
+vor-files = { workspace = true }
+vor-ids = { workspace = true }
+vor-keys = { workspace = true }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+zeroize = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+vor-test-fixtures = { workspace = true }

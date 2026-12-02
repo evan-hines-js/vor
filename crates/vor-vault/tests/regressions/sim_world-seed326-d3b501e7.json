@@ -1,0 +1,26 @@
+{
+  "world": "sim_world",
+  "seed": 326,
+  "status": "fixed",
+  "violation": "RevokedAccess { slot: 1 }",
+  "actions": [
+    {
+      "request_removal": {
+        "requester": 2,
+        "target": 1
+      }
+    },
+    {
+      "advance_clock": {
+        "slot": 4,
+        "seconds": 3600
+      }
+    },
+    {
+      "admit": {
+        "slot": 4
+      }
+    },
+    "heal"
+  ]
+}

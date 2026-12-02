@@ -1,0 +1,7 @@
+{"kind":"aerv46a586de7e553c7f6015f36c989657423ba179ce82aae94566806730e111bf0010ff5365000000"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","Username":"owner"},"wallet":{"endpoint":{"adDress":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bryd.onion","kind":"onion","port":18083},"password":"pw","us3ba179ce82aae94566806730e111bf0010ff5365000000"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","Username":"owner"},"wallet":{"endpoint":{"adDress":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bryd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":"ion":"000000000010723417179212656256{"kind":"list"}
+000000001587659744"}

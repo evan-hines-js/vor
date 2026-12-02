@@ -1,0 +1,18 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"create","password":"correct horse"}
+{"kind":"create_shared"}
+{"kind":"set_value","vault":"private","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"set_value","vault":"shared","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","vault":"shared","revision":"0101010101010101010101010101010101010101010101010101010101010101"}
+{"kind":"resolve","vault":"private","key":"Work/Email","selected":"0101010101010101010101010101010101010101010101010101010101010101","expected":["0101010101010101010101010101010101010101010101010101010101010101"]}
+{"kind":"copy_entry","to":"shared","revision":"0101010101010101010101010101010101010101010101010101010101010101","key":"Work/Email","expected":[]}
+{"kind":"set_file","vault":"private","key":"Report","source":"/tmp/r","expected":[],"price_atomic":"5"}
+{"invitation":"{\"type\":\"vor.invite.v2\",\"vault\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"owner\":\"63d7af766eca6d0c0a54322d8adb6ec5a82846d20caee6aa6ed8185c2b1c078d\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"29705898b8d3ff8c71fdfcb27d037fc9022db1804a78f76a897f90ed19f86e44\",\"secret\":\"2bfa972b656eaf22be07a456582bcfceeab5d2ed37da9fa845f76864d0f287d1\",\"expires\":1700086400,\"signature\":\"5e84195ebd816f6bbdf3aa38c77ebd04ba31528b90bc4249491f54c2ea30db08e1970fa4be6799c4f6e61197e80d1e95a510def78017560590bdba3adf99e400\"}","kind":"join"}
+{"kind":"share"}
+{"kind":"share","access":"contributor"}
+{"kind":"share","access":"read_only"}
+{"configuration":{"node":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18089},"password":"pw","username":"owner"},"wallet":{"account":0,"address":"59Xo9AWukt7fR4zcYD6ELq42K3ZpGgws5Y7Dwru42UqVRSKoucmYZyG5F8mjtQinTYG64fRT1ZoTuWtwDubJeqcLQx1P8xP","view_key":"23c0a102c3c248e85e28c99836d9300bd015e995d8194118e376c250de50cb00"}},"kind":"configure_payments"}
+{"configuration":{"node":{"endpoint":{"host":"192.0.2.1","kind":"https","port":443,"server_name":"node.example"},"password":"pw","username":"owner"},"wallet":{"account":1,"address":"59Xo9AWukt7fR4zcYD6ELq42K3ZpGgws5Y7Dwru42UqVRSKoucmYZyG5F8mjtQinTYG64fRT1ZoTuWtwDubJeqcLQx1P8xP","view_key":"23c0a102c3c248e85e28c99836d9300bd015e995d8194118e376c250de50cb00"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

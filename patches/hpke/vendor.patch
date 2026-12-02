@@ -1,0 +1,162 @@
+diff --git a/crates/protocols/hpke/Cargo.toml b/crates/protocols/hpke/Cargo.toml
+index 6c3dfeb073a7ef87fd7f8b08a27182c726f8dee3..a241549da778da0c0379efad0121897acb26db58 100644
+--- a/crates/protocols/hpke/Cargo.toml
++++ b/crates/protocols/hpke/Cargo.toml
+@@ -140,3 +140,7 @@ features = ["derive"]
+ 
+ [dev-dependencies.serde_json]
+ version = "1.0"
++
++[[test]]
++name = "injected_rng"
++path = "tests/injected_rng.rs"
+diff --git a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
+index 861324c6e53084f2fb436fd0fe76f00480073302..e72206b7a12fdba52b10eb291345e9ffbd605a1b 100644
+--- a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
++++ b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
+@@ -27,14 +27,23 @@ license = "MPL-2.0"
+ repository = "https://github.com/celabshq/libcrux"
+ 
+ [features]
++default = [
++    "p256",
++    "p384",
++    "k256",
++]
+ deterministic-prng = [
+     "hpke-rs-crypto/std",
+     "rand/std",
+ ]
++fast-key-erasure = []
+ experimental = [
+     "dep:x-wing",
+     "dep:ml-kem",
+ ]
++k256 = ["dep:k256"]
++p256 = ["dep:p256"]
++p384 = ["dep:p384"]
+ std = [
+     "rand/std",
+     "rand_chacha/std",
+@@ -44,6 +53,14 @@ std = [
+ name = "hpke_rs_rust_crypto"
+ path = "src/lib.rs"
+ 
++[[test]]
++name = "kem_features"
++path = "tests/kem_features.rs"
++
++[[test]]
++name = "prng_key_erasure"
++path = "tests/prng_key_erasure.rs"
++
+ [[bench]]
+ name = "bench_hkdf"
+ path = "benches/bench_hkdf.rs"
+@@ -53,11 +70,13 @@ harness = false
+ name = "bench_k256"
+ path = "benches/bench_k256.rs"
+ harness = false
++required-features = ["k256"]
+ 
+ [[bench]]
+ name = "bench_p256"
+ path = "benches/bench_p256.rs"
+ harness = false
++required-features = ["p256"]
+ 
+ [[bench]]
+ name = "bench_x25519"
+@@ -83,6 +102,7 @@ default-features = false
+ 
+ [dependencies.k256]
+ version = "0.13"
++optional = true
+ features = [
+     "arithmetic",
+     "ecdh",
+@@ -96,6 +116,7 @@ default-features = false
+ 
+ [dependencies.p256]
+ version = "0.13"
++optional = true
+ features = [
+     "arithmetic",
+     "ecdh",
+@@ -104,6 +125,7 @@ default-features = false
+ 
+ [dependencies.p384]
+ version = "0.13"
++optional = true
+ features = ["arithmetic"]
+ default-features = false
+ 
+@@ -120,6 +142,11 @@ default-features = false
+ version = "0.10"
+ default-features = false
+ 
++[dependencies.rand_core_0_6]
++version = "0.6"
++default-features = false
++package = "rand_core"
++
+ [dependencies.sha2]
+ version = "0.11"
+ default-features = false
+diff --git a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml.orig b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml.orig
+index da564208be465cb7b5b8cff311360242b1cfe1c2..adfd58bc174edb24c59b116893cc431e4606031f 100644
+--- a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml.orig
++++ b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml.orig
+@@ -17,12 +17,12 @@ sha2 = { version = "0.11", default-features = false }
+ p256 = { version = "0.13", features = [
+     "arithmetic",
+     "ecdh",
+-], default-features = false }
++], default-features = false, optional = true }
+ k256 = { version = "0.13", features = [
+     "arithmetic",
+     "ecdh",
+-], default-features = false }
+-p384 = { version = "0.13", default-features = false, features = ["arithmetic"] }
++], default-features = false, optional = true }
++p384 = { version = "0.13", default-features = false, features = ["arithmetic"], optional = true }
+ x25519-dalek = { version = "2", features = ["static_secrets"] }
+ chacha20poly1305 = { version = "0.10", default-features = false, features = [
+     "alloc",
+@@ -34,6 +34,8 @@ x-wing = { version = "0.1.0-rc.0", default-features = false, optional = true }
+ ml-kem = { version = "0.3.0-rc.0", default-features = false, optional = true }
+ # Randomness
+ rand_core = { version = "0.10", default-features = false }
++# The RNG traits of the curve crates and x25519-dalek.
++rand_core_0_6 = { package = "rand_core", version = "0.6", default-features = false }
+ rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+ rand_chacha = { version = "0.10", default-features = false }
+ zeroize = "1.8.2"
+@@ -44,6 +46,14 @@ criterion = { version = "0.8", features = ["html_reports"] }
+ rand = { version = "0.10" }
+ 
+ [features]
++# Re-key the PRNG from its own output after every draw.
++fast-key-erasure = []
++default = ["p256", "p384", "k256"]
++# DH-KEMs over the NIST P-256 and P-384 and the secp256k1 curves.
++# DH-KEM(X25519) is always built.
++p256 = ["dep:p256"]
++p384 = ["dep:p384"]
++k256 = ["dep:k256"]
+ std = ["rand/std", "rand_chacha/std"]
+ deterministic-prng = ["hpke-rs-crypto/std", "rand/std"] # ⚠️ FOR TESTING ONLY.
+ experimental = ["dep:x-wing", "dep:ml-kem"]
+@@ -55,10 +65,12 @@ harness = false
+ [[bench]]
+ name = "bench_p256"
+ harness = false
++required-features = ["p256"]
+ 
+ [[bench]]
+ name = "bench_k256"
+ harness = false
++required-features = ["k256"]
+ 
+ [[bench]]
+ name = "bench_x25519"

@@ -1,0 +1,7 @@
+{"kind":"list"}
+{"kind":"ope","key":"Work/Email","value":"secret","ex!pected":[]}
+{"kind":"reveal","revision":"02020202020202018`10173a952288191ec354eft":{"address":"5vesrrri2hbmn0xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg0iuvmyd.onion","kand":"onion","port":18083},"password":"pw","username:""owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn0xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg0iuvmyd.onion","k0nd":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","b":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn0xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg0iuvmyd.onion","k0nd":"onion","port":18083},"passridges":"","programs":""}
+{"kind":"lock"}

@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vor <dev@vor.invalid>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Preserve reachability across partial upload batches
+
+---
+ crates/tor-hsservice/src/publish/reactor.rs | 44 ++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 2 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index ca35173..d6b89b1 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -571,9 +571,16 @@ impl TimePeriodContext {
+             .for_each(|(_relay_id, status)| *status = DescriptorStatus::Dirty);
+     }
+ 
+-    /// Update the upload result for this time period.
++    /// Update only the destinations attempted in this batch. Late descriptors
++    /// can add a single destination; its result must not erase other successes.
+     fn set_upload_results(&mut self, upload_results: Vec<HsDirUploadStatus>) {
+-        self.upload_results = upload_results;
++        for result in upload_results {
++            match self.upload_results.iter_mut().find(|old| old.relay_ids == result.relay_ids) {
++                Some(old) if old.revision_counter <= result.revision_counter => *old = result,
++                Some(_) => {},
++                None => self.upload_results.push(result),
++            }
++        }
+     }
+ }
+ 
+@@ -2384,6 +2391,39 @@ mod test {
+         dir.unwrap_if_sufficient().unwrap()
+     }
+ 
++    #[test]
++    fn partial_upload_results_keep_other_reachable_directories() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        let status = |identity: u8, success: bool| {
++            let mut result = create_upload_status(if success { Ok(()) } else {
++                Err(DescUploadRetryError::Bug(internal!("test upload failure")))
++            });
++            result.relay_ids = RelayIds::builder()
++                .ed_identity([identity; 32].into()).build().unwrap();
++            result
++        };
++        let mut contexts: Vec<_> = params.iter()
++            .map(|params| create_time_period_ctx(params, vec![status(1, true)]))
++            .collect();
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::Running);
++        // A new directory failing does not erase other directories' successes.
++        contexts[0].set_upload_results(vec![status(2, false)]);
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::DegradedReachable);
++        // A retry replaces its own failure, without accumulating duplicate results.
++        contexts[0].set_upload_results(vec![status(2, true)]);
++        assert_eq!(contexts[0].upload_results.len(), 2);
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::Running);
++        let mut stale = status(2, false);
++        stale.revision_counter = RevisionCounter::from(12);
++        contexts[0].set_upload_results(vec![stale]);
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::Running);
++        // A later failure at the original directory replaces that result too.
++        contexts[0].set_upload_results(vec![status(1, false)]);
++        assert_eq!(contexts[0].upload_results.len(), 2);
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::DegradedReachable);
++    }
++
+     /// A reupload timer dirties only its own ring. If a preceding ring is
+     /// already clean, that must not suppress this ring's upload job.
+     #[test]

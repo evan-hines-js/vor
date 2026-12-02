@@ -1,0 +1,16 @@
+{
+  "world": "sim_world",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "PredecessorLost { slot: 1 }",
+  "actions": [
+    {
+      "unrecorded_edit": {
+        "holder": 1,
+        "writer": 2,
+        "key": 0
+      }
+    },
+    "heal"
+  ]
+}

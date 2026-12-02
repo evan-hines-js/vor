@@ -1,0 +1,37 @@
+{
+  "world": "copy_world",
+  "seed": 8,
+  "status": "fixed",
+  "violation": "PostRemovalAddress { slot: 1 }",
+  "actions": [
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    {
+      "unrecorded_edit": {
+        "holder": 2,
+        "writer": 1,
+        "key": 1
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 170,
+        "op": {
+          "request_removal": {
+            "target": 2
+          }
+        }
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 148,
+        "op": "approve"
+      }
+    },
+    "heal"
+  ]
+}

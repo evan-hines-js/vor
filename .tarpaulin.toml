@@ -1,0 +1,9 @@
+# Tor process coverage is a separate gate after manual desktop UAT.
+[default]
+features = "loopback"
+exclude-files = [
+    "crates/vor-onion/src/real.rs",
+    "crates/vor-onion/src/loopback.rs",
+    "crates/vor-onion/src/framing.rs",
+    "**/build.rs",
+]

@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] zeroize: wipe pre-shared keys
+
+With the zeroize feature, the handshake's pre-shared keys still stay in
+memory: the Builder's slot copies, every PSK token's by-value copy, the
+key set_psk replaces and the HandshakeState's own slots are dropped
+unwiped.
+
+Hold the slots in a Psks type that wipes them on drop, mix each PSK
+by reference, and wipe the Builder's and set_psk's copies and the slot
+set_psk replaces. Without the feature, wiping is a no-op and behavior
+is unchanged. The added psk_slots_are_wiped_on_drop unit test runs with
+the feature. Written against the vendored sources and not yet run in an
+upstream checkout.
+---
+ src/builder.rs        | 10 ++++----
+ src/handshakestate.rs | 55 ++++++++++++++++++++++++++++++++++++-------
+ 2 files changed, 52 insertions(+), 13 deletions(-)
+
+diff --git a/src/builder.rs b/src/builder.rs
+index 7a32cffd..50db452b 100644
+--- a/src/builder.rs
++++ b/src/builder.rs
+@@ -9,10 +9,11 @@ use crate::{
+     cipherstate::{CipherState, CipherStates},
+     constants::{MAXDHLEN, PSKLEN},
+     error::{Error, InitStage, Prerequisite},
+-    handshakestate::HandshakeState,
++    handshakestate::{HandshakeState, Psks},
+     params::NoiseParams,
+     resolvers::{BoxedCryptoResolver, CryptoResolver},
+     utils::Toggle,
++    wipe::Wipe,
+ };
+ use subtle::ConstantTimeEq;
+ 
+@@ -251,7 +252,7 @@ impl<'builder> Builder<'builder> {
+ 
+         let re = Toggle::off([0_u8; MAXDHLEN]);
+ 
+-        let mut psks = [None::<[u8; PSKLEN]>; 10];
++        let mut psks = Psks([None::<[u8; PSKLEN]>; 10]);
+         for (i, psk) in self.psks.iter().enumerate() {
+             if let Some(key) = *psk {
+                 if key.len() != PSKLEN {
+@@ -259,7 +260,8 @@ impl<'builder> Builder<'builder> {
+                 }
+                 let mut k = [0_u8; PSKLEN];
+                 k.copy_from_slice(key);
+-                psks[i] = Some(k);
++                psks.0[i] = Some(k);
++                k.zeroize();
+             }
+         }
+ 
+@@ -274,7 +276,7 @@ impl<'builder> Builder<'builder> {
+             re,
+             initiator,
+             self.params,
+-            &psks,
++            psks,
+             self.plog.unwrap_or(&[]),
+             cipherstates,
+         )?;
+diff --git a/src/handshakestate.rs b/src/handshakestate.rs
+index 77df2a73..44c06fb2 100644
+--- a/src/handshakestate.rs
++++ b/src/handshakestate.rs
+@@ -23,6 +23,23 @@ use core::{
+     fmt,
+ };
+ 
++/// The pre-shared-key slots of a handshake, wiped on drop.
++pub(crate) struct Psks(pub(crate) [Option<[u8; PSKLEN]>; 10]);
++
++impl Psks {
++    fn wipe(&mut self) {
++        for psk in self.0.iter_mut().flatten() {
++            psk.zeroize();
++        }
++    }
++}
++
++impl Drop for Psks {
++    fn drop(&mut self) {
++        self.wipe();
++    }
++}
++
+ /// A state machine encompassing the handshake phase of a Noise session.
+ ///
+ /// **Note:** you are probably looking for [`Builder`](struct.Builder.html) to
+@@ -40,7 +57,7 @@ pub struct HandshakeState {
+     pub(crate) re: Toggle<[u8; MAXDHLEN]>,
+     pub(crate) initiator: bool,
+     pub(crate) params: NoiseParams,
+-    pub(crate) psks: [Option<[u8; PSKLEN]>; 10],
++    pub(crate) psks: Psks,
+     #[cfg(feature = "hfs")]
+     pub(crate) kem: Option<Box<dyn Kem>>,
+     #[cfg(feature = "hfs")]
+@@ -63,7 +80,7 @@ impl HandshakeState {
+         re: Toggle<[u8; MAXDHLEN]>,
+         initiator: bool,
+         params: NoiseParams,
+-        psks: &[Option<[u8; PSKLEN]>; 10],
++        psks: Psks,
+         prologue: &[u8],
+         cipherstates: CipherStates,
+     ) -> Result<HandshakeState, Error> {
+@@ -143,7 +160,7 @@ impl HandshakeState {
+             re,
+             initiator,
+             params,
+-            psks: *psks,
++            psks,
+             #[cfg(feature = "hfs")]
+             kem: None,
+             #[cfg(feature = "hfs")]
+@@ -260,9 +277,9 @@ impl HandshakeState {
+                         .symmetricstate
+                         .encrypt_and_mix_hash(self.s.pubkey(), &mut message[byte_index..])?;
+                 },
+-                Token::Psk(n) => match self.psks[usize::from(n)] {
++                Token::Psk(n) => match &self.psks.0[usize::from(n)] {
+                     Some(psk) => {
+-                        self.symmetricstate.mix_key_and_hash(&psk);
++                        self.symmetricstate.mix_key_and_hash(psk);
+                     },
+                     None => {
+                         return Err(StateProblem::MissingPsk.into());
+@@ -405,9 +422,9 @@ impl HandshakeState {
+                     self.symmetricstate.decrypt_and_mix_hash(data, &mut self.rs[..pub_len])?;
+                     self.rs.enable();
+                 },
+-                Token::Psk(n) => match self.psks[usize::from(n)] {
++                Token::Psk(n) => match &self.psks.0[usize::from(n)] {
+                     Some(psk) => {
+-                        self.symmetricstate.mix_key_and_hash(&psk);
++                        self.symmetricstate.mix_key_and_hash(psk);
+                     },
+                     None => {
+                         return Err(StateProblem::MissingPsk.into());
+@@ -472,13 +489,17 @@ impl HandshakeState {
+     ///
+     /// Will result in `Error::Input` if the PSK is not the right length or the location is out of bounds.
+     pub fn set_psk(&mut self, location: usize, key: &[u8]) -> Result<(), Error> {
+-        if key.len() != PSKLEN || self.psks.len() <= location {
++        if key.len() != PSKLEN || self.psks.0.len() <= location {
+             return Err(Error::Input);
+         }
+ 
++        if let Some(old_psk) = &mut self.psks.0[location] {
++            old_psk.zeroize();
++        }
+         let mut new_psk = [0_u8; PSKLEN];
+         new_psk.copy_from_slice(key);
+-        self.psks[location] = Some(new_psk);
++        self.psks.0[location] = Some(new_psk);
++        new_psk.zeroize();
+ 
+         Ok(())
+     }
+@@ -558,3 +579,19 @@ impl fmt::Debug for HandshakeState {
+         fmt.debug_struct("HandshakeState").finish()
+     }
+ }
++
++#[cfg(all(test, feature = "zeroize"))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn psk_slots_are_wiped_on_drop() {
++        let mut psks = Psks([None; 10]);
++        psks.0[0] = Some([7; PSKLEN]);
++        psks.0[9] = Some([8; PSKLEN]);
++        psks.wipe();
++        assert_eq!(psks.0[0], Some([0; PSKLEN]));
++        assert_eq!(psks.0[9], Some([0; PSKLEN]));
++        assert!(psks.0[1..9].iter().all(Option::is_none));
++    }
++}
+-- 
+2.50.1

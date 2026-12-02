@@ -1,0 +1,82 @@
+{
+  "world": "sim_world",
+  "seed": 28,
+  "status": "fixed",
+  "violation": "receipt overtakes commit then retries after restart",
+  "actions": [
+    {
+      "request_removal": {
+        "requester": 1,
+        "target": 2
+      }
+    },
+    {
+      "transfer": {
+        "from": 1,
+        "to": 0
+      }
+    },
+    "release_all",
+    "approve",
+    {
+      "transfer": {
+        "from": 0,
+        "to": 1
+      }
+    },
+    {
+      "hold": {
+        "pick": 0
+      }
+    },
+    {
+      "deliver": {
+        "pick": 0
+      }
+    },
+    {
+      "deliver": {
+        "pick": 1
+      }
+    },
+    {
+      "restart": {
+        "slot": 1
+      }
+    },
+    {
+      "transfer": {
+        "from": 0,
+        "to": 1
+      }
+    },
+    {
+      "duplicate": {
+        "pick": 0
+      }
+    },
+    {
+      "deliver": {
+        "pick": 0
+      }
+    },
+    {
+      "deliver": {
+        "pick": 1
+      }
+    },
+    {
+      "restart": {
+        "slot": 1
+      }
+    },
+    {
+      "transfer": {
+        "from": 1,
+        "to": 0
+      }
+    },
+    "release_all",
+    "heal"
+  ]
+}

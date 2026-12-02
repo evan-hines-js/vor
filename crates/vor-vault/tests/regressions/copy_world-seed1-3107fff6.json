@@ -1,0 +1,29 @@
+{
+  "world": "copy_world",
+  "seed": 1,
+  "status": "fixed",
+  "violation": "Unprompted",
+  "actions": [
+    {
+      "clone": {
+        "slot": 3
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 43,
+        "op": {
+          "request_removal": {
+            "target": 1
+          }
+        }
+      }
+    },
+    {
+      "clone": {
+        "slot": 1
+      }
+    },
+    "heal"
+  ]
+}

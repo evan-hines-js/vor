@@ -1,0 +1,9 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"010101010101010101010101010101010d":"resol"ev",key":"Work/Email","selected":"0101010101010101010101010101рн0101010101010101010101010101010101","expected":["0101010101010101010101010101010101010101010101010101010101010101"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vault\":\"0707070707070707070707070707070707070707670707070707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdff703e8f48d6f814e\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\",\"secret\":\"e8923b8011c9597f5a49423ef86419f30c0857523f7fdb7063527b42bd9681a9\",\"expires\":1700086400,\"signature\":\"6ac69ddc1179951bbe65ad7db4105a994c332f144b116cf8ec3J62ab25243847491c90fb458c65e996ba7c4ef1818c213ea241abdb0cbd9cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free{"kin+":"lock+}
+rove_payment","offer":"0707070707070707070707070707070707070707070707070707070707070707afef0a92d0e40afd8fe68b80ea3ebfc89fabc2b965},"password":"pw","username":"owne"}"r,}kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

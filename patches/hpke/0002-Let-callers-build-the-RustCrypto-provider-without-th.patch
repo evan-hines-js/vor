@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Let callers build the RustCrypto provider without the curve KEMs
+
+The RustCrypto provider compiles every DH-KEM it implements, so a
+caller that needs only DH-KEM(X25519) still builds the P-256, P-384,
+and secp256k1 arithmetic and the elliptic-curve 0.13 stack beneath it.
+
+Add default-on `p256`, `p384`, and `k256` features. With a curve's
+feature off, supports_kem rejects its KEM and every operation returns
+the error it returns for an unknown KEM. Default builds are unchanged.
+The curve benchmarks require their features. RandShim takes rand_core
+0.6 as a direct dependency instead of through p256.
+---
+ crates/protocols/hpke/rust_crypto_provider/Cargo.toml | 16 +++++++++++++---
+ crates/protocols/hpke/rust_crypto_provider/src/lib.rs | 46 ++++++++++++++++++++++++++++++++++++----------
+ crates/protocols/hpke/rust_crypto_provider/src/rand_shim.rs | 2 +-
+ crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs | 26 ++++++++++++++++++++++++++
+ 4 files changed, 76 insertions(+), 14 deletions(-)
+
+diff --git a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
+--- a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
++++ b/crates/protocols/hpke/rust_crypto_provider/Cargo.toml
+@@ -17,12 +17,12 @@
+ p256 = { version = "0.13", features = [
+     "arithmetic",
+     "ecdh",
+-], default-features = false }
++], default-features = false, optional = true }
+ k256 = { version = "0.13", features = [
+     "arithmetic",
+     "ecdh",
+-], default-features = false }
+-p384 = { version = "0.13", default-features = false, features = ["arithmetic"] }
++], default-features = false, optional = true }
++p384 = { version = "0.13", default-features = false, features = ["arithmetic"], optional = true }
+ x25519-dalek = { version = "2", features = ["static_secrets"] }
+ chacha20poly1305 = { version = "0.10", default-features = false, features = [
+     "alloc",
+@@ -34,6 +34,8 @@
+ ml-kem = { version = "0.3.0-rc.0", default-features = false, optional = true }
+ # Randomness
+ rand_core = { version = "0.10", default-features = false }
++# The RNG traits of the curve crates and x25519-dalek.
++rand_core_0_6 = { package = "rand_core", version = "0.6", default-features = false }
+ rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+ rand_chacha = { version = "0.10", default-features = false }
+ zeroize = "1.8.2"
+@@ -44,6 +46,12 @@
+ rand = { version = "0.10" }
+ 
+ [features]
++default = ["p256", "p384", "k256"]
++# DH-KEMs over the NIST P-256 and P-384 and the secp256k1 curves.
++# DH-KEM(X25519) is always built.
++p256 = ["dep:p256"]
++p384 = ["dep:p384"]
++k256 = ["dep:k256"]
+ std = ["rand/std", "rand_chacha/std"]
+ deterministic-prng = ["hpke-rs-crypto/std", "rand/std"] # ⚠️ FOR TESTING ONLY.
+ experimental = ["dep:x-wing", "dep:ml-kem"]
+@@ -55,10 +63,12 @@
+ [[bench]]
+ name = "bench_p256"
+ harness = false
++required-features = ["p256"]
+ 
+ [[bench]]
+ name = "bench_k256"
+ harness = false
++required-features = ["k256"]
+ 
+ [[bench]]
+ name = "bench_x25519"
+diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+--- a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
++++ b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+@@ -14,20 +14,31 @@
+     types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm},
+     HpkeCrypto, HpkeTestRng,
+ };
++#[cfg(feature = "p256")]
+ use p256::{
+     elliptic_curve::ecdh::diffie_hellman as p256diffie_hellman, PublicKey as p256PublicKey,
+     SecretKey as p256SecretKey,
+ };
+ 
++#[cfg(feature = "k256")]
+ use k256::{
+-    elliptic_curve::{ecdh::diffie_hellman as k256diffie_hellman, sec1::ToEncodedPoint},
+-    PublicKey as k256PublicKey, SecretKey as k256SecretKey,
++    elliptic_curve::ecdh::diffie_hellman as k256diffie_hellman, PublicKey as k256PublicKey,
++    SecretKey as k256SecretKey,
+ };
+ 
++#[cfg(feature = "p384")]
+ use p384::{
+     elliptic_curve::ecdh::diffie_hellman as p384diffie_hellman, PublicKey as p384PublicKey,
+     SecretKey as p384SecretKey,
+ };
++
++// The curves share one elliptic-curve crate; import its encoding trait once.
++#[cfg(feature = "p256")]
++use p256::elliptic_curve::sec1::ToEncodedPoint;
++#[cfg(all(feature = "p384", not(feature = "p256")))]
++use p384::elliptic_curve::sec1::ToEncodedPoint;
++#[cfg(all(feature = "k256", not(any(feature = "p256", feature = "p384"))))]
++use k256::elliptic_curve::sec1::ToEncodedPoint;
+ 
+ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
+ 
+@@ -132,6 +143,7 @@
+                 }
+                 Ok(shared_secret)
+             }
++            #[cfg(feature = "p256")]
+             KemAlgorithm::DhKemP256 => {
+                 let sk = p256SecretKey::from_slice(sk).map_err(|_| Error::KemInvalidSecretKey)?;
+                 let pk =
+@@ -141,6 +153,7 @@
+                     .as_slice()
+                     .into())
+             }
++            #[cfg(feature = "p384")]
+             KemAlgorithm::DhKemP384 => {
+                 let sk = p384SecretKey::from_slice(sk).map_err(|_| Error::KemInvalidSecretKey)?;
+                 let pk =
+@@ -150,6 +163,7 @@
+                     .as_slice()
+                     .into())
+             }
++            #[cfg(feature = "k256")]
+             KemAlgorithm::DhKemK256 => {
+                 let sk = k256SecretKey::from_slice(sk).map_err(|_| Error::KemInvalidSecretKey)?;
+                 let pk =
+@@ -205,14 +219,17 @@
+                 let sk = X25519StaticSecret::from(sk_array);
+                 Ok(X25519PublicKey::from(&sk).as_bytes().to_vec())
+             }
++            #[cfg(feature = "p256")]
+             KemAlgorithm::DhKemP256 => {
+                 let sk = p256SecretKey::from_slice(sk).map_err(|_| Error::KemInvalidSecretKey)?;
+                 Ok(sk.public_key().to_encoded_point(false).as_bytes().into())
+             }
++            #[cfg(feature = "p384")]
+             KemAlgorithm::DhKemP384 => {
+                 let sk = p384SecretKey::from_slice(sk).map_err(|_| Error::KemInvalidSecretKey)?;
+                 Ok(sk.public_key().to_encoded_point(false).as_bytes().into())
+             }
++            #[cfg(feature = "k256")]
+             KemAlgorithm::DhKemK256 => {
+                 let sk = k256SecretKey::from_slice(sk).map_err(|_| Error::KemInvalidSecretKey)?;
+                 Ok(sk.public_key().to_encoded_point(false).as_bytes().into())
+@@ -233,6 +250,7 @@
+                 let sk = sk.to_bytes().to_vec();
+                 Ok((pk, sk))
+             }
++            #[cfg(feature = "p256")]
+             KemAlgorithm::DhKemP256 => {
+                 let rng = &mut prng.rng;
+                 let sk = p256SecretKey::random(&mut RandShim(rng));
+@@ -240,6 +258,7 @@
+                 let sk = sk.to_bytes().as_slice().into();
+                 Ok((pk, sk))
+             }
++            #[cfg(feature = "p384")]
+             KemAlgorithm::DhKemP384 => {
+                 let rng = &mut prng.rng;
+                 let sk = p384SecretKey::random(&mut RandShim(rng));
+@@ -247,6 +266,7 @@
+                 let sk = sk.to_bytes().as_slice().into();
+                 Ok((pk, sk))
+             }
++            #[cfg(feature = "k256")]
+             KemAlgorithm::DhKemK256 => {
+                 let rng = &mut prng.rng;
+                 let sk = k256SecretKey::random(&mut RandShim(rng));
+@@ -267,14 +287,17 @@
+     }
+ 
+     fn dh_validate_sk(alg: KemAlgorithm, sk: &[u8]) -> Result<Vec<u8>, Error> {
+-        match alg {
+-            KemAlgorithm::DhKemP256 => p256SecretKey::from_slice(sk)
++        match (alg, sk) {
++            #[cfg(feature = "p256")]
++            (KemAlgorithm::DhKemP256, sk) => p256SecretKey::from_slice(sk)
+                 .map_err(|_| Error::KemInvalidSecretKey)
+                 .map(|_| sk.into()),
+-            KemAlgorithm::DhKemP384 => p384SecretKey::from_slice(sk)
++            #[cfg(feature = "p384")]
++            (KemAlgorithm::DhKemP384, sk) => p384SecretKey::from_slice(sk)
+                 .map_err(|_| Error::KemInvalidSecretKey)
+                 .map(|_| sk.into()),
+-            KemAlgorithm::DhKemK256 => k256SecretKey::from_slice(sk)
++            #[cfg(feature = "k256")]
++            (KemAlgorithm::DhKemK256, sk) => k256SecretKey::from_slice(sk)
+                 .map_err(|_| Error::KemInvalidSecretKey)
+                 .map(|_| sk.into()),
+             _ => Err(Error::UnknownKemAlgorithm),
+@@ -325,10 +348,13 @@
+     /// Returns an error if the KEM algorithm is not supported by this crypto provider.
+     fn supports_kem(alg: KemAlgorithm) -> Result<(), Error> {
+         match alg {
+-            KemAlgorithm::DhKem25519
+-            | KemAlgorithm::DhKemP256
+-            | KemAlgorithm::DhKemK256
+-            | KemAlgorithm::DhKemP384 => Ok(()),
++            KemAlgorithm::DhKem25519 => Ok(()),
++            #[cfg(feature = "p256")]
++            KemAlgorithm::DhKemP256 => Ok(()),
++            #[cfg(feature = "k256")]
++            KemAlgorithm::DhKemK256 => Ok(()),
++            #[cfg(feature = "p384")]
++            KemAlgorithm::DhKemP384 => Ok(()),
+             // XXX: These are broken and pre-releases. Disabling them until they are stable.
+             #[cfg(feature = "experimental")]
+             KemAlgorithm::XWingDraft06 | KemAlgorithm::MlKem768 | KemAlgorithm::MlKem1024 => Ok(()),
+diff --git a/crates/protocols/hpke/rust_crypto_provider/src/rand_shim.rs b/crates/protocols/hpke/rust_crypto_provider/src/rand_shim.rs
+--- a/crates/protocols/hpke/rust_crypto_provider/src/rand_shim.rs
++++ b/crates/protocols/hpke/rust_crypto_provider/src/rand_shim.rs
+@@ -1,4 +1,4 @@
+-use p256::elliptic_curve::rand_core;
++use rand_core_0_6 as rand_core;
+ 
+ /// A shim for the `rand` crate to work with the `rand_core@0.6` crate.
+ pub(crate) struct RandShim<'a, R>(pub &'a mut R);
+diff --git a/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs b/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs
+@@ -0,0 +1,26 @@
++use hpke_rs_crypto::{types::KemAlgorithm, HpkeCrypto};
++use hpke_rs_rust_crypto::HpkeRustCrypto;
++
++#[test]
++fn x25519_is_always_supported() {
++    assert!(HpkeRustCrypto::supports_kem(KemAlgorithm::DhKem25519).is_ok());
++    let mut prng = HpkeRustCrypto::prng();
++    assert!(HpkeRustCrypto::kem_key_gen(KemAlgorithm::DhKem25519, &mut prng).is_ok());
++}
++
++#[test]
++fn each_curve_kem_is_supported_exactly_when_its_feature_is_enabled() {
++    for (alg, enabled) in [
++        (KemAlgorithm::DhKemP256, cfg!(feature = "p256")),
++        (KemAlgorithm::DhKemP384, cfg!(feature = "p384")),
++        (KemAlgorithm::DhKemK256, cfg!(feature = "k256")),
++    ] {
++        assert_eq!(HpkeRustCrypto::supports_kem(alg).is_ok(), enabled, "{alg:?}");
++        let mut prng = HpkeRustCrypto::prng();
++        let generated = HpkeRustCrypto::kem_key_gen(alg, &mut prng);
++        assert_eq!(generated.is_ok(), enabled, "{alg:?}");
++        if let Ok((pk, sk)) = generated {
++            assert_eq!(HpkeRustCrypto::secret_to_public(alg, &sk).unwrap(), pk);
++        }
++    }
++}
+-- 
+2.50.1
+

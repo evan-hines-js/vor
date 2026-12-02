@@ -1,0 +1,21 @@
+target/
+**/*.rs.bk
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+mutants.out/
+mutants.out.old/
+# Local code-index tools
+.codegraph/
+.code-review-graph/
+# Coverage / instrumentation artifacts
+*.profraw
+
+node_modules/
+playwright-report/
+test-results/
+
+trivy-results.sarif
+.cache/trivy/
+/target-agents

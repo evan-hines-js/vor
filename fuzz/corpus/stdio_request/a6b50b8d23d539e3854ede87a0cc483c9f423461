@@ -1,0 +1,14 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"0101010101010101010101010101010101010101010101010101010101010101","expected":["0101010101010101010101010101010101010101010101010101010101010101"]}
+{"invitation":"{\"type\":\"vor.invite.v2\",\"vault\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"owner\":\"63d7af766eca6d0c0a54322d8adb6ec5a82846d20caee6aa6ed8185c2b1c078d\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"29705898b8d3ff8c71fdfcb27d037fc9022db1804a78f76a897f90ed19f86e44\",\"secret\":\"724e719abdff77b77754dc380097f02396bca1ac521826c6dd5037bb473663b4\",\"expires\":1700086400,\"signature\":\"a258bbead53ed80ad198219ed0d8fddfd2c0e75239339af7cad40e9b83414c61f335123121b8a6125fc78f9561f9d2519b20987543c337cc38866fe0f0c1ec04\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"share","payment":{"kind":"free","access":"contributor"}}
+{"kind":"share","payment":{"kind":"paid","amount_atomic":"1000000000000","confirmations":10,"access":"read_only","window_blocks":720}}
+{"kind":"approve_payment","offer":"0707070707070707070707070707070707070707070707070707070707070707ede8e46eb4543dc71b6b377790b19b559ae4a7485e996dfc0e1cff83352d16e606502a7af95985687f330a07772c24677abbf444016d002b48bbd339c809713029000000766f722e7061796d656e742e7465726d732e76310164000000000000000a0000008403000000000000230000003573746167656e657473756261646472657373666f7274686573656564636f72707573007f5e2c97806f9695c51cbe77cf9b5eccc48fd3d6440c9611ca49f83c605b91e050b70ca6aec34cdb191af7ae42d2ac8b1f1e1849aaa63ffce3df500f7b298908"}
+{"configuration":{"node":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18089},"password":"pw","username":"owner"},"wallet":{"account":0,"address":"59Xo9AWukt7fR4zcYD6ELq42K3ZpGgws5Y7Dwru42UqVRSKoucmYZyG5F8mjtQinTYG64fRT1ZoTuWtwDubJeqcLQx1P8xP","view_key":"23c0a102c3c248e85e28c99836d9300bd015e995d8194118e376c250de50cb00"}},"kind":"configure_payments"}
+{"configuration":{"node":{"endpoint":{"host":"192.0.2.1","kind":"https","port":443,"server_name":"node.example"},"password":"pw","username":"owner"},"wallet":{"account":1,"address":"59Xo9AWukt7fR4zcYD6ELq42K3ZpGgws5Y7Dwru42UqVRSKoucmYZyG5F8mjtQinTYG64fRT1ZoTuWtwDubJeqcLQx1P8xP","view_key":"23c0a102c3c248e85e28c99836d9300bd015e995d8194118e376c250de50cb00"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

@@ -1,0 +1,73 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,6 +12,22 @@
+ 
+ pub fn version() -> &'static str {
+     env!("CARGO_PKG_VERSION")
++}
++
++/// Where the library looks for dynamically loaded engines and providers.
++/// Fixed, so the build directory never ends up in the library: libcrypto
++/// embeds these paths, and `OpenSSL_version` returns them.
++const ENGINES_DIR: &str = "/nonexistent/openssl-src/engines-3";
++const MODULES_DIR: &str = "/nonexistent/openssl-src/ossl-modules";
++
++/// Compiler flags that name build paths. OpenSSL compiles its sources by
++/// relative path, so it needs none of them, and libcrypto embeds every flag
++/// it was configured with in `OpenSSL_version(OPENSSL_CFLAGS)`.
++fn names_build_paths(arg: &OsStr) -> bool {
++    let arg = arg.to_string_lossy();
++    ["-ffile-prefix-map=", "-fdebug-prefix-map=", "-fmacro-prefix-map="]
++        .iter()
++        .any(|prefix| arg.starts_with(prefix))
+ }
+ 
+ pub struct Build {
+@@ -451,6 +467,10 @@
+             // `CROSS_COMPILE` environment variable. So to avoid double
+             // prefix, we unset `CROSS_COMPILE` for `./Configure`.
+             configure.env_remove("CROSS_COMPILE");
++            // Configure would also read CFLAGS and CXXFLAGS from the
++            // environment; `cc` has already turned them into the arguments
++            // forwarded below, without the ones that name build paths.
++            configure.env_remove("CFLAGS").env_remove("CXXFLAGS");
+ 
+             let ar = cc.get_archiver();
+             configure.env("AR", ar.get_program());
+@@ -509,6 +529,10 @@
+                     continue;
+                 }
+ 
++                if names_build_paths(arg) {
++                    continue;
++                }
++
+                 configure.arg(arg);
+             }
+ 
+@@ -656,7 +680,11 @@
+             self.run_command(depend, "building OpenSSL dependencies")?;
+ 
+             let mut build = self.cmd_make()?;
+-            build.arg("build_libs").current_dir(&inner_dir);
++            build
++                .arg("build_libs")
++                .arg(format!("ENGINESDIR={ENGINES_DIR}"))
++                .arg(format!("MODULESDIR={MODULES_DIR}"))
++                .current_dir(&inner_dir);
+             if !cfg!(windows) {
+                 if let Some(s) = env::var_os("CARGO_MAKEFLAGS") {
+                     build.env("MAKEFLAGS", s);
+@@ -672,7 +700,11 @@
+             self.run_command(build, "building OpenSSL")?;
+ 
+             let mut install = self.cmd_make()?;
+-            install.arg("install_dev").current_dir(&inner_dir);
++            install
++                .arg("install_dev")
++                .arg(format!("ENGINESDIR={ENGINES_DIR}"))
++                .arg(format!("MODULESDIR={MODULES_DIR}"))
++                .current_dir(&inner_dir);
+             self.run_command(install, "installing OpenSSL")?;
+         }
+ 

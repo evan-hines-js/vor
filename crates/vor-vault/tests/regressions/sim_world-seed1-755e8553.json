@@ -1,0 +1,14 @@
+{
+  "world": "sim_world",
+  "seed": 1,
+  "status": "fixed",
+  "violation": "Unbounded { slot: 2, hosted: 0 }",
+  "actions": [
+    {
+      "rewind_clock": {
+        "slot": 2,
+        "seconds": 1800
+      }
+    }
+  ]
+}

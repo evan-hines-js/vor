@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Thu, 12 Nov 2026 00:00:00 +0000
+Subject: [PATCH] tor-hsservice: keep replay logs in memory when the state does
+
+When the service's instance state is held in memory, it has no raw
+subdirectories. Introduction points and proof-of-work seeds then use
+in-memory replay logs (ReplayLog::open picks the backing), the expiry of
+replay-log files is skipped, and descriptors that directories reject are
+logged without being dumped to disk. A relaunch from the same in-memory
+state directory restores the introduction points with empty replay logs
+(part of #1186).
+---
+ crates/tor-hsservice/src/ipt_mgr.rs         | 75 +++++++++++++++++----
+ crates/tor-hsservice/src/pow/v1.rs          | 12 ++--
+ crates/tor-hsservice/src/pow/v1_stub.rs     |  2 +-
+ crates/tor-hsservice/src/publish.rs         |  5 +-
+ crates/tor-hsservice/src/publish/reactor.rs | 20 +++---
+ crates/tor-hsservice/src/replay.rs          | 15 ++++-
+ 6 files changed, 95 insertions(+), 34 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/ipt_mgr.rs b/crates/tor-hsservice/src/ipt_mgr.rs
+index 06842dd..b3bf205 100644
+--- a/crates/tor-hsservice/src/ipt_mgr.rs
++++ b/crates/tor-hsservice/src/ipt_mgr.rs
+@@ -78,7 +78,9 @@ pub(crate) struct Immutable<R> {
+     ///
+     /// Files are named after the (bare) IptLocalId
+     #[educe(Debug(ignore))]
+-    replay_log_dir: tor_persist::state_dir::InstanceRawSubdir,
++    ///
++    /// `None` when the instance state is held in memory: then so are the replay logs.
++    replay_log_dir: Option<tor_persist::state_dir::InstanceRawSubdir>,
+ 
+     /// A sender for updating the status of the onion service.
+     #[educe(Debug(ignore))]
+@@ -459,8 +461,7 @@ impl Ipt {
+             started: imm.runtime.now(),
+         };
+ 
+-        // TODO #1186 Support ephemeral services (without persistent replay log)
+-        let replay_log = IptReplayLog::new_logged(&imm.replay_log_dir, &lid)?;
++        let replay_log = IptReplayLog::open(imm.replay_log_dir.as_ref(), &lid)?;
+ 
+         let params = IptParameters {
+             replay_log,
+@@ -1367,9 +1368,14 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
+             }
+         };
+ 
++        // In-memory replay logs go with their IPTs.
++        let Some(replay_log_dir) = &self.imm.replay_log_dir else {
++            return Ok(());
++        };
++
+         // fs-mistrust doesn't offer CheckedDir::read_this_directory.
+         // But, we probably don't mind that we're not doing many checks here.
+-        let replay_logs = self.imm.replay_log_dir.as_path();
++        let replay_logs = replay_log_dir.as_path();
+         let replay_logs_dir =
+             fs::read_dir(replay_logs).map_err(handle_rl_err("open dir", replay_logs))?;
+ 
+@@ -1795,7 +1801,8 @@ mod test {
+     use crate::config::OnionServiceConfigBuilder;
+     use crate::ipt_establish::GoodIptDetails;
+     use crate::status::{OnionServiceStatus, StatusSender};
+-    use crate::test::{create_keymgr, create_storage_handles_from_state_dir};
++    use crate::test::create_keymgr;
++    use tor_persist::state_dir::StateDirectory;
+     use rand::SeedableRng as _;
+     use slotmap_careful::DenseSlotMap;
+     use std::collections::BTreeMap;
+@@ -1892,6 +1899,7 @@ mod test {
+         fn startup(
+             runtime: MockRuntime,
+             temp_dir: &'d TestTempDir,
++            state_dir: &StateDirectory,
+             seed: u64,
+             expect_expire_ipts_calls: usize,
+         ) -> Self {
+@@ -1921,13 +1929,8 @@ mod test {
+                 expect_expire_ipts_calls: expect_expire_ipts_calls.clone(),
+             };
+ 
+-            // Don't provide a subdir; the ipt_mgr is supposed to add any needed subdirs
+-            let state_dir = temp_dir
+-                // untracked is OK because our return value captures 'd
+-                .subdir_untracked("state_dir");
+-
+-            let (state_handle, iptpub_state_handle) =
+-                create_storage_handles_from_state_dir(&state_dir, &nick);
++            let state_handle = state_dir.acquire_instance(&nick).unwrap();
++            let iptpub_state_handle = state_handle.storage_handle("iptpub").unwrap();
+ 
+             let (mgr_view, pub_view) =
+                 ipt_set::ipts_channel(&runtime, iptpub_state_handle).unwrap();
+@@ -1995,8 +1998,15 @@ mod test {
+     fn test_mgr_lifecycle() {
+         MockRuntime::test_with_various(|runtime| async move {
+             let temp_dir = test_temp_dir!();
++            // Don't provide a subdir; the ipt_mgr is supposed to add any needed subdirs
++            let state_dir = StateDirectory::new(
++                // untracked is OK because temp_dir outlives the managers
++                temp_dir.subdir_untracked("state_dir"),
++                &fs_mistrust::Mistrust::new_dangerously_trust_everyone(),
++            )
++            .unwrap();
+ 
+-            let m = MockedIptManager::startup(runtime.clone(), &temp_dir, 0, 1);
++            let m = MockedIptManager::startup(runtime.clone(), &temp_dir, &state_dir, 0, 1);
+             runtime.progress_until_stalled().await;
+ 
+             assert_eq!(*m.expect_expire_ipts_calls.lock().unwrap(), 0);
+@@ -2068,7 +2078,7 @@ mod test {
+             // ---------- restart! ----------
+             info!("*** Restarting ***");
+ 
+-            let m = MockedIptManager::startup(runtime.clone(), &temp_dir, 1, 1);
++            let m = MockedIptManager::startup(runtime.clone(), &temp_dir, &state_dir, 1, 1);
+             runtime.progress_until_stalled().await;
+             assert_eq!(*m.expect_expire_ipts_calls.lock().unwrap(), 0);
+ 
+@@ -2123,4 +2133,41 @@ mod test {
+             m.shutdown_check_no_tasks(&runtime).await;
+         });
+     }
++
++    #[test]
++    #[traced_test]
++    fn test_mgr_ephemeral_state() {
++        MockRuntime::test_with_various(|runtime| async move {
++            let temp_dir = test_temp_dir!();
++            let state_dir = StateDirectory::new_ephemeral();
++
++            let m = MockedIptManager::startup(runtime.clone(), &temp_dir, &state_dir, 0, 1);
++            runtime.progress_until_stalled().await;
++            assert_eq!(m.estabs.lock().unwrap().len(), 3);
++            let estabs_inventory = m.estabs_inventory();
++            m.shutdown_check_no_tasks(&runtime).await;
++
++            // The IPTs are remembered in memory across a restart.
++            let m = MockedIptManager::startup(runtime.clone(), &temp_dir, &state_dir, 1, 1);
++            runtime.progress_until_stalled().await;
++            assert_eq!(estabs_inventory, m.estabs_inventory());
++
++            // Expiry, which also expires replay logs, runs with them in memory.
++            *m.expect_expire_ipts_calls.lock().unwrap() = usize::MAX;
++            runtime.advance_by(ms(48 * 60 * 60 * 1_000)).await;
++            runtime.progress_until_stalled().await;
++            assert_eq!(m.estabs.lock().unwrap().len(), 3);
++            assert_ne!(estabs_inventory, m.estabs_inventory());
++            m.shutdown_check_no_tasks(&runtime).await;
++
++            // Only the test's keystore is on disk; no IPT record or replay log.
++            let on_disk: Vec<_> = WalkDir::new(temp_dir.as_path_untracked())
++                .into_iter()
++                .map(|ent| ent.unwrap().into_path())
++                .filter(|path| !path.starts_with(temp_dir.as_path_untracked().join("keystore")))
++                .filter(|path| path != temp_dir.as_path_untracked())
++                .collect();
++            assert!(on_disk.is_empty(), "{on_disk:?}");
++        });
++    }
+ }
+diff --git a/crates/tor-hsservice/src/pow/v1.rs b/crates/tor-hsservice/src/pow/v1.rs
+index 45d456f..5b56889 100644
+--- a/crates/tor-hsservice/src/pow/v1.rs
++++ b/crates/tor-hsservice/src/pow/v1.rs
+@@ -72,7 +72,9 @@ struct State<R, Q> {
+     nickname: HsNickname,
+ 
+     /// Directory used to store nonce replay log.
+-    instance_dir: InstanceRawSubdir,
++    ///
++    /// `None` when the instance state is held in memory: then so are the replay logs.
++    instance_dir: Option<InstanceRawSubdir>,
+ 
+     /// Key manager.
+     keymgr: Arc<KeyMgr>,
+@@ -232,7 +234,7 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+     pub(crate) fn new(
+         runtime: R,
+         nickname: HsNickname,
+-        instance_dir: InstanceRawSubdir,
++        instance_dir: Option<InstanceRawSubdir>,
+         keymgr: Arc<KeyMgr>,
+         storage_handle: StorageHandle<PowManagerStateRecord>,
+         netdir_provider: Arc<dyn NetDirProvider>,
+@@ -266,7 +268,7 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+                         continue;
+                     }
+                 };
+-                let replay_log = match PowNonceReplayLog::new_logged(&instance_dir, &seed) {
++                let replay_log = match PowNonceReplayLog::open(instance_dir.as_ref(), &seed) {
+                     Ok(replay_log) => replay_log,
+                     Err(err) => {
+                         warn_report!(
+@@ -579,7 +581,7 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+ 
+             for (seed, verifier) in new_verifiers {
+                 let replay_log = Mutex::new(
+-                    PowNonceReplayLog::new_logged(&state.instance_dir, &seed)
++                    PowNonceReplayLog::open(state.instance_dir.as_ref(), &seed)
+                         .expect("Couldn't make ReplayLog."),
+                 );
+                 state.verifiers.insert(seed.head(), (verifier, replay_log));
+@@ -656,7 +658,7 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+                 .ok_or(PowError::MissingKey)?;
+ 
+                 let replay_log =
+-                    Mutex::new(PowNonceReplayLog::new_logged(&state.instance_dir, &seed)?);
++                    Mutex::new(PowNonceReplayLog::open(state.instance_dir.as_ref(), &seed)?);
+                 state.verifiers.insert(seed.head(), (verifier, replay_log));
+ 
+                 let record = state.to_record();
+diff --git a/crates/tor-hsservice/src/pow/v1_stub.rs b/crates/tor-hsservice/src/pow/v1_stub.rs
+index aa0a9d3..0f41819 100644
+--- a/crates/tor-hsservice/src/pow/v1_stub.rs
++++ b/crates/tor-hsservice/src/pow/v1_stub.rs
+@@ -39,7 +39,7 @@ impl<R: Runtime> PowManager<R> {
+     pub(crate) fn new(
+         _runtime: R,
+         _nickname: HsNickname,
+-        _instance_dir: InstanceRawSubdir,
++        _instance_dir: Option<InstanceRawSubdir>,
+         _keymgr: Arc<KeyMgr>,
+         _storage_handle: StorageHandle<PowManagerStateRecord>,
+         _netdir_provider: Arc<dyn NetDirProvider>,
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 98af82b..f5c44d7 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -62,7 +62,8 @@ pub(crate) struct Publisher<R: Runtime, M: Mockable> {
+     ///
+     /// In practice, we should never be generating invalid HS descriptors,
+     /// but if we do, they will be dumped to this directory for debugging.
+-    bad_hsdescs_dir: InstanceRawSubdir,
++    /// `None` when the instance state is held in memory: then they are only logged.
++    bad_hsdescs_dir: Option<InstanceRawSubdir>,
+ }
+ 
+ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+@@ -85,7 +86,7 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+         path_resolver: Arc<CfgPathResolver>,
+         pow_manager: Arc<PowManager<R>>,
+         update_from_pow_manager_rx: mpsc::Receiver<TimePeriod>,
+-        bad_hsdescs_dir: InstanceRawSubdir,
++        bad_hsdescs_dir: Option<InstanceRawSubdir>,
+     ) -> Self {
+         let config = config_rx.borrow().clone();
+         Self {
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index b947124..d24d756 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -210,8 +210,8 @@ struct Immutable<R: Runtime, M: Mockable> {
+     status_tx: PublisherStatusSender,
+     /// Proof-of-work state.
+     pow_manager: Arc<PowManager<R>>,
+-    /// The directory to dump invalid HS descriptors to.
+-    bad_hsdescs_dir: InstanceRawSubdir,
++    /// The directory to dump invalid HS descriptors to, if the instance state is on disk.
++    bad_hsdescs_dir: Option<InstanceRawSubdir>,
+ }
+ 
+ impl<R: Runtime, M: Mockable> Immutable<R, M> {
+@@ -589,7 +589,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         path_resolver: Arc<CfgPathResolver>,
+         pow_manager: Arc<PowManager<R>>,
+         update_from_pow_manager_rx: mpsc::Receiver<TimePeriod>,
+-        bad_hsdescs_dir: InstanceRawSubdir,
++        bad_hsdescs_dir: Option<InstanceRawSubdir>,
+     ) -> Self {
+         /// The maximum size of the upload completion notifier channel.
+         ///
+@@ -1832,12 +1832,12 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ 
+                         // C Tor HsDirs return a 400 status code if they deem
+                         // the descriptor to be invalid.
+-                        if *status == 400 {
+-                            let res = dump_invalid_hsdesc(&hsdesc, &imm);
++                        if let (400, Some(bad_hsdescs_dir)) = (*status, &imm.bad_hsdescs_dir) {
++                            let res = dump_invalid_hsdesc(&hsdesc, bad_hsdescs_dir, &imm);
+ 
+                             log_ratelim!(
+                                 "Dumping rejected HS descriptor to {}",
+-                                imm.bad_hsdescs_dir.as_path().display_lossy();
++                                bad_hsdescs_dir.as_path().display_lossy();
+                                 res;
+                             );
+ 
+@@ -1940,6 +1940,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ // in dirparse/unparseable.c.
+ fn dump_invalid_hsdesc<R, M>(
+     hsdesc: &Arc<str>,
++    bad_hsdescs_dir: &InstanceRawSubdir,
+     imm: &Arc<Immutable<R, M>>,
+ ) -> Result<(), HsDescDumpError>
+ where
+@@ -1958,11 +1959,10 @@ where
+     // (in practice, the chances of this happening are going to be very slim).
+     let mut rng = imm.mockable.thread_rng();
+     let tmpname = Alphanumeric.sample_string(&mut rng, 16);
+-    imm.bad_hsdescs_dir
+-        .write_and_replace(&tmpname, hsdesc.as_ref())?;
++    bad_hsdescs_dir.write_and_replace(&tmpname, hsdesc.as_ref())?;
+ 
+-    let tmp_path = imm.bad_hsdescs_dir.as_path().join(tmpname);
+-    let target = imm.bad_hsdescs_dir.as_path().join("current");
++    let tmp_path = bad_hsdescs_dir.as_path().join(tmpname);
++    let target = bad_hsdescs_dir.as_path().join("current");
+ 
+     // This rename() bypasses the fs-mistrust checks, but I believe that's okay,
+     // because the write_and_replace() above already checked the permissions
+diff --git a/crates/tor-hsservice/src/replay.rs b/crates/tor-hsservice/src/replay.rs
+index 852f088..2f4916e 100644
+--- a/crates/tor-hsservice/src/replay.rs
++++ b/crates/tor-hsservice/src/replay.rs
+@@ -115,8 +115,19 @@ pub(crate) struct PersistFile {
+ const REPLAY_LOG_SUFFIX: &str = ".bin";
+ 
+ impl<T: ReplayLogType> ReplayLog<T> {
++    /// Open the ReplayLog for `name` in `dir`,
++    /// or one held only in memory when the instance state has no raw subdirectory.
++    pub(crate) fn open(
++        dir: Option<&InstanceRawSubdir>,
++        name: &T::Name,
++    ) -> Result<Self, OpenReplayLogError> {
++        match dir {
++            Some(dir) => Self::new_logged(dir, name),
++            None => Ok(Self::new_ephemeral()),
++        }
++    }
++
+     /// Create a new ReplayLog not backed by any data storage.
+-    #[allow(dead_code)] // TODO #1186 Remove once something uses ReplayLog.
+     pub(crate) fn new_ephemeral() -> Self {
+         Self {
+             seen: data::Filter::new(),
+@@ -448,7 +459,7 @@ mod test {
+     fn create_logged(dir: &TestTempDir) -> TestTempDirGuard<TestReplayLog> {
+         dir.subdir_used_by(TEST_TEMP_SUBDIR, |dir| {
+             let inst = mk_state_instance(&dir, "allium");
+-            let raw = inst.raw_subdir("iptreplay").unwrap();
++            let raw = inst.raw_subdir("iptreplay").unwrap().unwrap();
+             TestReplayLog::new_logged(&raw, &IptLocalId::dummy(1)).unwrap()
+         })
+     }

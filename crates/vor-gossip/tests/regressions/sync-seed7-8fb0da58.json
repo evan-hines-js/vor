@@ -1,0 +1,30 @@
+{
+  "world": "sync",
+  "seed": 7,
+  "status": "fixed",
+  "violation": "AnsweredRemoved { responder: 0, removed: 3 }",
+  "actions": [
+    {
+      "CutOneWay": {
+        "from": 0,
+        "to": 3
+      }
+    },
+    {
+      "Sync": {
+        "device": 3
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 38
+      }
+    },
+    {
+      "Remove": {
+        "device": 3
+      }
+    },
+    "Settle"
+  ]
+}

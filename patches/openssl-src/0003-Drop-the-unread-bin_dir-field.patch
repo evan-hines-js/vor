@@ -1,0 +1,18 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -41,7 +41,6 @@
+ pub struct Artifacts {
+     include_dir: PathBuf,
+     lib_dir: PathBuf,
+-    bin_dir: PathBuf,
+     libs: Vec<String>,
+     target: String,
+ }
+@@ -720,7 +719,6 @@
+ 
+         Ok(Artifacts {
+             lib_dir: install_dir.join("lib"),
+-            bin_dir: install_dir.join("bin"),
+             include_dir: install_dir.join("include"),
+             libs: libs,
+             target: target.to_string(),

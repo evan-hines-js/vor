@@ -1,0 +1,9 @@
+{
+  "world": "sim_world",
+  "seed": 3,
+  "status": "fixed",
+  "violation": "CatchUpLeft",
+  "actions": [
+    "heal"
+  ]
+}

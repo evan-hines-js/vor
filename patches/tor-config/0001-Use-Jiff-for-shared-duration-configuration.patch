@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use Jiff for shared duration configuration
+
+Use Jiff's unsigned-duration serde at the generated builder boundary.
+Keep precision and the full unsigned range; reject negative, overflow
+and calendar-unit inputs rather than approximating them. Use hours
+for fixed elapsed-time settings. Remove the Humantime serde dependency.
+
+---
+diff --git a/crates/tor-config/src/derive.rs b/crates/tor-config/src/derive.rs
+--- a/crates/tor-config/src/derive.rs
++++ b/crates/tor-config/src/derive.rs
+@@ -1123,7 +1123,9 @@
+ /// ## `Duration`
+ ///
+ /// The serde implementations for a [`Duration`](std::time::Duration) field
+-/// use [`humantime_serde`] to accept and generate human-readable strings.
++/// use [`jiff::fmt::serde::unsigned_duration`] to accept and generate human-readable strings.
++/// Values use fixed elapsed-time units (hours through nanoseconds); calendar
++/// units such as days, months and years are rejected. Use `24h` for 24 hours.
+ ///
+ /// ## `Option`
+ ///
+@@ -1211,7 +1213,7 @@
+     };
+     pub use derive_deftly::Deftly;
+     pub use figment;
+-    pub use humantime_serde;
++    pub use jiff;
+     pub use serde::{Deserialize, Deserializer, Serialize, Serializer};
+     pub use serde_value;
+     pub use std::{
+@@ -1706,7 +1708,7 @@
+             ${select1
+             F_IS_DURATION {
+                 ${if SERDE {
+-                    #[serde(with = ${concat $EX "::humantime_serde::option"})]
++                    #[serde(with = ${concat $EX "::jiff::fmt::serde::unsigned_duration::friendly::compact::optional"})]
+                 }}
+             }
+             // HEY YOU! DON'T ADD ANY MORE MAGIC SERDE TYPES HERE WITHOUT READING THIS!
+@@ -2908,6 +2910,35 @@
+     }
+
+     #[test]
++    fn duration_configuration_preserves_precision_and_unsigned_range() {
++        for (text, expected) in [
++            ("0s", std::time::Duration::ZERO),
++            ("1 hour", std::time::Duration::from_secs(3600)),
++            ("24h", std::time::Duration::from_secs(86_400)),
++            ("100ms", std::time::Duration::from_millis(100)),
++            ("0.000000001s", std::time::Duration::from_nanos(1)),
++            ("18446744073709551615s", std::time::Duration::from_secs(u64::MAX)),
++        ] {
++            let input = format!("dur = {text:?}");
++            let builder: t::MagicBuilder = toml::from_str(&input).unwrap();
++            assert_eq!(builder.build().unwrap().dur, expected, "{text}");
++            let encoded = toml::to_string(&builder).unwrap();
++            let decoded: t::MagicBuilder = toml::from_str(&encoded).unwrap();
++            assert_eq!(decoded.build().unwrap().dur, expected, "{text}");
++        }
++        let absent: t::MagicBuilder = toml::from_str("").unwrap();
++        assert_eq!(absent.build().unwrap().dur, std::time::Duration::ZERO);
++    }
++
++    #[test]
++    fn duration_configuration_rejects_negative_calendar_and_overflow_values() {
++        for text in ["-1s", "1 day", "1 month", "1 year", "18446744073709551616s", "not a duration"] {
++            let input = format!("dur = {text:?}");
++            assert!(toml::from_str::<t::MagicBuilder>(&input).is_err(), "{text}");
++        }
++    }
++
++    #[test]
+     #[traced_test]
+     fn test_cfg_enabled() {
+         let s = r#"
+diff --git a/crates/tor-config/Cargo.toml b/crates/tor-config/Cargo.toml
+--- a/crates/tor-config/Cargo.toml
++++ b/crates/tor-config/Cargo.toml
+@@ -45,7 +45,7 @@
+ figment = { version = "0.10.19", features = ["toml"] }
+ fs-mistrust = { path = "../fs-mistrust", version = "0.16.1" }
+ futures = "0.3.34"
+-humantime-serde = "1.1.1"
++jiff = { version = "0.2.43", default-features = false, features = ["std", "serde"] }
+ itertools = "0.15.0"
+ notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
+ paste = "1.0.15"

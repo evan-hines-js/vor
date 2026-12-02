@@ -1,0 +1,11 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expe"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010101010101010101010101010101","expected":["0101010101010101010101010101016101010101010101010101010121010101"]}
+{"invitation":"{\"type\":\"vor.inv101010101010101010101010101010101010121010101"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vaprogra€ÿÿÿÿÿÿÿms":""}
+{"cted":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010101010101010101010101010101","expected":["0101010101010101010101510101010101010101010101010101010121010101"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vault\":\"077007/707070707070707070707070707070707070707070707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdff703e8f48d6f{"kind":"set_value","key":"Wo814e\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\"rk/E":"0000000,\"noise\":\"a4e09292b651c278b009

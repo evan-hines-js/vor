@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Thu, 12 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arti-client: add storage.memory_only for onion-service state
+
+With storage.memory_only set, onion services launched by the client keep
+their state (introduction points, replay logs and proof-of-work seeds)
+in an in-memory StateDirectory, and nothing is written under
+state_dir/hss. The option cannot change on a running client (part of
+#1186).
+---
+ crates/arti-client/src/client.rs         | 62 +++++++++++++++++++++---
+ crates/arti-client/src/config.rs         | 29 +++++++++++
+ crates/arti/src/arti-example-config.toml |  4 ++
+ 3 files changed, 89 insertions(+), 6 deletions(-)
+
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+index 36c189b..83c715b 100644
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -145,6 +145,9 @@ struct ClientShared<R: Runtime> {
+     /// Location on disk where we store persistent data (cooked state manager).
+     statemgr: UsingStateMgr,
+ 
++    /// Whether state is kept in memory (`storage.memory_only`).
++    memory_only: bool,
++
+     /// Directory manager persistent storage.
+     dirmgr_store: DirMgrStore<R>,
+ 
+@@ -567,9 +570,7 @@ impl InertTorClient {
+             action: "create onion service",
+         })?;
+ 
+-        let (state_dir, mistrust) = config.state_dir()?;
+-        let state_dir =
+-            self::StateDirectory::new(state_dir, mistrust).map_err(ErrorDetail::StateAccess)?;
++        let state_dir = config.state_directory()?;
+ 
+         Ok(tor_hsservice::OnionService::builder()
+             .config(svc_config)
+@@ -1027,10 +1028,8 @@ impl<R: Runtime> TorClient<R> {
+ 
+         let path_resolver = Arc::new(config.path_resolver.clone());
+ 
+-        let (state_dir, mistrust) = config.state_dir()?;
+         #[cfg(feature = "onion-service-service")]
+-        let state_directory =
+-            StateDirectory::new(&state_dir, mistrust).map_err(ErrorDetail::StateAccess)?;
++        let state_directory = config.state_directory()?;
+ 
+         let dormant = DormantMode::Normal;
+ 
+@@ -1082,6 +1081,7 @@ impl<R: Runtime> TorClient<R> {
+             memquota,
+             inert_client,
+             statemgr,
++            memory_only: config.storage.memory_only(),
+             dirmgr_store,
+             addrcfg: addr_cfg.into(),
+             timeoutcfg: timeout_cfg.into(),
+@@ -2560,6 +2560,9 @@ impl<R: Runtime> ClientShared<R> {
+                 how.cannot_change("storage.state_dir").map_err(wrap_err)?;
+             }
+         }
++        if new_config.storage.memory_only() != self.memory_only {
++            how.cannot_change("storage.memory_only").map_err(wrap_err)?;
++        }
+ 
+         self.memquota
+             .reconfigure(new_config.system.memory.clone(), how)
+@@ -2846,4 +2849,51 @@ mod test {
+                 .unwrap();
+         });
+     }
++
++    #[test]
++    fn memory_only_cannot_be_changed() {
++        tor_rtcompat::test_with_one_runtime!(|rt| async {
++            let state_dir = tempfile::tempdir().unwrap();
++            let cache_dir = tempfile::tempdir().unwrap();
++            let mut builder = TorClientConfigBuilder::from_directories(&state_dir, &cache_dir);
++            let on_disk = builder.build().unwrap();
++            builder.storage().memory_only(true);
++            let in_memory = builder.build().unwrap();
++            let tor_client = TorClient::with_runtime(rt)
++                .config(in_memory.clone())
++                .bootstrap_behavior(BootstrapBehavior::Manual)
++                .create_unbootstrapped()
++                .unwrap();
++            tor_client
++                .reconfigure(&in_memory, Reconfigure::AllOrNothing)
++                .unwrap();
++            assert!(
++                tor_client
++                    .reconfigure(&on_disk, Reconfigure::AllOrNothing)
++                    .is_err()
++            );
++        });
++    }
++
++    #[cfg(feature = "onion-service-service")]
++    #[test]
++    fn memory_only_onion_service_state_writes_nothing() {
++        let top = tempfile::tempdir().unwrap();
++        let state_dir = top.path().join("state");
++        let mut builder =
++            TorClientConfigBuilder::from_directories(&state_dir, top.path().join("cache"));
++        builder.storage().memory_only(true);
++        let cfg = builder.build().unwrap();
++
++        let nickname = tor_persist::hsnickname::HsNickname::new("allium".to_owned()).unwrap();
++        let state = cfg.state_directory().unwrap();
++        let instance = state.acquire_instance(&nickname).unwrap();
++        assert!(instance.raw_subdir("iptreplay").unwrap().is_none());
++        instance
++            .storage_handle::<u32>("ipts")
++            .unwrap()
++            .store(&1)
++            .unwrap();
++        assert!(!state_dir.exists());
++    }
+ }
+diff --git a/crates/arti-client/src/config.rs b/crates/arti-client/src/config.rs
+index ef15266..c099de4 100644
+--- a/crates/arti-client/src/config.rs
++++ b/crates/arti-client/src/config.rs
+@@ -226,6 +226,17 @@ pub struct StorageConfig {
+         extend_with = "extend_with_replace"
+     ))]
+     permissions: Mistrust,
++
++    /// Keep state in memory instead of under `state_dir`.
++    ///
++    /// When this is set, onion services keep their state
++    /// (introduction points, replay logs and proof-of-work seeds)
++    /// in memory, for as long as the client runs.
++    /// The keystore is configured separately.
++    ///
++    /// You cannot change this on a running Arti client.
++    #[deftly(tor_config(default))]
++    memory_only: bool,
+ }
+ 
+ /// Return the default cache directory.
+@@ -282,6 +293,10 @@ impl StorageConfig {
+     pub(crate) fn permissions(&self) -> &Mistrust {
+         &self.permissions
+     }
++    /// Return true if state is kept in memory instead of under `state_dir`.
++    pub(crate) fn memory_only(&self) -> bool {
++        self.memory_only
++    }
+ }
+ 
+ /// Configuration for anti-censorship features: bridges and pluggable transports.
+@@ -769,6 +784,20 @@ impl TorClientConfig {
+         self.storage.keystore()
+     }
+ 
++    /// The state directory for onion services:
++    /// in memory if so configured, or else under `state_dir`.
++    #[cfg(feature = "onion-service-service")]
++    pub(crate) fn state_directory(
++        &self,
++    ) -> StdResult<tor_persist::state_dir::StateDirectory, ErrorDetail> {
++        use tor_persist::state_dir::StateDirectory;
++        if self.storage.memory_only() {
++            return Ok(StateDirectory::new_ephemeral());
++        }
++        let (state_dir, mistrust) = self.state_dir()?;
++        StateDirectory::new(state_dir, mistrust).map_err(ErrorDetail::StateAccess)
++    }
++
+     /// Get the state directory and its corresponding
+     /// [`Mistrust`] configuration.
+     pub(crate) fn state_dir(&self) -> StdResult<(PathBuf, &fs_mistrust::Mistrust), ErrorDetail> {
+diff --git a/crates/arti/src/arti-example-config.toml b/crates/arti/src/arti-example-config.toml
+index 38bcbe3..dddd80b 100644
+--- a/crates/arti/src/arti-example-config.toml
++++ b/crates/arti/src/arti-example-config.toml
+@@ -202,6 +202,10 @@
+ #cache_dir = "${ARTI_CACHE}"
+ #state_dir = "${ARTI_LOCAL_DATA}"
+ 
++# Whether to keep state in memory instead of under state_dir, so that it
++# lasts only while Arti runs.
++#memory_only = false
++
+ # A file in which to store a description of the proxy ports we're listening on.
+ #
+ # This is mostly useful if you've used "auto" in socks_listen, to find out
+-- 
+2.39.5 (Apple Git-154)
+

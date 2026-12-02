@@ -1,0 +1,10 @@
+{
+  "world": "memory",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "Leak { canary: OnionDiscoverySeed, phase: Locked }",
+  "actions": [
+    "Create",
+    "Lock"
+  ]
+}

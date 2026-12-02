@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Remove unused human time serde dependency
+
+Remove the unused humantime-serde dependency. Shared duration configuration
+is provided by tor-config; no circuit-management code changes.
+
+---
+diff --git a/crates/tor-circmgr/Cargo.toml b/crates/tor-circmgr/Cargo.toml
+--- a/crates/tor-circmgr/Cargo.toml
++++ b/crates/tor-circmgr/Cargo.toml
+@@ -81,7 +81,6 @@
+ dyn-clone = "1.0.20"
+ educe = "0.4.23"
+ futures = "0.3.34"
+-humantime-serde = "1.1.1"
+ itertools = "0.15.0"
+ once_cell = "1"
+ oneshot-fused-workaround = { path = "../oneshot-fused-workaround", version = "0.8.0" }

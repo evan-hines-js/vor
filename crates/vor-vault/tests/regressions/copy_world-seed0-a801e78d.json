@@ -1,0 +1,30 @@
+{
+  "world": "copy_world",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "CatchUpStalled { slot: 7 }",
+  "actions": [
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    {
+      "clone": {
+        "slot": 1
+      }
+    },
+    {
+      "clone": {
+        "slot": 3
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 1,
+        "target": 1
+      }
+    },
+    "heal"
+  ]
+}

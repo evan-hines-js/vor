@@ -1,0 +1,33 @@
+{
+  "world": "copy_world",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "NotAtomic { slot: 0, point: PruneRecordInsert }",
+  "actions": [
+    {
+      "write": {
+        "slot": 0,
+        "key": 1,
+        "value": 168
+      }
+    },
+    {
+      "limit_versions": {
+        "limit": 1
+      }
+    },
+    {
+      "fault": {
+        "slot": 0,
+        "point": "prune_record_insert",
+        "abort": true,
+        "op": {
+          "write": {
+            "key": 1,
+            "value": 70
+          }
+        }
+      }
+    }
+  ]
+}

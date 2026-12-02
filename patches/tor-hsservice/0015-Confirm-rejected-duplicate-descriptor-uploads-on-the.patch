@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Confirm rejected duplicate descriptor uploads on their
+
+---
+ crates/tor-hsservice/src/publish/reactor.rs | 165 ++++++++++++++++----
+ 1 file changed, 138 insertions(+), 27 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 2982342..38a2d9c 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -712,6 +712,54 @@ impl TimePeriodContext {
+     }
+ }
+ 
++/// Send an upload and, after a rejection, check whether its exact bytes are
++/// already stored. An acknowledgement can be lost after the directory commits.
++/// Verification stays on the same directory circuit and within the existing
++/// per-attempt timeout; a rejection alone never counts as success.
++async fn upload_to_directory<R: Runtime, T: MockableDirTunnel>(
++    runtime: &R,
++    tunnel: &T,
++    hsdesc: Arc<str>,
++    blind_id: HsBlindId,
++) -> Result<(), UploadError> {
++    let request = HsDescUploadRequest::new(hsdesc.clone());
++    let source = tunnel.source_info()
++        .map_err(into_internal!("Couldn't get SourceInfo for circuit"))?;
++    let mut stream = tunnel.begin_dir_stream().await.map_err(UploadError::Stream)?;
++    let result = send_request(runtime, &request, &mut stream, source).await
++        .map_err(upload_request_error)
++        .and_then(|response| response.into_output_string().map_err(UploadError::from));
++    if result.as_ref().is_err_and(|error| error.needs_new_descriptor()) {
++        drop(stream);
++        let confirmed = async {
++            let mut request = tor_dirclient::request::HsDescDownloadRequest::new(blind_id);
++            request.set_max_len(hsdesc.len());
++            let source = tunnel.source_info()
++                .map_err(into_internal!("Couldn't get SourceInfo for circuit"))?;
++            let mut stream = tunnel.begin_dir_stream().await.map_err(UploadError::Stream)?;
++            let stored = send_request(runtime, &request, &mut stream, source).await
++                .map_err(upload_request_error)?.into_output_string()?;
++            Ok::<_, UploadError>(stored == hsdesc.as_ref())
++        }.await;
++        if matches!(confirmed, Ok(true)) {
++            debug!("confirmed stored descriptor after rejected duplicate upload");
++            return Ok(());
++        }
++    }
++    result.map(|_| ())
++}
++
++/// Preserve the upload error boundary for both the write and its read-back.
++fn upload_request_error(error: DirClientError) -> UploadError {
++    match error {
++        DirClientError::RequestFailed(error) => error.into(),
++        DirClientError::CircMgr(error) => into_internal!(
++            "tor-dirclient complains about circmgr going wrong but we gave it a stream"
++        )(error).into(),
++        error => into_internal!("unexpected error")(error).into(),
++    }
++}
++
+ /// An error that occurs while trying to upload a descriptor.
+ #[derive(Clone, Debug, thiserror::Error)]
+ #[non_exhaustive]
+@@ -1677,6 +1725,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         let time_period = params.time_period();
+         trace!(time_period=?time_period, "uploading descriptor to all HSDirs for this time period");
+ 
++        let blind_key = read_blind_id_keypair(&imm.keymgr, &imm.nickname, time_period)?
++            .ok_or_else(|| internal!("offline hsid mode not supported"))?;
++        let blind_id: HsBlindId = HsBlindIdKey::from(&blind_key).into();
++
+         let hsdir_count = hs_dirs.len();
+ 
+         /// An error returned from an upload future.
+@@ -1747,6 +1799,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ 
+                         Self::upload_descriptor_with_retries(
+                             desc,
++                            blind_id,
+                             &netdir,
+                             &hsdir,
+                             &ed_id,
+@@ -1937,12 +1990,11 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+     /// This function does not handle timeouts.
+     async fn upload_descriptor(
+         hsdesc: Arc<str>,
++        blind_id: HsBlindId,
+         netdir: &Arc<NetDir>,
+         hsdir: &Relay<'_>,
+         imm: Arc<Immutable<R, M>>,
+     ) -> Result<(), UploadError> {
+-        let request = HsDescUploadRequest::new(hsdesc);
+-
+         trace!(nickname=%imm.nickname, hsdir_id=%hsdir.id(), hsdir_rsa_id=%hsdir.rsa_id(),
+             "starting descriptor upload",
+         );
+@@ -1951,30 +2003,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             .mockable
+             .get_or_launch_hs_dir(netdir, OwnedCircTarget::from_circ_target(hsdir))
+             .await?;
+-        let source: Option<SourceInfo> = tunnel
+-            .source_info()
+-            .map_err(into_internal!("Couldn't get SourceInfo for circuit"))?;
+-
+-        let mut stream = tunnel
+-            .begin_dir_stream()
+-            .await
+-            .map_err(UploadError::Stream)?;
+-
+-        let _response: String = send_request(&imm.runtime, &request, &mut stream, source)
+-            .await
+-            .map_err(|dir_error| -> UploadError {
+-                match dir_error {
+-                    DirClientError::RequestFailed(e) => e.into(),
+-                    DirClientError::CircMgr(e) => into_internal!(
+-                        "tor-dirclient complains about circmgr going wrong but we gave it a stream"
+-                    )(e)
+-                    .into(),
+-                    e => into_internal!("unexpected error")(e).into(),
+-                }
+-            })?
+-            .into_output_string()?; // This returns an error if we received an error response
+-
+-        Ok(())
++        upload_to_directory(&imm.runtime, &tunnel, hsdesc, blind_id).await
+     }
+ 
+     /// Upload a descriptor to the specified HSDir, retrying if appropriate.
+@@ -1989,6 +2018,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+     /// See also [`BackoffSchedule`].
+     async fn upload_descriptor_with_retries(
+         hsdesc: Arc<str>,
++        blind_id: HsBlindId,
+         netdir: &Arc<NetDir>,
+         hsdir: &Relay<'_>,
+         ed_id: &str,
+@@ -2009,7 +2039,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         );
+ 
+         let fallible_op = || async {
+-            let r = Self::upload_descriptor(hsdesc.clone(), netdir, hsdir, Arc::clone(&imm)).await;
++            let r = Self::upload_descriptor(hsdesc.clone(), blind_id, netdir, hsdir, Arc::clone(&imm)).await;
+ 
+             if let Err(e) = &r {
+                 if e.should_report_as_suspicious() {
+@@ -2543,6 +2573,87 @@ mod test {
+     use super::*;
+     use tor_netdir::testnet;
+ 
++    #[derive(Debug)]
++    struct DirectoryReplies {
++        replies: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
++        requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
++    }
++
++    struct DirectoryStream {
++        reply: futures::io::Cursor<Vec<u8>>,
++        requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
++        slot: usize,
++    }
++
++    #[async_trait]
++    impl MockableDirTunnel for DirectoryReplies {
++        type DataStream = DirectoryStream;
++        async fn begin_dir_stream(&self) -> Result<Self::DataStream, tor_circmgr::Error> {
++            let reply = self.replies.lock().unwrap().pop_front().expect("unexpected directory request");
++            let mut requests = self.requests.lock().unwrap();
++            let slot = requests.len();
++            requests.push(Vec::new());
++            Ok(DirectoryStream { reply: futures::io::Cursor::new(reply),
++                requests: self.requests.clone(), slot })
++        }
++        fn source_info(&self) -> tor_proto::Result<Option<SourceInfo>> { Ok(None) }
++    }
++
++    impl AsyncRead for DirectoryStream {
++        fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>,
++                     buf: &mut [u8]) -> std::task::Poll<std::io::Result<usize>> {
++            std::pin::Pin::new(&mut self.reply).poll_read(cx, buf)
++        }
++    }
++    impl AsyncWrite for DirectoryStream {
++        fn poll_write(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>,
++                      buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
++            self.requests.lock().unwrap()[self.slot].extend_from_slice(buf);
++            std::task::Poll::Ready(Ok(buf.len()))
++        }
++        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>)
++            -> std::task::Poll<std::io::Result<()>> { std::task::Poll::Ready(Ok(())) }
++        fn poll_close(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>)
++            -> std::task::Poll<std::io::Result<()>> { std::task::Poll::Ready(Ok(())) }
++    }
++
++    #[test]
++    fn rejected_upload_is_confirmed_only_by_identical_stored_bytes() {
++        use tor_rtcompat::ToplevelBlockOn;
++        const SENT: &str = "hs-descriptor 3\nrevision-counter 42\nsynthetic signed bytes\n";
++        let response = |body: &str| format!(
++            "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
++        for (readback, expected) in [
++            (response(SENT), true),
++            (response("hs-descriptor 3\nrevision-counter 42\nsynthetic SIGNED bytes\n"), false),
++            ("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(), false),
++            ("HTTP/1.0 200 OK\r\nContent-Length: 100\r\n\r\nshort".into(), false),
++        ] {
++            let runtime = tor_rtmock::MockRuntime::new();
++            runtime.clone().block_on(async {
++                let tunnel = DirectoryReplies {
++                    replies: std::sync::Mutex::new([
++                        Vec::new(), // The acknowledgement was lost after storing SENT.
++                        b"HTTP/1.0 400 Invalid HS descriptor. Rejected.\r\nContent-Length: 0\r\n\r\n".to_vec(),
++                        readback.into_bytes(),
++                    ].into()),
++                    requests: Arc::new(std::sync::Mutex::new(Vec::new())),
++                };
++                let first = upload_to_directory(&runtime, &tunnel, Arc::from(SENT),
++                                                HsBlindId::from([7; 32])).await;
++                assert!(first.is_err(), "a lost response alone cannot establish publication");
++                let result = upload_to_directory(&runtime, &tunnel, Arc::from(SENT),
++                                                 HsBlindId::from([7; 32])).await;
++                assert_eq!(result.is_ok(), expected,
++                    "a duplicate rejection is success only after exact byte confirmation");
++                let requests = tunnel.requests.lock().unwrap();
++                assert_eq!(requests.len(), 3, "verify on the existing directory circuit");
++                assert!(requests[0].starts_with(b"POST /tor/hs/3/publish "));
++                assert!(requests[2].starts_with(b"GET /tor/hs/3/"));
++            });
++        }
++    }
++
+     /// Create a `TimePeriodContext` from the specified upload results.
+     fn create_time_period_ctx(
+         params: &HsDirParams,

@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Fri, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arti-client: keep the directory cache in memory with
+ storage.memory_only
+
+With storage.memory_only set, the client's directory store is opened
+with DirMgrConfig::cache_in_memory, so nothing is written under
+cache_dir and each start downloads a fresh directory.
+---
+ crates/arti-client/src/client.rs | 19 +++++++++++++++++++
+ crates/arti-client/src/config.rs |  7 +++++--
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+index 83c715b..db6afa3 100644
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -2875,6 +2875,25 @@ mod test {
+         });
+     }
+ 
++    #[test]
++    fn memory_only_keeps_the_directory_cache_in_memory() {
++        tor_rtcompat::test_with_one_runtime!(|rt| async {
++            let top = tempfile::tempdir().unwrap();
++            let cache_dir = top.path().join("cache");
++            let mut builder =
++                TorClientConfigBuilder::from_directories(top.path().join("state"), &cache_dir);
++            builder.storage().memory_only(true);
++            let cfg = builder.build().unwrap();
++            assert!(cfg.dir_mgr_config().unwrap().cache_in_memory);
++            let _client = TorClient::with_runtime(rt)
++                .config(cfg)
++                .bootstrap_behavior(BootstrapBehavior::Manual)
++                .create_unbootstrapped()
++                .unwrap();
++            assert!(!cache_dir.exists());
++        });
++    }
++
+     #[cfg(feature = "onion-service-service")]
+     #[test]
+     fn memory_only_onion_service_state_writes_nothing() {
+diff --git a/crates/arti-client/src/config.rs b/crates/arti-client/src/config.rs
+index c099de4..a79e090 100644
+--- a/crates/arti-client/src/config.rs
++++ b/crates/arti-client/src/config.rs
+@@ -227,11 +227,13 @@ pub struct StorageConfig {
+     ))]
+     permissions: Mistrust,
+ 
+-    /// Keep state in memory instead of under `state_dir`.
++    /// Keep state in memory instead of under `state_dir`, and the directory cache
++    /// in memory instead of under `cache_dir`.
+     ///
+     /// When this is set, onion services keep their state
+     /// (introduction points, replay logs and proof-of-work seeds)
+-    /// in memory, for as long as the client runs.
++    /// in memory, for as long as the client runs,
++    /// and the client downloads a fresh directory each time it starts.
+     /// The keystore is configured separately.
+     ///
+     /// You cannot change this on a running Arti client.
+@@ -755,6 +757,7 @@ impl TorClientConfig {
+             tolerance:           self.directory_tolerance.clone(),
+             cache_dir:           self.storage.expand_cache_dir(&self.path_resolver)?,
+             cache_trust:         self.storage.permissions.clone(),
++            cache_in_memory:     self.storage.memory_only,
+             override_net_params: self.override_net_params.clone(),
+             extensions:          Default::default(),
+         })
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,20 @@
+{
+  "world": "sim_world",
+  "seed": 9,
+  "status": "fixed",
+  "violation": "EvidenceMissing { slot: 5 }",
+  "actions": [
+    {
+      "byzantine": {
+        "slot": 1,
+        "to": 0,
+        "attack": "replay"
+      }
+    },
+    {
+      "clone": {
+        "slot": 0
+      }
+    }
+  ]
+}

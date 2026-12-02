@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Fri, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arti-client: let an embedder keep the client's state in a
+ JSON store
+
+TorClientBuilder::state_store gives the client a tor_persist::JsonStore
+to keep its guards, vanguards and circuit timeouts in, through
+JsonStoreStateMgr, instead of FsStateMgr's files under state_dir. With
+storage.memory_only and no store, that state lives in memory. Either
+way no state.lock is taken; keeping clients from sharing a store is up
+to the caller. With storage.memory_only the client also leaves the
+pluggable-transport state directory uncreated until a managed transport
+is launched. state_dir is still checked for changes on reconfiguration
+(part of #1186).
+---
+ crates/arti-client/src/builder.rs   |  16 +++++
+ crates/arti-client/src/client.rs    | 105 +++++++++++++++++++---------
+ crates/arti-client/src/config.rs    |   6 ++
+ crates/arti-client/src/lib.rs       |   1 +
+ crates/arti-client/src/state_mgr.rs |  92 ++++++++++++++++++++++++
+ 5 files changed, 186 insertions(+), 34 deletions(-)
+ create mode 100644 crates/arti-client/src/state_mgr.rs
+
+diff --git a/crates/arti-client/src/builder.rs b/crates/arti-client/src/builder.rs
+index 264f8af..f1f5742 100644
+--- a/crates/arti-client/src/builder.rs
++++ b/crates/arti-client/src/builder.rs
+@@ -72,6 +72,8 @@ pub struct TorClientBuilder<R: Runtime> {
+     /// Only available when `arti-client` is built with the `dirfilter` and `experimental-api` features.
+     #[cfg(feature = "dirfilter")]
+     dirfilter: tor_dirmgr::filter::FilterConfig,
++    /// If present, where the client keeps its persistent state instead of `state_dir`.
++    state_store: Option<Arc<dyn tor_persist::JsonStore>>,
+ }
+ 
+ /// Longest allowable duration to wait for local resources to be available
+@@ -96,9 +98,22 @@ impl<R: Runtime> TorClientBuilder<R> {
+             local_resource_timeout: None,
+             #[cfg(feature = "dirfilter")]
+             dirfilter: None,
++            state_store: None,
+         }
+     }
+ 
++    /// Keep the client's persistent state (guards, vanguards and circuit timeouts)
++    /// in `store` instead of in files under `state_dir`.
++    ///
++    /// Each kind of state is one JSON document under a fixed key.
++    /// The store is used from the moment the client is created;
++    /// keeping other clients from using the same store at once is up to the caller.
++    /// Without this, a client with `storage.memory_only` keeps this state in memory.
++    pub fn state_store(mut self, store: Arc<dyn tor_persist::JsonStore>) -> Self {
++        self.state_store = Some(store);
++        self
++    }
++
+     /// Set the configuration for the `TorClient` under construction.
+     ///
+     /// If not called, then a compiled-in default configuration will be used.
+@@ -251,6 +266,7 @@ impl<R: Runtime> TorClientBuilder<R> {
+             self.bootstrap_behavior,
+             Arc::clone(&self.dirmgr_builder),
+             dirmgr_extensions,
++            self.state_store.clone(),
+         )
+         .map_err(ErrorDetail::into);
+ 
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+index db6afa3..44bf7fd 100644
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -71,12 +71,7 @@ use tor_geoip::CountryCode;
+ use tor_rtcompat::scheduler::TaskHandle;
+ use tracing::{debug, info, instrument, warn};
+ 
+-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+-use tor_persist::FsStateMgr as UsingStateMgr;
+-
+-// TODO wasm: This is not the right choice, but at least it compiles.
+-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+-use tor_persist::TestingStateMgr as UsingStateMgr;
++use crate::state_mgr::ClientStateMgr;
+ 
+ /// An active client session on the Tor network.
+ ///
+@@ -142,8 +137,11 @@ struct ClientShared<R: Runtime> {
+     /// to subsystems like `dirmgr`, `keymgr`, and `statemgr` during `TorClient` creation.
+     #[cfg(feature = "onion-service-service")]
+     state_directory: StateDirectory,
+-    /// Location on disk where we store persistent data (cooked state manager).
+-    statemgr: UsingStateMgr,
++    /// Where we store persistent data (cooked state manager).
++    statemgr: ClientStateMgr,
++
++    /// The configured `state_dir`, which cannot change on a running client.
++    state_dir: std::path::PathBuf,
+ 
+     /// Whether state is kept in memory (`storage.memory_only`).
+     memory_only: bool,
+@@ -1016,6 +1014,7 @@ impl<R: Runtime> TorClient<R> {
+         autobootstrap: BootstrapBehavior,
+         dirmgr_builder: Arc<dyn crate::builder::DirProviderBuilder<R>>,
+         dirmgr_extensions: tor_dirmgr::config::DirMgrExtensions,
++        state_store: Option<Arc<dyn tor_persist::JsonStore>>,
+     ) -> StdResult<Arc<Self>, ErrorDetail> {
+         if crate::util::running_as_setuid() {
+             return Err(tor_error::bad_api_usage!(
+@@ -1033,7 +1032,8 @@ impl<R: Runtime> TorClient<R> {
+ 
+         let dormant = DormantMode::Normal;
+ 
+-        let statemgr = Self::statemgr_from_config(config)?;
++        let (state_dir, _) = config.state_dir()?;
++        let statemgr = ClientStateMgr::new(config, state_store)?;
+ 
+         // Try to take state ownership early, so we'll know if we have it.
+         // Note that this `try_lock()` may return `Ok` even if we can't acquire the lock.
+@@ -1081,6 +1081,7 @@ impl<R: Runtime> TorClient<R> {
+             memquota,
+             inert_client,
+             statemgr,
++            state_dir,
+             memory_only: config.storage.memory_only(),
+             dirmgr_store,
+             addrcfg: addr_cfg.into(),
+@@ -1103,22 +1104,6 @@ impl<R: Runtime> TorClient<R> {
+         }))
+     }
+ 
+-    /// Construct a state manager from the client configuration.
+-    fn statemgr_from_config(config: &TorClientConfig) -> Result<UsingStateMgr, ErrorDetail> {
+-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+-        {
+-            use tor_persist::FsStateMgr;
+-
+-            let (state_dir, mistrust) = config.state_dir()?;
+-            FsStateMgr::from_path_and_mistrust(state_dir, mistrust)
+-                .map_err(ErrorDetail::StateMgrSetup)
+-        }
+-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+-        {
+-            unimplemented!()
+-        }
+-    }
+-
+     /// Bootstrap a connection to the Tor network, with a client created by `create_unbootstrapped`.
+     ///
+     /// Returns once there is enough directory material to connect safely over the Tor network.
+@@ -1209,7 +1194,11 @@ impl<R: Runtime> RunningInner<R> {
+         #[cfg(feature = "pt-client")]
+         let pt_mgr = {
+             let pt_state_dir = state_dir.as_path().join("pt_state");
+-            config.storage.permissions().make_directory(&pt_state_dir)?;
++            // With memory_only, nothing is created until a managed
++            // transport is launched, which gets its own subdirectory.
++            if !config.storage.memory_only() {
++                config.storage.permissions().make_directory(&pt_state_dir)?;
++            }
+ 
+             let mgr = Arc::new(tor_ptmgr::PtMgr::new(
+                 config.bridges.transports.clone(),
+@@ -2551,14 +2540,8 @@ impl<R: Runtime> ClientShared<R> {
+             .expand_state_dir(&self.path_resolver)
+             .map_err(wrap_err)?;
+ 
+-        // TODO wasm: This ins't really how things should be long term,
+-        // but once we have a more generic notion of configuring storage
+-        // we can change this to comply with it.
+-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+-        {
+-            if state_cfg != self.statemgr.path() {
+-                how.cannot_change("storage.state_dir").map_err(wrap_err)?;
+-            }
++        if state_cfg != self.state_dir {
++            how.cannot_change("storage.state_dir").map_err(wrap_err)?;
+         }
+         if new_config.storage.memory_only() != self.memory_only {
+             how.cannot_change("storage.memory_only").map_err(wrap_err)?;
+@@ -2894,6 +2877,60 @@ mod test {
+         });
+     }
+ 
++    #[cfg(feature = "ephemeral-keystore")]
++    #[test]
++    fn memory_only_client_writes_nothing() {
++        tor_rtcompat::test_with_one_runtime!(|rt| async {
++            let top = tempfile::tempdir().unwrap();
++            let mut builder = TorClientConfigBuilder::from_directories(
++                top.path().join("state"),
++                top.path().join("cache"),
++            );
++            builder.storage().memory_only(true);
++            builder
++                .storage()
++                .keystore()
++                .primary()
++                .kind(tor_config::ExplicitOrAuto::Explicit(ArtiKeystoreKind::Ephemeral));
++            let client = TorClient::with_runtime(rt)
++                .config(builder.build().unwrap())
++                .bootstrap_behavior(BootstrapBehavior::Manual)
++                .create_unbootstrapped()
++                .unwrap();
++            assert!(client.client.statemgr.can_store());
++            assert_eq!(std::fs::read_dir(top.path()).unwrap().count(), 0);
++        });
++    }
++
++    #[test]
++    fn a_state_store_holds_the_clients_state() {
++        tor_rtcompat::test_with_one_runtime!(|rt| async {
++            let store = Arc::new(tor_persist::MemoryJsonStore::default());
++            tor_persist::JsonStore::store(&*store, "guards", "[7]".to_owned()).unwrap();
++            let top = tempfile::tempdir().unwrap();
++            let cfg = TorClientConfigBuilder::from_directories(
++                top.path().join("state"),
++                top.path().join("cache"),
++            )
++            .build()
++            .unwrap();
++            let client = TorClient::with_runtime(rt)
++                .config(cfg)
++                .bootstrap_behavior(BootstrapBehavior::Manual)
++                .state_store(store.clone())
++                .create_unbootstrapped()
++                .unwrap();
++            let statemgr = &client.client.statemgr;
++            assert_eq!(statemgr.load::<Vec<u8>>("guards").unwrap(), Some(vec![7]));
++            statemgr.store("guards", &vec![8_u8]).unwrap();
++            assert_eq!(
++                tor_persist::JsonStore::load(&*store, "guards").unwrap().as_deref(),
++                Some("[8]")
++            );
++            assert!(!top.path().join("state").join("state").exists());
++        });
++    }
++
+     #[cfg(feature = "onion-service-service")]
+     #[test]
+     fn memory_only_onion_service_state_writes_nothing() {
+diff --git a/crates/arti-client/src/config.rs b/crates/arti-client/src/config.rs
+index a79e090..91faec8 100644
+--- a/crates/arti-client/src/config.rs
++++ b/crates/arti-client/src/config.rs
+@@ -234,6 +234,12 @@ pub struct StorageConfig {
+     /// (introduction points, replay logs and proof-of-work seeds)
+     /// in memory, for as long as the client runs,
+     /// and the client downloads a fresh directory each time it starts.
++    /// Guards, vanguards and circuit timeouts are kept in memory too,
++    /// unless the client was given a
++    /// [`state_store`](crate::TorClientBuilder::state_store).
++    /// No lock file is taken; keeping two clients from sharing state is up to the caller.
++    /// Pluggable transports get their state directory under `state_dir`
++    /// only when one is launched.
+     /// The keystore is configured separately.
+     ///
+     /// You cannot change this on a running Arti client.
+diff --git a/crates/arti-client/src/lib.rs b/crates/arti-client/src/lib.rs
+index e6a34ea..8dc2d97 100644
+--- a/crates/arti-client/src/lib.rs
++++ b/crates/arti-client/src/lib.rs
+@@ -57,6 +57,7 @@ mod builder;
+ mod client;
+ mod protostatus;
+ mod release_date;
++mod state_mgr;
+ #[cfg(feature = "rpc")]
+ pub mod rpc;
+ mod util;
+diff --git a/crates/arti-client/src/state_mgr.rs b/crates/arti-client/src/state_mgr.rs
+new file mode 100644
+index 0000000..235ee0d
+--- /dev/null
++++ b/crates/arti-client/src/state_mgr.rs
+@@ -0,0 +1,92 @@
++//! The state manager a [`TorClient`](crate::TorClient) keeps its persistent state in.
++
++use std::sync::Arc;
++
++use futures::future::Either;
++use serde::{Serialize, de::DeserializeOwned};
++use tor_persist::{JsonStore, JsonStoreStateMgr, LockStatus, StateMgr};
++
++use crate::config::TorClientConfig;
++use crate::err::ErrorDetail;
++
++/// Where a client keeps its persistent state (guards, vanguards, circuit timeouts)
++#[derive(Clone, Debug)]
++pub(crate) enum ClientStateMgr {
++    /// Files under `state_dir`
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    Fs(tor_persist::FsStateMgr),
++    /// A JSON store: the embedder's, or memory with `storage.memory_only`
++    Store(JsonStoreStateMgr),
++}
++
++impl ClientStateMgr {
++    /// The state manager for `config`, in `store` if the embedder supplied one
++    pub(crate) fn new(
++        config: &TorClientConfig,
++        store: Option<Arc<dyn JsonStore>>,
++    ) -> Result<Self, ErrorDetail> {
++        if let Some(store) = store {
++            return Ok(ClientStateMgr::Store(JsonStoreStateMgr::new(store)));
++        }
++        if config.storage.memory_only() {
++            return Ok(ClientStateMgr::Store(JsonStoreStateMgr::new_in_memory()));
++        }
++        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++        {
++            let (state_dir, mistrust) = config.state_dir()?;
++            tor_persist::FsStateMgr::from_path_and_mistrust(state_dir, mistrust)
++                .map(ClientStateMgr::Fs)
++                .map_err(ErrorDetail::StateMgrSetup)
++        }
++        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++        {
++            unimplemented!()
++        }
++    }
++
++    /// Return a future that resolves once this state manager is dropped
++    pub(crate) fn wait_for_unlock(
++        &self,
++    ) -> impl futures::Future<Output = ()> + Send + Sync + 'static + use<> {
++        match self {
++            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++            ClientStateMgr::Fs(mgr) => Either::Left(mgr.wait_for_unlock()),
++            ClientStateMgr::Store(mgr) => Either::Right(mgr.wait_for_unlock()),
++        }
++    }
++}
++
++/// Call `$method` on whichever state manager `$self` holds
++macro_rules! delegate {
++    ($self:ident . $method:ident ( $($arg:expr),* )) => {
++        match $self {
++            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++            ClientStateMgr::Fs(mgr) => mgr.$method($($arg),*),
++            ClientStateMgr::Store(mgr) => mgr.$method($($arg),*),
++        }
++    };
++}
++
++impl StateMgr for ClientStateMgr {
++    fn load<D>(&self, key: &str) -> Result<Option<D>, tor_persist::Error>
++    where
++        D: DeserializeOwned,
++    {
++        delegate!(self.load(key))
++    }
++    fn store<S>(&self, key: &str, val: &S) -> Result<(), tor_persist::Error>
++    where
++        S: Serialize,
++    {
++        delegate!(self.store(key, val))
++    }
++    fn can_store(&self) -> bool {
++        delegate!(self.can_store())
++    }
++    fn try_lock(&self) -> Result<LockStatus, tor_persist::Error> {
++        delegate!(self.try_lock())
++    }
++    fn unlock(&self) -> Result<(), tor_persist::Error> {
++        delegate!(self.unlock())
++    }
++}
+-- 
+2.39.5 (Apple Git-154)
+

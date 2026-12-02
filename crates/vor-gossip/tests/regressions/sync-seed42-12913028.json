@@ -1,0 +1,25 @@
+{
+  "world": "sync",
+  "seed": 42,
+  "status": "fixed",
+  "violation": "SentToRemoved { sender: 3, removed: 4 }",
+  "actions": [
+    "Join",
+    {
+      "Advance": {
+        "seconds": 101
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 65
+      }
+    },
+    {
+      "Remove": {
+        "device": 4
+      }
+    },
+    "Settle"
+  ]
+}

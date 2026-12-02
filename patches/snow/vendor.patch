@@ -1,0 +1,189 @@
+diff --git a/.github/dependabot.yml b/.github/dependabot.yml
+deleted file mode 100644
+index 219c13acb04bce64ef509b06dc44671a50d38565..0000000000000000000000000000000000000000
+--- a/.github/dependabot.yml
++++ /dev/null
+@@ -1,6 +0,0 @@
+-version: 2
+-updates:
+-  - package-ecosystem: "cargo"
+-    directory: "/"
+-    schedule:
+-      interval: "daily"
+diff --git a/.github/workflows/rust.yml b/.github/workflows/rust.yml
+deleted file mode 100644
+index e6354e553f4fdff24c4b985f26247df8256b3c19..0000000000000000000000000000000000000000
+--- a/.github/workflows/rust.yml
++++ /dev/null
+@@ -1,41 +0,0 @@
+-name: CI Tests
+-
+-on:
+-  push:
+-    branches:
+-      - "*"
+-  pull_request:
+-    branches:
+-      - "*"
+-
+-env:
+-  CARGO_TERM_COLOR: always
+-
+-jobs:
+-  ci-tests:
+-    runs-on: ${{ matrix.os }}
+-    strategy:
+-      fail-fast: false
+-      matrix:
+-        os: [ubuntu-latest, macos-latest, windows-latest]
+-        rust: [stable, beta, nightly, 1.85.0]
+-
+-    steps:
+-      - uses: actions/checkout@v4
+-      - uses: dtolnay/rust-toolchain@master
+-        with:
+-          toolchain: ${{ matrix.rust }}
+-          components: clippy
+-      - uses: taiki-e/install-action@nextest
+-      - uses: Swatinem/rust-cache@v2
+-      - name: Install LLVM and Clang
+-        if: startsWith(matrix.os, 'windows')
+-        uses: KyleMayes/install-llvm-action@v2
+-        with:
+-          version: "11.0"
+-          directory: ${{ runner.temp }}/llvm
+-      - name: Set LIBCLANG_PATH
+-        if: startsWith(matrix.os, 'windows')
+-        run: echo "LIBCLANG_PATH=$((gcm clang).source -replace "clang.exe")" >> $env:GITHUB_ENV
+-      - name: Run tests
+-        run: bash ./ci-tests.sh
+diff --git a/.gitignore b/.gitignore
+deleted file mode 100644
+index 17bcb8818365b128c6dc048ffc7fa55ab103fcc3..0000000000000000000000000000000000000000
+--- a/.gitignore
++++ /dev/null
+@@ -1,9 +0,0 @@
+-Cargo.lock
+-.idea/
+-*.iml
+-target/
+-.DS_Store
+-.cargo/
+-vendor/
+-hfuzz_*/
+-.vscode/
+diff --git a/Cargo.toml b/Cargo.toml
+index 7b6d41d55a5fecce2717f736744bcb96c9b90864..efeac152f1fd777a5b7f00f8e61fbef7736a9ee1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -123,6 +123,7 @@ use-xchacha20poly1305 = [
+     "default-resolver",
+ ]
+ vector-tests = []
++zeroize = ["dep:zeroize"]
+ xchachapoly = ["use-xchacha20poly1305"]
+ 
+ [lib]
+@@ -201,6 +202,11 @@ default-features = false
+ version = "2.4"
+ default-features = false
+ 
++[dependencies.zeroize]
++version = "1.8"
++optional = true
++default-features = false
++
+ [dev-dependencies.criterion]
+ version = "0.6"
+ 
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+index bb20150058f476f1700eb2a9e707b9bce26d9cf5..5a23e18551b0624c881a68829eda781bf29551c8 100644
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -36,6 +36,8 @@ ring-accelerated = ["ring-resolver", "default-resolver", "std"]
+ vector-tests = []
+ hfs = []
+ risky-raw-split = []
++# Wipe handshake secrets (chaining key, hash, HKDF and DH outputs) after use.
++zeroize = ["dep:zeroize"]
+ 
+ # Backwards-compatibility aliases
+ pqclean_kyber1024 = ["use-pqcrypto-kyber1024"]
+@@ -69,6 +71,7 @@ travis-ci = { repository = "mcginty/snow", branch = "master" }
+ 
+ [dependencies]
+ subtle = { version = "2.4", default-features = false }
++zeroize = { version = "1.8", default-features = false, optional = true }
+ 
+ # default crypto provider
+ getrandom = { version = "0.3", optional = true }
+diff --git a/ci-tests.sh b/ci-tests.sh
+deleted file mode 100755
+index 3534ce2ca59ea85d185b98f5ef1022cf20a1a704..0000000000000000000000000000000000000000
+--- a/ci-tests.sh
++++ /dev/null
+@@ -1,26 +0,0 @@
+-#!/usr/bin/env bash
+-set -e
+-TARGET="$([ -n "$1" ] && echo "--target $1" || echo "")"
+-MSRV="$(cargo metadata --no-deps | jq -r .packages[0].rust_version)"
+-RUSTC_VERSION="$(rustc --version | cut -d' ' -f2)"
+-TEST="cargo nextest run"
+-
+-COMMON_FEATURES="use-p256 use-xchacha20poly1305 vector-tests"
+-if ! rustc -vV | grep 'host: .*windows' &> /dev/null; then
+-    COMMON_FEATURES="hfs use-pqcrypto-kyber1024 $COMMON_FEATURES"
+-fi
+-
+-set -x
+-cargo check --benches --tests --examples
+-if [[ "$CI" != "true" || "$RUSTC_VERSION" == "$MSRV" ]]; then
+-    cargo clippy --features "$COMMON_FEATURES" --tests --benches --examples -- -Dwarnings
+-else
+-    echo "skipping cargo clippy on non-MSRV CI run. MSRV: $MSRV, rustc: $RUSTC_VERSION"
+-fi
+-$TEST $TARGET --no-default-features
+-# Custom set of crypto without std
+-$TEST $TARGET --no-default-features --features "default-resolver use-curve25519 use-blake2 use-chacha20poly1305"
+-# Custom set of crypto with std
+-$TEST $TARGET --no-default-features --features "default-resolver use-curve25519 use-sha2 use-chacha20poly1305"
+-$TEST $TARGET --features "ring-resolver $COMMON_FEATURES"
+-$TEST $TARGET --features "ring-accelerated $COMMON_FEATURES"
+diff --git a/clippy.toml b/clippy.toml
+deleted file mode 100644
+index 4972822f1346b3c87586de1f781fc489ba830f74..0000000000000000000000000000000000000000
+--- a/clippy.toml
++++ /dev/null
+@@ -1 +0,0 @@
+-msrv = "1.85.0"
+diff --git a/docs/CNAME b/docs/CNAME
+deleted file mode 100644
+index 59fa67eb42e6543e7eaeefdd79e1eb81f3af7f0f..0000000000000000000000000000000000000000
+--- a/docs/CNAME
++++ /dev/null
+@@ -1 +0,0 @@
+-snow.rs
+diff --git a/docs/index.html b/docs/index.html
+deleted file mode 100644
+index 6d15d0eb6a915685e1e3cf69d352a2515034e7d3..0000000000000000000000000000000000000000
+--- a/docs/index.html
++++ /dev/null
+@@ -1,5 +0,0 @@
+-<html>
+-    <head>
+-	<meta http-equiv="refresh" content="0; url='https://docs.rs/snow/'">
+-    </head>
+-</html>
+diff --git a/rustfmt.toml b/rustfmt.toml
+deleted file mode 100644
+index ec8456186b40fe641af7dfeedd550f87b822774d..0000000000000000000000000000000000000000
+--- a/rustfmt.toml
++++ /dev/null
+@@ -1,7 +0,0 @@
+-indent_style = "Block"
+-use_small_heuristics = "Max"
+-imports_granularity = "Crate"
+-match_block_trailing_comma = true
+-reorder_impl_items = true
+-reorder_imports = true
+-use_field_init_shorthand = true

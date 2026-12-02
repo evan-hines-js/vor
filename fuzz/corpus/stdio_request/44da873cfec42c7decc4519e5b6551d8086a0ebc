@@ -1,0 +1,5 @@
+{"kind":"list"}
+{"kind":"oapn5optfad.onion\",\"noise\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9bd1e7e2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":4,"identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"addre&ss":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg/1iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

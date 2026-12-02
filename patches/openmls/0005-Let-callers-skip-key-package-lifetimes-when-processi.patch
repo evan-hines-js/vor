@@ -1,0 +1,681 @@
+From 05b37899b4aa8973954e21b999d3d1c29e9da27d Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Fri, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Let callers skip key-package lifetimes when processing
+ messages
+
+`MlsGroup::process_message` compares the lifetime of every key package in an
+Add proposal with the receiving member's clock, both while decoding the
+proposal and while validating the commit. A member whose clock lags the
+joiner's `not_before`, or that applies the commit after the key package
+expired, can then never reach the committed epoch. Add
+`MlsGroup::process_message_with_lifetime_policy`, taking a
+`LeafNodeLifetimePolicy` as `StagedWelcome::skip_lifetime_validation` does for
+ratchet trees. `Skip` still requires the lifetime to be present and keeps
+every other check. `process_message` and the public-group paths verify as
+before.
+---
+ Cargo.lock                                    | 20 ++-----------
+ openmls/src/framing/mls_auth_content_in.rs    |  4 ++-
+ openmls/src/framing/mls_content_in.rs         |  7 ++++-
+ openmls/src/framing/validation.rs             |  6 +++-
+ openmls/src/group/mls_group/commit_builder.rs |  4 ++-
+ .../commit_builder/external_commits.rs        |  1 +
+ openmls/src/group/mls_group/creation.rs       |  9 +++++-
+ openmls/src/group/mls_group/processing.rs     | 30 +++++++++++++++++--
+ openmls/src/group/mls_group/staged_commit.rs  | 21 +++++++++----
+ openmls/src/group/public_group/process.rs     | 10 ++++++-
+ .../src/group/public_group/staged_commit.rs   |  7 +++--
+ openmls/src/group/public_group/validation.rs  |  7 ++++-
+ openmls/src/key_packages/key_package_in.rs    | 16 ++++++++--
+ openmls/src/messages/mod.rs                   |  5 ++--
+ openmls/src/messages/proposals_in.rs          | 25 +++++++++++-----
+ .../kats/kat_message_protection.rs            |  1 +
+ 16 files changed, 127 insertions(+), 46 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index aeb4c051a..77663e62a 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1456,8 +1456,6 @@ dependencies = [
+ [[package]]
+ name = "hpke-rs"
+ version = "0.7.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "812de62ab573b876c6c40d7553bae9402ae3bad95b64af06f964388eecb9b7b1"
+ dependencies = [
+  "hpke-rs-crypto",
+  "hpke-rs-libcrux",
+@@ -1473,8 +1471,6 @@ dependencies = [
+ [[package]]
+ name = "hpke-rs-crypto"
+ version = "0.7.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d2c461da2e0c9c93d875b597f0c78214fb0d2d5c57834b2ef2a2fa057fa20e24"
+ dependencies = [
+  "rand",
+  "zeroize",
+@@ -1501,20 +1497,18 @@ dependencies = [
+ [[package]]
+ name = "hpke-rs-rust-crypto"
+ version = "0.7.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3a606ac19851da841862ef5f39d26d6227bfcfb4047417801a66c1f6e6652d71"
+ dependencies = [
+  "aes-gcm",
+  "chacha20poly1305",
+  "hkdf 0.13.0",
+  "hpke-rs-crypto",
+- "k256",
+  "ml-kem",
+  "p256",
+  "p384",
+  "rand",
+  "rand_chacha 0.10.0",
+  "rand_core 0.10.1",
++ "rand_core 0.6.4",
+  "sha2 0.11.0",
+  "subtle",
+  "x-wing",
+@@ -1930,16 +1924,6 @@ dependencies = [
+  "wasm-bindgen",
+ ]
+ 
+-[[package]]
+-name = "k256"
+-version = "0.13.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
+-dependencies = [
+- "cfg-if",
+- "elliptic-curve",
+-]
+-
+ [[package]]
+ name = "keccak"
+ version = "0.2.1"
+@@ -2545,6 +2529,7 @@ dependencies = [
+  "openmls_traits",
+  "pretty_env_logger",
+  "rand",
++ "rand_chacha 0.3.1",
+  "rayon",
+  "serde",
+  "serde_bytes",
+@@ -2704,6 +2689,7 @@ version = "0.6.0"
+ dependencies = [
+  "serde",
+  "tls_codec",
++ "web-time",
+ ]
+ 
+ [[package]]
+diff --git a/openmls/src/framing/mls_auth_content_in.rs b/openmls/src/framing/mls_auth_content_in.rs
+index f95d0f2de..a67289fda 100644
+--- a/openmls/src/framing/mls_auth_content_in.rs
++++ b/openmls/src/framing/mls_auth_content_in.rs
+@@ -16,7 +16,7 @@ use super::{mls_auth_content::*, mls_content_in::*, *};
+ use crate::{
+     ciphersuite::signable::{SignedStruct, Verifiable, VerifiedStruct},
+     credentials::CredentialWithKey,
+-    group::errors::ValidationError,
++    group::{errors::ValidationError, LeafNodeLifetimePolicy},
+     messages::proposals_in::ProposalIn,
+     versions::ProtocolVersion,
+ };
+@@ -51,6 +51,7 @@ impl AuthenticatedContentIn {
+         sender_context: Option<SenderContext>,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<AuthenticatedContent, ValidationError> {
+         Ok(AuthenticatedContent {
+             wire_format: self.wire_format,
+@@ -60,6 +61,7 @@ impl AuthenticatedContentIn {
+                 sender_context,
+                 protocol_version,
+                 clock,
++                lifetimes,
+             )?,
+             auth: self.auth,
+         })
+diff --git a/openmls/src/framing/mls_content_in.rs b/openmls/src/framing/mls_content_in.rs
+index bd2cd83cd..e078673d7 100644
+--- a/openmls/src/framing/mls_content_in.rs
++++ b/openmls/src/framing/mls_content_in.rs
+@@ -5,7 +5,7 @@ use crate::{
+     ciphersuite::signable::Signable,
+     error::LibraryError,
+     framing::SenderContext,
+-    group::{errors::ValidationError, GroupEpoch, GroupId},
++    group::{errors::ValidationError, GroupEpoch, GroupId, LeafNodeLifetimePolicy},
+     messages::{proposals_in::ProposalIn, CommitIn},
+     versions::ProtocolVersion,
+ };
+@@ -64,6 +64,7 @@ impl FramedContentIn {
+         sender_context: Option<SenderContext>,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<FramedContent, ValidationError> {
+         Ok(FramedContent {
+             group_id: self.group_id,
+@@ -76,6 +77,7 @@ impl FramedContentIn {
+                 sender_context,
+                 protocol_version,
+                 clock,
++                lifetimes,
+             )?,
+         })
+     }
+@@ -158,6 +160,7 @@ impl FramedContentBodyIn {
+         sender_context: Option<SenderContext>,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<FramedContentBody, ValidationError> {
+         Ok(match self {
+             FramedContentBodyIn::Application(bytes) => FramedContentBody::Application(bytes),
+@@ -168,6 +171,7 @@ impl FramedContentBodyIn {
+                     sender_context,
+                     protocol_version,
+                     clock,
++                    lifetimes,
+                 )?)
+             }
+             FramedContentBodyIn::Commit(commit_in) => {
+@@ -179,6 +183,7 @@ impl FramedContentBodyIn {
+                     sender_context,
+                     protocol_version,
+                     clock,
++                    lifetimes,
+                 )?))
+             }
+         })
+diff --git a/openmls/src/framing/validation.rs b/openmls/src/framing/validation.rs
+index d692b3f40..501ef5db9 100644
+--- a/openmls/src/framing/validation.rs
++++ b/openmls/src/framing/validation.rs
+@@ -30,7 +30,9 @@ use crate::{
+     ciphersuite::signable::Verifiable,
+     error::LibraryError,
+     extensions::ExternalSendersExtension,
+-    group::{errors::ValidationError, mls_group::staged_commit::StagedCommit},
++    group::{
++        errors::ValidationError, mls_group::staged_commit::StagedCommit, LeafNodeLifetimePolicy,
++    },
+     tree::{secret_tree::PendingRatchetUpdate, sender_ratchet::SenderRatchetConfiguration},
+     versions::ProtocolVersion,
+ };
+@@ -381,6 +383,7 @@ impl UnverifiedMessage {
+         crypto: &impl OpenMlsCrypto,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<VerifiedMessage, ValidationError> {
+         let content: AuthenticatedContentIn = self
+             .verifiable_content
+@@ -394,6 +397,7 @@ impl UnverifiedMessage {
+             self.sender_context,
+             protocol_version,
+             clock,
++            lifetimes,
+         )?;
+         Ok(VerifiedMessage {
+             content,
+diff --git a/openmls/src/group/mls_group/commit_builder.rs b/openmls/src/group/mls_group/commit_builder.rs
+index a99150432..bca3ccb88 100644
+--- a/openmls/src/group/mls_group/commit_builder.rs
++++ b/openmls/src/group/mls_group/commit_builder.rs
+@@ -3,6 +3,8 @@
+ 
+ use std::{borrow::BorrowMut, marker::PhantomData};
+ 
++use crate::group::LeafNodeLifetimePolicy;
++
+ use openmls_traits::{
+     crypto::OpenMlsCrypto, random::OpenMlsRand, signatures::Signer, storage::StorageProvider as _,
+ };
+@@ -796,7 +798,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
+         // ValSem105
+         group
+             .public_group
+-            .validate_add_proposals(&proposal_queue, clock)?;
++            .validate_add_proposals(&proposal_queue, clock, LeafNodeLifetimePolicy::Verify)?;
+         // ValSem106
+         // ValSem109
+         group.public_group.validate_capabilities(&proposal_queue)?;
+diff --git a/openmls/src/group/mls_group/commit_builder/external_commits.rs b/openmls/src/group/mls_group/commit_builder/external_commits.rs
+index e4aa59979..b58819852 100644
+--- a/openmls/src/group/mls_group/commit_builder/external_commits.rs
++++ b/openmls/src/group/mls_group/commit_builder/external_commits.rs
+@@ -247,6 +247,7 @@ impl ExternalCommitBuilder {
+                 provider.crypto(),
+                 ProtocolVersion::default(),
+                 provider.clock(),
++                LeafNodeLifetimePolicy::Verify,
+             )?;
+             let queued_proposal = QueuedProposal::from_authenticated_content(
+                 ciphersuite,
+diff --git a/openmls/src/group/mls_group/creation.rs b/openmls/src/group/mls_group/creation.rs
+index b32e738d4..9313e6d01 100644
+--- a/openmls/src/group/mls_group/creation.rs
++++ b/openmls/src/group/mls_group/creation.rs
+@@ -1044,7 +1044,14 @@ impl MlsGroup {
+         if material.epoch_id != epoch_id {
+             return Err(Error::EpochIdMismatch);
+         }
+-        let staged = group.stage_commit(&content, vec![], vec![], provider, Some(material))?;
++        let staged = group.stage_commit(
++            &content,
++            vec![],
++            vec![],
++            provider,
++            LeafNodeLifetimePolicy::Verify,
++            Some(material),
++        )?;
+         group.merge_staged_commit(provider, staged)?;
+         group.resize_message_secrets_store(join_config.past_epoch_deletion_policy());
+         group
+diff --git a/openmls/src/group/mls_group/processing.rs b/openmls/src/group/mls_group/processing.rs
+index 99e6c7e9e..8204bb63f 100644
+--- a/openmls/src/group/mls_group/processing.rs
++++ b/openmls/src/group/mls_group/processing.rs
+@@ -2,6 +2,8 @@
+ 
+ use std::mem;
+ 
++use crate::group::LeafNodeLifetimePolicy;
++
+ #[cfg(any(not(feature = "virtual-clients-draft"), feature = "test-utils", test))]
+ use errors::CommitToPendingProposalsError;
+ use errors::MergePendingCommitError;
+@@ -257,12 +259,30 @@ impl MlsGroup {
+         &mut self,
+         provider: &Provider,
+         message: impl Into<ProtocolMessage>,
++    ) -> Result<ProcessedMessage, ProcessMessageError<Provider::StorageError>> {
++        self.process_message_with_lifetime_policy(provider, message, LeafNodeLifetimePolicy::Verify)
++    }
++
++    /// Process an incoming message like [`MlsGroup::process_message`], with
++    /// `lifetimes` selecting whether the lifetimes of key packages in Add
++    /// proposals are compared with the provider clock. Every other check is
++    /// unchanged; a key package must still carry a lifetime.
++    ///
++    /// [`LeafNodeLifetimePolicy::Skip`] suits applications whose committer
++    /// already checked each key package's lifetime when admitting it, so that
++    /// a member with a skewed clock, or one that applies the commit after the
++    /// key package expired, still reaches the committed epoch.
++    pub fn process_message_with_lifetime_policy<Provider: OpenMlsProvider>(
++        &mut self,
++        provider: &Provider,
++        message: impl Into<ProtocolMessage>,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<ProcessedMessage, ProcessMessageError<Provider::StorageError>> {
+         match self.unprotect_message(provider, message)? {
+             UnprotectedMessage::Unverified {
+                 message,
+                 ratchet_update,
+-            } => self.process_unverified_message(provider, *message, ratchet_update),
++            } => self.process_unverified_message(provider, *message, ratchet_update, lifetimes),
+             // The content cannot be decrypted and the sender claim is unauthenticated,
+             // so we surface OwnPrivateMessage and skip all further processing.
+             UnprotectedMessage::OwnPrivateMessage {
+@@ -852,6 +872,7 @@ impl MlsGroup {
+         provider: &Provider,
+         unverified_message: UnverifiedMessage,
+         ratchet_update: Option<EpochRatchetUpdate>,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<ProcessedMessage, ProcessMessageError<Provider::StorageError>> {
+         // Checks the following semantic validation:
+         //  - ValSem010
+@@ -863,9 +884,10 @@ impl MlsGroup {
+             provider.crypto(),
+             self.version(),
+             provider.clock(),
++            lifetimes,
+         )?;
+ 
+-        let processed = self.process_verified_message(provider, verified)?;
++        let processed = self.process_verified_message(provider, verified, lifetimes)?;
+ 
+         if let Some(ratchet_update) = ratchet_update {
+             self.apply_ratchet_update(provider, ratchet_update)?;
+@@ -901,6 +923,7 @@ impl MlsGroup {
+         &self,
+         provider: &Provider,
+         verified: VerifiedMessage,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<ProcessedMessage, ProcessMessageError<Provider::StorageError>> {
+         #[cfg_attr(not(feature = "extensions-draft"), allow(unused_mut))]
+         let mut processed = match verified.content.sender() {
+@@ -909,6 +932,7 @@ impl MlsGroup {
+                     provider,
+                     verified.content,
+                     verified.credential,
++                    lifetimes,
+                     #[cfg(feature = "virtual-clients-draft")]
+                     verified.emulator_sender_leaf_index,
+                 )?,
+@@ -932,6 +956,7 @@ impl MlsGroup {
+         provider: &Provider,
+         content: AuthenticatedContent,
+         credential: Credential,
++        lifetimes: LeafNodeLifetimePolicy,
+         #[cfg(feature = "virtual-clients-draft")] emulator_sender_leaf_index: Option<LeafNodeIndex>,
+     ) -> Result<ProcessedMessage, ProcessMessageError<Provider::StorageError>> {
+         let sender = content.sender().clone();
+@@ -1066,6 +1091,7 @@ impl MlsGroup {
+                     old_epoch_keypairs,
+                     leaf_node_keypairs,
+                     provider,
++                    lifetimes,
+                     #[cfg(feature = "virtual-clients-draft")]
+                     vc_commit_material,
+                 )?;
+diff --git a/openmls/src/group/mls_group/staged_commit.rs b/openmls/src/group/mls_group/staged_commit.rs
+index 3afb304f2..0760486d6 100644
+--- a/openmls/src/group/mls_group/staged_commit.rs
++++ b/openmls/src/group/mls_group/staged_commit.rs
+@@ -1,5 +1,7 @@
+ use core::fmt::Debug;
+ 
++use crate::group::LeafNodeLifetimePolicy;
++
+ use openmls_traits::crypto::OpenMlsCrypto;
+ use openmls_traits::storage::StorageProvider as _;
+ use serde::{Deserialize, Serialize};
+@@ -223,13 +225,17 @@ impl MlsGroup {
+         old_epoch_keypairs: Vec<EncryptionKeyPair>,
+         leaf_node_keypairs: Vec<EncryptionKeyPair>,
+         provider: &impl OpenMlsProvider,
++        lifetimes: LeafNodeLifetimePolicy,
+         #[cfg(feature = "virtual-clients-draft")] vc_commit_material: Option<
+             crate::components::vc_derivation_info::VcCommitMaterial,
+         >,
+     ) -> Result<StagedCommit, StageCommitError> {
+-        let (commit, proposal_queue, sender_index) =
+-            self.public_group
+-                .validate_commit(mls_content, provider.crypto(), provider.clock())?;
++        let (commit, proposal_queue, sender_index) = self.public_group.validate_commit(
++            mls_content,
++            provider.crypto(),
++            provider.clock(),
++            lifetimes,
++        )?;
+ 
+         // Create the provisional public group state (including the tree and
+         // group context) and apply proposals.
+@@ -273,9 +279,12 @@ impl MlsGroup {
+             crate::components::vc_derivation_info::VcCommitMaterial,
+         >,
+     ) -> Result<StagedCommit, StageCommitError> {
+-        let (commit, proposal_queue, sender_index) =
+-            self.public_group
+-                .validate_commit(mls_content, provider.crypto(), provider.clock())?;
++        let (commit, proposal_queue, sender_index) = self.public_group.validate_commit(
++            mls_content,
++            provider.crypto(),
++            provider.clock(),
++            LeafNodeLifetimePolicy::Verify,
++        )?;
+ 
+         // Create the provisional public group state (including the tree and
+         // group context) and apply proposals.
+diff --git a/openmls/src/group/public_group/process.rs b/openmls/src/group/public_group/process.rs
+index c236ea9a7..143e0a387 100644
+--- a/openmls/src/group/public_group/process.rs
++++ b/openmls/src/group/public_group/process.rs
+@@ -2,6 +2,8 @@
+ //! public groups.
+ 
+ use openmls_traits::crypto::OpenMlsCrypto;
++
++use crate::group::LeafNodeLifetimePolicy;
+ use tls_codec::Serialize;
+ 
+ use crate::{
+@@ -311,7 +313,13 @@ impl PublicGroup {
+         //  - ValSem246 (as part of ValSem010)
+         //  - https://validation.openmls.tech/#valn1203
+         let verified =
+-            unverified_message.verify(self.ciphersuite(), crypto, self.version(), clock)?;
++            unverified_message.verify(
++                self.ciphersuite(),
++                crypto,
++                self.version(),
++                clock,
++                LeafNodeLifetimePolicy::Verify,
++            )?;
+         let content = verified.content;
+         let credential = verified.credential;
+ 
+diff --git a/openmls/src/group/public_group/staged_commit.rs b/openmls/src/group/public_group/staged_commit.rs
+index 464952a2d..76d7f1be0 100644
+--- a/openmls/src/group/public_group/staged_commit.rs
++++ b/openmls/src/group/public_group/staged_commit.rs
+@@ -51,6 +51,7 @@ impl PublicGroup {
+         mls_content: &'a AuthenticatedContent,
+         crypto: &impl OpenMlsCrypto,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<(&'a Commit, ProposalQueue, LeafNodeIndex), StageCommitError> {
+         let ciphersuite = self.ciphersuite();
+ 
+@@ -174,7 +175,7 @@ impl PublicGroup {
+         // ValSem104
+         self.validate_key_uniqueness(&proposal_queue, Some(commit))?;
+         // ValSem105
+-        self.validate_add_proposals(&proposal_queue, clock)?;
++        self.validate_add_proposals(&proposal_queue, clock, lifetimes)?;
+         // ValSem106
+         // ValSem109
+         self.validate_capabilities(&proposal_queue)?;
+@@ -294,7 +295,7 @@ impl PublicGroup {
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
+     ) -> Result<StagedCommit, StageCommitError> {
+         let (commit, proposal_queue, sender_index) =
+-            self.validate_commit(mls_content, crypto, clock)?;
++            self.validate_commit(mls_content, crypto, clock, LeafNodeLifetimePolicy::Verify)?;
+ 
+         let staged_diff = self.stage_diff(mls_content, &proposal_queue, sender_index, crypto)?;
+         let staged_state = PublicStagedCommitState {
+@@ -321,7 +322,7 @@ impl PublicGroup {
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
+     ) -> Result<StagedCommit, StageCommitError> {
+         let (commit, proposal_queue, sender_index) =
+-            self.validate_commit(mls_content, crypto, clock)?;
++            self.validate_commit(mls_content, crypto, clock, LeafNodeLifetimePolicy::Verify)?;
+ 
+         let staged_diff = self.stage_diff_with_app_data_updates(
+             mls_content,
+diff --git a/openmls/src/group/public_group/validation.rs b/openmls/src/group/public_group/validation.rs
+index e51987787..ad98ae838 100644
+--- a/openmls/src/group/public_group/validation.rs
++++ b/openmls/src/group/public_group/validation.rs
+@@ -373,6 +373,7 @@ impl PublicGroup {
+         &self,
+         proposal_queue: &ProposalQueue,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<(), ProposalValidationError> {
+         let add_proposals = proposal_queue.add_proposals();
+ 
+@@ -403,7 +404,11 @@ impl PublicGroup {
+             }
+ 
+             // https://validation.openmls.tech/#valn0202
+-            self.validate_leaf_node(add_proposal.add_proposal().key_package().leaf_node(), clock)?;
++            self.validate_leaf_node_inner(
++                add_proposal.add_proposal().key_package().leaf_node(),
++                lifetimes,
++                clock,
++            )?;
+         }
+         Ok(())
+     }
+diff --git a/openmls/src/key_packages/key_package_in.rs b/openmls/src/key_packages/key_package_in.rs
+index c2141dc63..1889ab30d 100644
+--- a/openmls/src/key_packages/key_package_in.rs
++++ b/openmls/src/key_packages/key_package_in.rs
+@@ -5,6 +5,7 @@ use crate::{
+     ciphersuite::{signable::*, *},
+     credentials::*,
+     extensions::{AnyObject, Extensions},
++    group::LeafNodeLifetimePolicy,
+     treesync::node::leaf_node::{LeafNodeIn, VerifiableLeafNode},
+     versions::ProtocolVersion,
+ };
+@@ -142,6 +143,7 @@ impl KeyPackageIn {
+             crypto,
+             protocol_version,
+             &openmls_traits::clock::SystemClock,
++            LeafNodeLifetimePolicy::Verify,
+         )
+     }
+ 
+@@ -151,14 +153,22 @@ impl KeyPackageIn {
+         provider: &impl openmls_traits::OpenMlsProvider,
+         protocol_version: ProtocolVersion,
+     ) -> Result<KeyPackage, KeyPackageVerifyError> {
+-        self.validate_with_clock(provider.crypto(), protocol_version, provider.clock())
++        self.validate_with_clock(
++            provider.crypto(),
++            protocol_version,
++            provider.clock(),
++            LeafNodeLifetimePolicy::Verify,
++        )
+     }
+ 
++    /// With [`LeafNodeLifetimePolicy::Skip`] the lifetime must be present but
++    /// is not compared with the clock.
+     pub(crate) fn validate_with_clock(
+         self,
+         crypto: &impl OpenMlsCrypto,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<KeyPackage, KeyPackageVerifyError> {
+         // We first need to verify the LeafNode inside the KeyPackage
+         let leaf_node = self.payload.leaf_node.clone().into_verifiable_leaf_node();
+@@ -215,7 +225,9 @@ impl KeyPackageIn {
+ 
+         // Ensure validity of the life time extension in the leaf node.
+         if let Some(life_time) = key_package.payload.leaf_node.life_time() {
+-            life_time.validate_with_clock(clock)?;
++            if matches!(lifetimes, LeafNodeLifetimePolicy::Verify) {
++                life_time.validate_with_clock(clock)?;
++            }
+         } else {
+             // This assumes that we only verify key packages with leaf nodes
+             // that were created for the key package.
+diff --git a/openmls/src/messages/mod.rs b/openmls/src/messages/mod.rs
+index 14a1cfef5..5d095d6ae 100644
+--- a/openmls/src/messages/mod.rs
++++ b/openmls/src/messages/mod.rs
+@@ -19,7 +19,7 @@ use crate::{
+     credentials::CredentialWithKey,
+     error::LibraryError,
+     framing::SenderContext,
+-    group::errors::ValidationError,
++    group::{errors::ValidationError, LeafNodeLifetimePolicy},
+     schedule::{psk::PreSharedKeyId, JoinerSecret},
+     treesync::{
+         node::{
+@@ -238,11 +238,12 @@ impl CommitIn {
+         sender_context: SenderContext,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<Commit, ValidationError> {
+         let proposals = self
+             .proposals
+             .into_iter()
+-            .map(|p| p.validate(crypto, ciphersuite, protocol_version, clock))
++            .map(|p| p.validate(crypto, ciphersuite, protocol_version, clock, lifetimes))
+             .collect::<Result<Vec<_>, _>>()?;
+ 
+         let path = if let Some(path) = self.path {
+diff --git a/openmls/src/messages/proposals_in.rs b/openmls/src/messages/proposals_in.rs
+index 22ea02711..7831f9617 100644
+--- a/openmls/src/messages/proposals_in.rs
++++ b/openmls/src/messages/proposals_in.rs
+@@ -7,7 +7,7 @@ use crate::{
+     credentials::CredentialWithKey,
+     extensions::{AnyObject, Extensions},
+     framing::SenderContext,
+-    group::errors::ValidationError,
++    group::{errors::ValidationError, LeafNodeLifetimePolicy},
+     key_packages::*,
+     prelude::InvalidExtensionError,
+     treesync::node::leaf_node::{LeafNodeIn, TreePosition, VerifiableLeafNode},
+@@ -105,12 +105,14 @@ impl ProposalIn {
+         sender_context: Option<SenderContext>,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<Proposal, ValidationError> {
+         Ok(match self {
+             ProposalIn::Add(add) => Proposal::Add(Box::new(add.validate(
+                 crypto,
+                 protocol_version,
+                 clock,
++                lifetimes,
+                 ciphersuite,
+             )?)),
+             ProposalIn::Update(update) => {
+@@ -175,11 +177,12 @@ impl AddProposalIn {
+         crypto: &impl OpenMlsCrypto,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+         ciphersuite: Ciphersuite,
+     ) -> Result<AddProposal, ValidationError> {
+-        let key_package = self
+-            .key_package
+-            .validate_with_clock(crypto, protocol_version, clock)?;
++        let key_package =
++            self.key_package
++                .validate_with_clock(crypto, protocol_version, clock, lifetimes)?;
+         // Verify that the ciphersuite is valid
+         if key_package.ciphersuite() != ciphersuite {
+             return Err(ValidationError::InvalidAddProposalCiphersuite);
+@@ -278,11 +281,19 @@ impl ProposalOrRefIn {
+         ciphersuite: Ciphersuite,
+         protocol_version: ProtocolVersion,
+         clock: &dyn openmls_traits::clock::OpenMlsClock,
++        lifetimes: LeafNodeLifetimePolicy,
+     ) -> Result<ProposalOrRef, ValidationError> {
+         Ok(match self {
+-            ProposalOrRefIn::Proposal(proposal_in) => ProposalOrRef::Proposal(Box::new(
+-                proposal_in.validate(crypto, ciphersuite, None, protocol_version, clock)?,
+-            )),
++            ProposalOrRefIn::Proposal(proposal_in) => {
++                ProposalOrRef::Proposal(Box::new(proposal_in.validate(
++                    crypto,
++                    ciphersuite,
++                    None,
++                    protocol_version,
++                    clock,
++                    lifetimes,
++                )?))
++            }
+             ProposalOrRefIn::Reference(reference) => ProposalOrRef::Reference(reference),
+         })
+     }
+diff --git a/openmls/src/tree/tests_and_kats/kats/kat_message_protection.rs b/openmls/src/tree/tests_and_kats/kats/kat_message_protection.rs
+index 823e7cab4..0637db239 100644
+--- a/openmls/src/tree/tests_and_kats/kats/kat_message_protection.rs
++++ b/openmls/src/tree/tests_and_kats/kats/kat_message_protection.rs
+@@ -378,6 +378,7 @@ pub fn run_test_vector(
+                     provider.crypto(),
+                     ProtocolVersion::Mls10,
+                     provider.clock(),
++                    LeafNodeLifetimePolicy::Verify,
+                 )
+                 .unwrap()
+                 .content;
+-- 
+2.39.5 (Apple Git-154)
+

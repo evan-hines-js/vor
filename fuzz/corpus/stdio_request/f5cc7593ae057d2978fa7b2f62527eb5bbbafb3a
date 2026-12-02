@@ -1,0 +1,3 @@
+{"ÿÿÿÿÿÿÿÿ18a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5lehg1iuvmyd.onion","kind":"onion","pozt":18083},"password":"pw","username":"osner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","br

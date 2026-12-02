@@ -1,0 +1,32 @@
+[package]
+license.workspace = true
+name = "vor-core"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A version any device signs for any key, as a modified client could encode
+# it, for tests that show it is refused.
+test-utils = []
+
+[dependencies]
+vor-ids = { workspace = true }
+vor-keys = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+borsh = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+unicode-normalization = "0.1"
+zeroize = { workspace = true }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }
+proptest = { workspace = true }
+serde_json = "1"
+vor-test-fixtures = { workspace = true }
+vor-core = { path = ".", features = ["test-utils"] }

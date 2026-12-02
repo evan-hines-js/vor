@@ -1,0 +1,43 @@
+[package]
+license.workspace = true
+name = "vor-forensics"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+# The workspace lints, except that unsafe code is denied instead of
+# forbidden: a test of `process.rs` maps memory directly to plant a canary
+# in it, and allows it there.
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vor_loom)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[dependencies]
+aho-corasick = "1.1"
+data-encoding = "2.11"
+serde_json = "1"
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["param", "process", "thread"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustix = { version = "1.1", features = ["process"] }
+tempfile = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hex = { workspace = true }
+rand = { workspace = true }
+rand_chacha = "0.10"
+rustix = { version = "1.1", features = ["fs", "mm"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+vor-ids = { workspace = true }
+vor-keys = { workspace = true, features = ["test-utils"] }
+vor-sim = { workspace = true }
+vor-vault = { workspace = true, features = ["test-utils"] }

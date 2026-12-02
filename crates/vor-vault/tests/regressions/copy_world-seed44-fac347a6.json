@@ -1,0 +1,29 @@
+{
+  "world": "copy_world",
+  "seed": 44,
+  "status": "fixed",
+  "violation": "FalseAccusation { slot: 2 }",
+  "actions": [
+    {
+      "unrecorded_edit": {
+        "holder": 2,
+        "writer": 3,
+        "key": 1
+      }
+    },
+    {
+      "unrecorded_edit": {
+        "holder": 3,
+        "writer": 1,
+        "key": 1
+      }
+    },
+    {
+      "backdate": {
+        "removed": 1,
+        "colluder": 3,
+        "key": 2
+      }
+    }
+  ]
+}

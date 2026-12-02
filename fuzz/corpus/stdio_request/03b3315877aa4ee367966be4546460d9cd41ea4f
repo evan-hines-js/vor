@@ -1,0 +1,6 @@
+{"kind":"list"}
+{"kind":"open","passc0857523f7fdb7063527b42bd9681a1700086400,\"signature\":\"6ac69ddc1179951bbe65assword":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"passigure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"k070707070707070707afef0a92d0e40afd8fe68b80ea3ebfc89fabc2b965f5ed6a3ff5b50f8296ecfd0452d38bbb6dca3bd6d04394597e336647e":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

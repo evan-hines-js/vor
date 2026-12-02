@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use Jiff for duration diagnostics
+
+Use maintained Jiff formatting for duration diagnostics.
+Migrate timestamp fixtures without changing validity or rate-limiting logic.
+
+---
+diff --git a/crates/tor-log-ratelim/src/logstate.rs b/crates/tor-log-ratelim/src/logstate.rs
+--- a/crates/tor-log-ratelim/src/logstate.rs
++++ b/crates/tor-log-ratelim/src/logstate.rs
+@@ -92,7 +92,7 @@
+             " (problem occurred {}/{} times in the last {})",
+             self.0.n_fail,
+             n_total,
+-            humantime::format_duration(self.1)
++            jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&self.1)
+         )?;
+         if let Some(msg) = self.0.error_message.as_ref() {
+             write!(f, ": {}", msg)?;
+@@ -113,7 +113,7 @@
+             f,
+             " (problem occurred 0/{} times in the last {})",
+             self.0.n_ok,
+-            humantime::format_duration(self.1)
++            jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(&self.1)
+         )?;
+         Ok(())
+     }
+diff --git a/crates/tor-log-ratelim/Cargo.toml b/crates/tor-log-ratelim/Cargo.toml
+--- a/crates/tor-log-ratelim/Cargo.toml
++++ b/crates/tor-log-ratelim/Cargo.toml
+@@ -19,7 +19,7 @@
+ [dependencies]
+
+ futures = "0.3.34"
+-humantime = "2"
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ thiserror = "2"
+ tor-error = { path = "../tor-error", version = "0.48.0" }
+ tor-rtcompat = { path = "../tor-rtcompat", version = "0.48.0" }

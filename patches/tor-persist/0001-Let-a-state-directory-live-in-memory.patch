@@ -1,0 +1,1083 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Thu, 12 Nov 2026 00:00:00 +0000
+Subject: [PATCH] tor-persist: let a state directory live in memory
+
+StateDirectory::new_ephemeral keeps every instance's storage items, lock
+and modification time in process memory, shared by the directory's
+clones, and writes nothing to the filesystem. Purging and expiry work as
+on disk. An in-memory instance has no raw subdirectories:
+InstanceStateHandle::raw_subdir now returns None for it, so each caller
+decides what to keep in memory instead (part of #1186).
+---
+ crates/tor-persist/src/err.rs              |  18 +
+ crates/tor-persist/src/state_dir.rs        | 535 +++++++++++++++++----
+ crates/tor-persist/src/state_dir/memory.rs | 189 ++++++++
+ 3 files changed, 659 insertions(+), 83 deletions(-)
+ create mode 100644 crates/tor-persist/src/state_dir/memory.rs
+
+diff --git a/crates/tor-persist/src/err.rs b/crates/tor-persist/src/err.rs
+index e50eb4b..aeeb95b 100644
+--- a/crates/tor-persist/src/err.rs
++++ b/crates/tor-persist/src/err.rs
+@@ -52,6 +52,24 @@ pub(crate) enum Resource {
+         /// The instance's identity
+         identity: String,
+     },
++    /// An instance state held in memory
++    #[display("instance {:?}/{:?} in memory", kind, identity)]
++    InstanceMemory {
++        /// The instance's kind
++        kind: String,
++        /// The instance's identity
++        identity: String,
++    },
++    /// A stored item of an instance state held in memory
++    #[display("{:?} of instance {:?}/{:?} in memory", key, kind, identity)]
++    MemoryItem {
++        /// The instance's kind
++        kind: String,
++        /// The instance's identity
++        identity: String,
++        /// The item's key
++        key: String,
++    },
+ }
+ 
+ /// An action that we were trying to perform when an error occurred.
+diff --git a/crates/tor-persist/src/state_dir.rs b/crates/tor-persist/src/state_dir.rs
+index f4b2a2a..0fd1ec6 100644
+--- a/crates/tor-persist/src/state_dir.rs
++++ b/crates/tor-persist/src/state_dir.rs
+@@ -20,6 +20,11 @@
+ //!    Platform support would be done in the future with `#[cfg]`.
+ //!    Testing is done by temporary directories (as currently with `tor_persist`).
+ //!
++//!  * A state directory can instead be held entirely in memory
++//!    ([`StateDirectory::new_ephemeral`]), for programs that must leave no state on disk.
++//!    Such state lasts only as long as the `StateDirectory` and its clones,
++//!    and it has no raw subdirectories.
++//!
+ //!  * The serde-based `StorageHandle` requires `&mut` for writing.
+ //!    This ensures proper serialisation of 1. read-modify-write cycles
+ //!    and 2. use of the temporary file.
+@@ -147,7 +152,8 @@
+ //! The implementation and (in places) the documentation
+ //! is in terms of filesystems.
+ //! But, everything except `InstanceStateHandle::raw_subdir`
+-//! is abstract enough to implement some other way.
++//! is abstract enough to implement some other way,
++//! as the in-memory backing does.
+ //!
+ //! If we wish to support such platforms, the approach is:
+ //!
+@@ -168,6 +174,8 @@
+ 
+ #![forbid(unsafe_code)] // if you remove this, enable (or write) miri tests (git grep miri)
+ 
++mod memory;
++
+ use std::collections::HashSet;
+ use std::fmt::{self, Display};
+ use std::fs;
+@@ -253,8 +261,17 @@ const DOT_LOCK: &str = ".lock";
+ /// even while a process exists that thinks it still has the lock.
+ #[derive(Debug, Clone)]
+ pub struct StateDirectory {
++    /// Where the state is kept
++    backing: Backing,
++}
++
++/// Where a [`StateDirectory`] keeps its state
++#[derive(Debug, Clone)]
++enum Backing {
+     /// The actual directory, including mistrust config
+-    dir: CheckedDir,
++    Disk(CheckedDir),
++    /// Process memory only
++    Memory(memory::Store),
+ }
+ 
+ /// An instance of a facility that wants to save persistent state (caller-provided impl)
+@@ -397,11 +414,25 @@ impl StateDirectory {
+                 .make_secure_dir(path)
+                 .map_err(handle_err)?;
+ 
+-            Ok(StateDirectory { dir })
++            Ok(StateDirectory {
++                backing: Backing::Disk(dir),
++            })
+         }
+         inner(state_dir.as_ref(), mistrust)
+     }
+ 
++    /// Create a new, empty `StateDirectory` held only in memory
++    ///
++    /// Nothing is written to the filesystem.
++    /// The state lasts as long as this `StateDirectory` or one of its clones.
++    /// Instances are locked against each other within the process.
++    /// [`InstanceStateHandle::raw_subdir`] returns `None` for its instances.
++    pub fn new_ephemeral() -> Self {
++        StateDirectory {
++            backing: Backing::Memory(memory::Store::default()),
++        }
++    }
++
+     /// Acquires (creates and locks) a storage for an instance
+     ///
+     /// Ensures the existence and suitability of a subdirectory named `kind/identity`,
+@@ -420,6 +451,18 @@ impl StateDirectory {
+                 let handle_err =
+                     |action, source: ErrorSource| Error::new(source, action, resource());
+ 
++                let sd_dir = match &sd.backing {
++                    Backing::Disk(dir) => dir,
++                    Backing::Memory(store) => {
++                        let lock = store
++                            .acquire(kind, id, SystemTime::get())
++                            .ok_or_else(|| handle_err(Action::Locking, ErrorSource::AlreadyLocked))?;
++                        return Ok(InstanceStateHandle {
++                            backing: InstanceBacking::Memory(Arc::new(lock)),
++                        });
++                    }
++                };
++
+                 // Obtain (creating if necessary) a subdir for a Checked
+                 let make_secure_directory = |parent: &CheckedDir, subdir| {
+                     let resource = || Resource::Directory {
+@@ -432,7 +475,7 @@ impl StateDirectory {
+ 
+                 // ---- obtain the lock ----
+ 
+-                let kind_dir = make_secure_directory(&sd.dir, kind)?;
++                let kind_dir = make_secure_directory(sd_dir, kind)?;
+ 
+                 let lock_path = kind_dir
+                     .join(format!("{id}.{LOCK_EXTN}"))
+@@ -459,7 +502,9 @@ impl StateDirectory {
+ 
+                 touch_instance_dir(&dir)?;
+ 
+-                Ok(InstanceStateHandle { dir, flock_guard })
++                Ok(InstanceStateHandle {
++                    backing: InstanceBacking::Disk { dir, flock_guard },
++                })
+             })
+         }
+ 
+@@ -494,11 +539,7 @@ impl StateDirectory {
+         let id_string = InstanceIdDisplay(id_writer).to_string();
+ 
+         // Both we and caller use this for our error reporting
+-        let resource = || Resource::InstanceState {
+-            state_dir: self.dir.as_path().to_owned(),
+-            kind: kind_str.to_string(),
+-            identity: id_string.clone(),
+-        };
++        let resource = || self.instance_resource(kind_str, &id_string);
+ 
+         let handle_bad_slug = |source| Error::new(source, Action::Initializing, resource());
+ 
+@@ -511,6 +552,20 @@ impl StateDirectory {
+         call(kind, id, &resource)
+     }
+ 
++    /// The `Resource` for reporting errors about instance `kind/identity`
++    fn instance_resource(&self, kind: &str, identity: &str) -> Resource {
++        let kind = kind.to_string();
++        let identity = identity.to_string();
++        match &self.backing {
++            Backing::Disk(dir) => Resource::InstanceState {
++                state_dir: dir.as_path().to_owned(),
++                kind,
++                identity,
++            },
++            Backing::Memory(_) => Resource::InstanceMemory { kind, identity },
++        }
++    }
++
+     /// List the instances of a particular kind
+     ///
+     /// Returns the instance identities.
+@@ -549,11 +604,7 @@ impl StateDirectory {
+ 
+         // Error handling
+ 
+-        let resource = || Resource::InstanceState {
+-            state_dir: self.dir.as_path().into(),
+-            kind: kind.into(),
+-            identity: "*".into(),
+-        };
++        let resource = || self.instance_resource(kind, "*");
+ 
+         /// `fn handle_err!()(source: impl Into<ErrorSource>) -> Error`
+         //
+@@ -562,10 +613,21 @@ impl StateDirectory {
+             |source| Error::new(source, Action::Enumerating, resource())
+         } }
+ 
++        let dir = match &self.backing {
++            Backing::Disk(dir) => dir,
++            Backing::Memory(store) => {
++                match SlugRef::new(kind).map_err(handle_err!()) {
++                    Err(e) => errs.push(e),
++                    Ok(kind) => out.extend(store.list(kind)),
++                }
++                return chain!(errs.into_iter().map(Err), out.into_iter().map(Ok));
++            }
++        };
++
+         // Obtain an iterator of Result<DirEntry>
+         match (|| {
+             let kind = SlugRef::new(kind).map_err(handle_err!())?;
+-            self.dir.read_directory(kind).map_err(handle_err!())
++            dir.read_directory(kind).map_err(handle_err!())
+         })() {
+             Err(e) => errs.push(e),
+             Ok(ents) => {
+@@ -693,7 +755,14 @@ impl StateDirectory {
+ 
+         check_liveness!(filter.name_filter(id)?);
+ 
+-        let dir_path = self.dir.as_path().join(kind).join(id);
++        let sd_dir = match &self.backing {
++            Backing::Disk(dir) => dir,
++            Backing::Memory(store) => {
++                return Self::maybe_purge_memory_instance(store, now, kind, id, filter);
++            }
++        };
++
++        let dir_path = sd_dir.as_path().join(kind).join(id);
+ 
+         // Checks whether it should be kept due to being recently modified.
+         // None::<SystemTime> means the instance directory is ENOENT
+@@ -770,8 +839,7 @@ impl StateDirectory {
+             }
+             Some(last_modified) => {
+                 // Construct a state handle.
+-                let dir = self
+-                    .dir
++                let dir = sd_dir
+                     .make_secure_directory(format!("{kind}/{id}"))
+                     .map_err(|source| Error::new(source, Action::Enumerating, resource()))?;
+                 let flock_guard = Arc::new(flock_guard);
+@@ -781,7 +849,9 @@ impl StateDirectory {
+                         identity: id,
+                         last_modified,
+                     },
+-                    InstanceStateHandle { dir, flock_guard },
++                    InstanceStateHandle {
++                        backing: InstanceBacking::Disk { dir, flock_guard },
++                    },
+                 )?;
+             }
+         }
+@@ -789,6 +859,51 @@ impl StateDirectory {
+         Ok(())
+     }
+ 
++    /// Consider whether to purge an in-memory instance, once `name_filter` allows it
++    ///
++    /// As `maybe_purge_instance`; an in-memory instance never exists as a lone lock.
++    fn maybe_purge_memory_instance(
++        store: &memory::Store,
++        now: SystemTime,
++        kind: &SlugRef,
++        id: &SlugRef,
++        filter: &mut (dyn InstancePurgeHandler + '_),
++    ) -> Result<()> {
++        let mut age_check = || -> Result<Option<SystemTime>> {
++            let Some(modified) = store.modified(kind, id) else {
++                return Ok(None);
++            };
++            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
++            Ok(match filter.age_filter(id, age)? {
++                Liveness::Live => None,
++                Liveness::PossiblyUnused => Some(modified),
++            })
++        };
++
++        // preliminary check, without locking yet
++        if age_check()?.is_none() {
++            return Ok(());
++        }
++        let Some(lock) = store.lock_existing(kind, id) else {
++            // Someone else has it locked, or it has gone.  Skip purging it.
++            return Ok(());
++        };
++        // recheck to see if anyone has updated it
++        let Some(last_modified) = age_check()? else {
++            return Ok(());
++        };
++
++        filter.dispose(
++            &InstancePurgeInfo {
++                identity: id,
++                last_modified,
++            },
++            InstanceStateHandle {
++                backing: InstanceBacking::Memory(Arc::new(lock)),
++            },
++        )
++    }
++
+     /// Tries to peek at something written by [`StorageHandle::store`]
+     ///
+     /// It is guaranteed that this will return either the `T` that was stored,
+@@ -814,13 +929,34 @@ impl StateDirectory {
+                 // but that seems OK.
+                 let key_slug = key.try_into_slug()?;
+ 
++                let sd_dir = match &self.backing {
++                    Backing::Disk(dir) => dir,
++                    Backing::Memory(store) => {
++                        return store
++                            .peek(kind_slug, id_slug, &key_slug)
++                            .map(|json| serde_json::from_str(&json))
++                            .transpose()
++                            .map_err(|source| {
++                                Error::new(
++                                    Arc::new(source),
++                                    Action::Loading,
++                                    Resource::MemoryItem {
++                                        kind: kind_slug.to_string(),
++                                        identity: id_slug.to_string(),
++                                        key: key_slug.to_string(),
++                                    },
++                                )
++                            });
++                    }
++                };
++
+                 let rel_fname = format!(
+                     "{}{PATH_SEPARATOR}{}{PATH_SEPARATOR}{}.json",
+                     kind_slug, id_slug, key_slug,
+                 );
+ 
+                 let target = load_store::Target {
+-                    dir: &self.dir,
++                    dir: sd_dir,
+                     rel_fname: rel_fname.as_ref(),
+                 };
+ 
+@@ -835,7 +971,7 @@ impl StateDirectory {
+                             source,
+                             Action::Loading,
+                             Resource::File {
+-                                container: self.dir.as_path().to_owned(),
++                                container: sd_dir.as_path().to_owned(),
+                                 file: rel_fname.into(),
+                             },
+                         )
+@@ -874,13 +1010,24 @@ impl StateDirectory {
+ // it would involve an Arc<Mutex<SlugsInUseTable>> in InstanceStateHnndle and StorageHandle,
+ // and Drop impls to remove unused entries (and `raw_subdir` would have imprecise checking
+ // unless it returned a Drop newtype around CheckedDir).
+-#[derive(Debug, Clone, Deftly)]
+-#[derive_deftly(ContainsInstanceStateGuard)]
++#[derive(Debug, Clone)]
+ pub struct InstanceStateHandle {
+-    /// The directory
+-    dir: CheckedDir,
+-    /// Lock guard
+-    flock_guard: Arc<LockFileGuard>,
++    /// Where the instance's state is kept, and its lock
++    backing: InstanceBacking,
++}
++
++/// Where an [`InstanceStateHandle`] keeps its state
++#[derive(Debug, Clone)]
++enum InstanceBacking {
++    /// An instance directory on disk
++    Disk {
++        /// The directory
++        dir: CheckedDir,
++        /// Lock guard
++        flock_guard: Arc<LockFileGuard>,
++    },
++    /// An instance held in memory, with its lock
++    Memory(Arc<memory::InstanceLock>),
+ }
+ 
+ impl InstanceStateHandle {
+@@ -892,42 +1039,57 @@ impl InstanceStateHandle {
+         fn inner(
+             ih: &InstanceStateHandle,
+             key: StdResult<Slug, BadSlug>,
+-        ) -> Result<(CheckedDir, String, Arc<LockFileGuard>)> {
++        ) -> Result<StorageBacking> {
+             let key = key?;
+-            let instance_dir = ih.dir.clone();
+-            let leafname = format!("{key}.json");
+-            let flock_guard = ih.flock_guard.clone();
+-            Ok((instance_dir, leafname, flock_guard))
++            Ok(match &ih.backing {
++                InstanceBacking::Disk { dir, flock_guard } => StorageBacking::Disk {
++                    instance_dir: dir.clone(),
++                    leafname: format!("{key}.json"),
++                    _flock_guard: flock_guard.clone(),
++                },
++                InstanceBacking::Memory(lock) => StorageBacking::Memory {
++                    lock: lock.clone(),
++                    key,
++                },
++            })
+         }
+ 
+-        let (instance_dir, leafname, flock_guard) = inner(self, key.try_into_slug())?;
+         Ok(StorageHandle {
+-            instance_dir,
+-            leafname,
++            backing: inner(self, key.try_into_slug())?,
+             marker: PhantomData,
+-            flock_guard,
+         })
+     }
+ 
+     /// Obtain a raw filesystem subdirectory, within the directory for this instance
+     ///
++    /// Returns `None` when the state directory is held in memory
++    /// ([`StateDirectory::new_ephemeral`]):
++    /// the caller must then keep whatever it would have put there in memory too.
++    ///
+     /// This API is unsuitable platforms without a filesystem accessible via `std::fs`.
+     /// May therefore only be used within Arti for features
+     /// where we're happy to not to support such platforms (eg WASM without WASI)
+     /// without substantial further work.
+     ///
+     /// [`key` has syntactic and uniqueness restrictions.](InstanceStateHandle#key-uniqueness-and-syntactic-restrictions)
+-    pub fn raw_subdir(&self, key: &(impl TryIntoSlug + ?Sized)) -> Result<InstanceRawSubdir> {
++    pub fn raw_subdir(
++        &self,
++        key: &(impl TryIntoSlug + ?Sized),
++    ) -> Result<Option<InstanceRawSubdir>> {
+         /// Implementation, not generic over `slug`
+         fn inner(
+             ih: &InstanceStateHandle,
+             key: StdResult<Slug, BadSlug>,
+-        ) -> Result<InstanceRawSubdir> {
++        ) -> Result<Option<InstanceRawSubdir>> {
+             let key = key?;
++            let (ih_dir, flock_guard) = match &ih.backing {
++                InstanceBacking::Disk { dir, flock_guard } => (dir, flock_guard),
++                InstanceBacking::Memory(_) => return Ok(None),
++            };
+             let irs = (|| {
+-                trace!("ensuring/using {:?}/{:?}", ih.dir.as_path(), key.as_str());
+-                let dir = ih.dir.make_secure_directory(&key)?;
+-                let flock_guard = ih.flock_guard.clone();
++                trace!("ensuring/using {:?}/{:?}", ih_dir.as_path(), key.as_str());
++                let dir = ih_dir.make_secure_directory(&key)?;
++                let flock_guard = flock_guard.clone();
+                 Ok::<_, ErrorSource>(InstanceRawSubdir { dir, flock_guard })
+             })()
+             .map_err(|source| {
+@@ -935,12 +1097,12 @@ impl InstanceStateHandle {
+                     source,
+                     Action::Initializing,
+                     Resource::Directory {
+-                        dir: ih.dir.as_path().join(key),
++                        dir: ih_dir.as_path().join(key),
+                     },
+                 )
+             })?;
+-            touch_instance_dir(&ih.dir)?;
+-            Ok(irs)
++            touch_instance_dir(ih_dir)?;
++            Ok(Some(irs))
+         }
+         inner(self, key.try_into_slug())
+     }
+@@ -976,15 +1138,35 @@ impl InstanceStateHandle {
+     // In practice we expect that callers will not try to use a partially-deleted instance,
+     // and that if they do they will fail with a "state corrupted" error, which would be fine.
+     pub fn purge(self) -> Result<()> {
+-        let dir = self.dir.as_path();
++        let (dir, flock_guard) = match self.backing {
++            InstanceBacking::Disk { dir, flock_guard } => (dir, flock_guard),
++            InstanceBacking::Memory(lock) => {
++                let resource = Resource::InstanceMemory {
++                    kind: lock.kind().to_string(),
++                    identity: lock.id().to_string(),
++                };
++                let lock = Arc::into_inner(lock).ok_or_else(|| {
++                    Error::new(
++                        bad_api_usage!(
++                            "InstanceStateHandle::purge called, but other clones of the handle exist"
++                        ),
++                        Action::Deleting,
++                        resource,
++                    )
++                })?;
++                lock.purge();
++                return Ok(());
++            }
++        };
++        let dir = dir.as_path();
+ 
+         (|| {
+             // use Arc::into_inner on the lock object,
+             // to make sure we're actually the only surviving InstanceStateHandle
+-            let flock_guard = Arc::into_inner(self.flock_guard).ok_or_else(|| {
++            let flock_guard = Arc::into_inner(flock_guard).ok_or_else(|| {
+                 bad_api_usage!(
+  "InstanceStateHandle::purge called for {:?}, but other clones of the handle exist",
+-                    self.dir.as_path(),
++                    dir,
+                 )
+             })?;
+ 
+@@ -1025,20 +1207,36 @@ fn touch_instance_dir(dir: &CheckedDir) -> Result<()> {
+ /// Rust mutability-xor-sharing rules enforce proper synchronisation,
+ /// unless multiple `StorageHandle`s are created
+ /// using the same [`InstanceStateHandle`] and key.
+-#[derive(Deftly, Debug)] // not Clone, to enforce mutability rules (see above)
+-#[derive_deftly(ContainsInstanceStateGuard)]
++#[derive(Debug)] // not Clone, to enforce mutability rules (see above)
+ pub struct StorageHandle<T> {
+-    /// The directory and leafname
+-    instance_dir: CheckedDir,
+-    /// `KEY.json`
+-    leafname: String,
++    /// Where the value is kept, and the instance's lock
++    backing: StorageBacking,
+     /// We can load and store a `T`.
+     ///
+     /// Invariant in `T`.  But we're `Sync` and `Send` regardless of `T`.
+     /// (From the Table of PhantomData patterns in the Nomicon.)
+     marker: PhantomData<fn(T) -> T>,
+-    /// Clone of the InstanceStateHandle's lock
+-    flock_guard: Arc<LockFileGuard>,
++}
++
++/// Where a [`StorageHandle`] keeps its value
++#[derive(Debug)]
++enum StorageBacking {
++    /// A file in an instance directory on disk
++    Disk {
++        /// The directory and leafname
++        instance_dir: CheckedDir,
++        /// `KEY.json`
++        leafname: String,
++        /// Clone of the InstanceStateHandle's lock, held so the instance stays locked
++        _flock_guard: Arc<LockFileGuard>,
++    },
++    /// An item of an instance held in memory
++    Memory {
++        /// The instance, and its lock
++        lock: Arc<memory::InstanceLock>,
++        /// The item's key
++        key: Slug,
++    },
+ }
+ 
+ // Like tor_persist, but writing needs `&mut`
+@@ -1047,28 +1245,61 @@ impl<T: Serialize + DeserializeOwned> StorageHandle<T> {
+     ///
+     /// `None` means the state was most recently [`delete`](StorageHandle::delete)ed
+     pub fn load(&self) -> Result<Option<T>> {
+-        self.with_load_store_target(Action::Loading, |t| t.load())
++        self.with_backing(
++            Action::Loading,
++            |t| t.load(),
++            |lock, key| {
++                lock.load(key)
++                    .map(|json| serde_json::from_str(&json))
++                    .transpose()
++                    .map_err(|e| Arc::new(e).into())
++            },
++        )
+     }
+     /// Store this persistent state
+     pub fn store(&mut self, v: &T) -> Result<()> {
+         // The renames will cause a directory mtime update
+-        self.with_load_store_target(Action::Storing, |t| t.store(v))
++        self.with_backing(
++            Action::Storing,
++            |t| t.store(v),
++            |lock, key| {
++                let json = serde_json::to_string(v).map_err(Arc::new)?;
++                lock.store(key, json, SystemTime::get());
++                Ok(())
++            },
++        )
+     }
+     /// Delete this persistent state
+     pub fn delete(&mut self) -> Result<()> {
+         // Only counts as a recent modification if this state *did* exist
+-        self.with_load_store_target(Action::Deleting, |t| t.delete())
++        self.with_backing(
++            Action::Deleting,
++            |t| t.delete(),
++            |lock, key| {
++                lock.delete(key, SystemTime::get());
++                Ok(())
++            },
++        )
+     }
+ 
+-    /// Operate using a `load_store::Target`
+-    fn with_load_store_target<R, F>(&self, action: Action, f: F) -> Result<R>
+-    where
+-        F: FnOnce(load_store::Target<'_>) -> std::result::Result<R, ErrorSource>,
+-    {
+-        f(load_store::Target {
+-            dir: &self.instance_dir,
+-            rel_fname: self.leafname.as_ref(),
+-        })
++    /// Operate using a `load_store::Target` on disk, or the item in memory
++    fn with_backing<R>(
++        &self,
++        action: Action,
++        disk: impl FnOnce(load_store::Target<'_>) -> std::result::Result<R, ErrorSource>,
++        memory: impl FnOnce(&memory::InstanceLock, &SlugRef) -> std::result::Result<R, ErrorSource>,
++    ) -> Result<R> {
++        match &self.backing {
++            StorageBacking::Disk {
++                instance_dir,
++                leafname,
++                ..
++            } => disk(load_store::Target {
++                dir: instance_dir,
++                rel_fname: leafname.as_ref(),
++            }),
++            StorageBacking::Memory { lock, key } => memory(lock, key),
++        }
+         .map_err(self.map_err(action))
+     }
+ 
+@@ -1080,11 +1311,22 @@ impl<T: Serialize + DeserializeOwned> StorageHandle<T> {
+ 
+     /// Return the proper `Resource` for reporting errors
+     fn err_resource(&self) -> Resource {
+-        Resource::File {
+-            // TODO ideally we would remember what proportion of instance_dir
+-            // came from the original state_dir, so we can put state_dir in the container
+-            container: self.instance_dir.as_path().to_owned(),
+-            file: self.leafname.clone().into(),
++        match &self.backing {
++            StorageBacking::Disk {
++                instance_dir,
++                leafname,
++                ..
++            } => Resource::File {
++                // TODO ideally we would remember what proportion of instance_dir
++                // came from the original state_dir, so we can put state_dir in the container
++                container: instance_dir.as_path().to_owned(),
++                file: leafname.clone().into(),
++            },
++            StorageBacking::Memory { lock, key } => Resource::MemoryItem {
++                kind: lock.kind().to_string(),
++                identity: lock.id().to_string(),
++                key: key.to_string(),
++            },
+         }
+     }
+ }
+@@ -1169,6 +1411,14 @@ mod test {
+         some_value: i32,
+     }
+ 
++    /// The directory of an instance on disk
++    fn disk_dir(inst: &InstanceStateHandle) -> &CheckedDir {
++        match &inst.backing {
++            InstanceBacking::Disk { dir, .. } => dir,
++            InstanceBacking::Memory(_) => panic!("instance in memory"),
++        }
++    }
++
+     fn mk_state_dir(dir: &Path) -> StateDirectory {
+         StateDirectory::new(
+             dir,
+@@ -1196,7 +1446,7 @@ mod test {
+                 TEK::LocalResourceAlreadyInUse,
+             );
+ 
+-            let irsd = ih.raw_subdir("raw").unwrap();
++            let irsd = ih.raw_subdir("raw").unwrap().unwrap();
+             assert!(fs::metadata(irsd.as_path()).unwrap().is_dir());
+             assert_eq!(irsd.as_path(), dir.join("garlic").join("wild").join("raw"));
+ 
+@@ -1360,11 +1610,11 @@ mod test {
+             let inst = state_dir.acquire_instance(which).unwrap();
+ 
+             if !which.dir {
+-                fs::remove_dir_all(inst.dir.as_path()).unwrap();
++                fs::remove_dir_all(disk_dir(&inst).as_path()).unwrap();
+             } else {
+                 let now = now();
+                 let set_mtime = |mtime: SystemTime| {
+-                    filetime::set_file_mtime(inst.dir.as_path(), mtime.into()).unwrap();
++                    filetime::set_file_mtime(disk_dir(&inst).as_path(), mtime.into()).unwrap();
+                 };
+                 if which.age > 0 {
+                     set_mtime(now - days(which.age));
+@@ -1374,8 +1624,11 @@ mod test {
+             }
+ 
+             if !which.lockfile {
+-                let lock_path = inst.dir.as_path().with_extension(LOCK_EXTN);
+-                let flock_guard = Arc::into_inner(inst.flock_guard).unwrap();
++                let lock_path = disk_dir(&inst).as_path().with_extension(LOCK_EXTN);
++                let InstanceBacking::Disk { flock_guard, .. } = inst.backing else {
++                    panic!("instance in memory");
++                };
++                let flock_guard = Arc::into_inner(flock_guard).unwrap();
+                 flock_guard
+                     .delete_lock_file(&lock_path)
+                     .expect(&lock_path.display_lossy().to_string());
+@@ -1386,7 +1639,10 @@ mod test {
+ 
+         let junk = {
+             let mut junk = Vec::new();
+-            let base = state_dir.dir.as_path();
++            let Backing::Disk(base) = &state_dir.backing else {
++                panic!("state directory in memory");
++            };
++            let base = base.as_path();
+             for rhs in ["+bad", &format!("+bad{DOT_LOCK}"), ".tmp"] {
+                 let mut mk = |lhs, is_dir| {
+                     let p = base.join(format!("{lhs}{rhs}"));
+@@ -1631,10 +1887,10 @@ mod test {
+                         .unwrap()
+                         .store(&StoredData { some_value: 1 })
+                         .unwrap();
+-                    inst.raw_subdir(R_EXISTS).unwrap();
++                    inst.raw_subdir(R_EXISTS).unwrap().unwrap();
+ 
+                     let mtime = now() - days(2);
+-                    filetime::set_file_mtime(inst.dir.as_path(), mtime.into()).unwrap();
++                    filetime::set_file_mtime(disk_dir(&inst).as_path(), mtime.into()).unwrap();
+ 
+                     acts(state_dir, inst);
+                 });
+@@ -1657,7 +1913,7 @@ mod test {
+         });
+         chk(Ex::Old, "messing-in-subdir", &|_, inst| {
+             // we don't have a raw subdir path here, but we know what it is
+-            let in_raw = inst.dir.as_path().join(R_EXISTS).join("new");
++            let in_raw = disk_dir(&inst).as_path().join(R_EXISTS).join("new");
+             let _: File = File::create(in_raw).unwrap();
+         });
+         chk(Ex::Old, "purge-iter-no-delete", &|state_dir, inst| {
+@@ -1686,8 +1942,121 @@ mod test {
+         }
+         for raw_dir in [R_EXISTS, R_ABSENT] {
+             chk(Ex::New, &format!("raw_subdir-{}", raw_dir), &|_, inst| {
+-                let _: InstanceRawSubdir = inst.raw_subdir(raw_dir).unwrap();
++                let _: InstanceRawSubdir = inst.raw_subdir(raw_dir).unwrap().unwrap();
+             });
+         }
+     }
++
++    #[test]
++    #[traced_test]
++    fn test_ephemeral_api() {
++        let sd = StateDirectory::new_ephemeral();
++        let garlic = Garlic("wild".try_into_slug().unwrap());
++
++        let ih = sd.acquire_instance(&garlic).unwrap();
++        assert_eq!(
++            sd.acquire_instance(&garlic).unwrap_err().kind(),
++            TEK::LocalResourceAlreadyInUse,
++        );
++        assert!(ih.raw_subdir("raw").unwrap().is_none());
++
++        let mut sh = ih.storage_handle::<StoredData>("stored_data").unwrap();
++        let peek = || sd.instance_peek_storage::<_, StoredData>(&garlic, "stored_data");
++        assert_eq!(sh.load().unwrap(), None);
++        assert_eq!(peek().unwrap(), None);
++
++        let to_store = StoredData { some_value: 42 };
++        sh.store(&to_store).unwrap();
++        assert_eq!(sh.load().unwrap().as_ref(), Some(&to_store));
++        assert_eq!(peek().unwrap().as_ref(), Some(&to_store));
++
++        // The state outlives the handles, and the lock is released with them.
++        drop(sh);
++        drop(ih);
++        let ih = sd.clone().acquire_instance(&garlic).unwrap();
++        let mut sh = ih.storage_handle::<StoredData>("stored_data").unwrap();
++        assert_eq!(sh.load().unwrap().as_ref(), Some(&to_store));
++
++        sh.delete().unwrap();
++        assert_eq!(sh.load().unwrap(), None);
++        sh.store(&to_store).unwrap();
++
++        // A clone of the handle prevents purging.
++        let clone = ih.clone();
++        drop(sh);
++        assert_eq!(ih.purge().unwrap_err().kind(), TEK::BadApiUsage);
++        clone.purge().unwrap();
++        assert_eq!(peek().unwrap(), None);
++        assert_eq!(sd.list_instances::<Garlic>().count(), 0);
++
++        // Separate ephemeral state directories share nothing.
++        let other = StateDirectory::new_ephemeral();
++        let _held = sd.acquire_instance(&garlic).unwrap();
++        let _also_held = other.acquire_instance(&garlic).unwrap();
++    }
++
++    #[test]
++    #[traced_test]
++    fn test_ephemeral_purge() {
++        struct Nick(&'static str);
++        impl InstanceIdentity for Nick {
++            fn kind() -> &'static str {
++                "nick"
++            }
++            fn write_identity(&self, f: &mut fmt::Formatter) -> fmt::Result {
++                write!(f, "{}", self.0)
++            }
++        }
++
++        /// Purges every instance not named `keep` and older than a day,
++        /// recording each disposal
++        struct Purge(Vec<String>);
++        impl InstancePurgeHandler for Purge {
++            fn kind(&self) -> &'static str {
++                "nick"
++            }
++            fn name_filter(&mut self, id: &SlugRef) -> Result<Liveness> {
++                Ok(if id.as_str() == "keep" {
++                    Liveness::Live
++                } else {
++                    Liveness::PossiblyUnused
++                })
++            }
++            fn age_filter(&mut self, _id: &SlugRef, age: Duration) -> Result<Liveness> {
++                Ok(if age > days(1) {
++                    Liveness::PossiblyUnused
++                } else {
++                    Liveness::Live
++                })
++            }
++            fn dispose(
++                &mut self,
++                info: &InstancePurgeInfo,
++                handle: InstanceStateHandle,
++            ) -> Result<()> {
++                self.0.push(info.identity().to_string());
++                handle.purge()
++            }
++        }
++
++        let sd = StateDirectory::new_ephemeral();
++        for nick in ["keep", "old", "held"] {
++            let _ = sd.acquire_instance(&Nick(nick)).unwrap();
++        }
++        let _held = sd.acquire_instance(&Nick("held")).unwrap();
++
++        let mut recent = Purge(vec![]);
++        sd.purge_instances(now(), &mut recent).unwrap();
++        assert!(recent.0.is_empty());
++
++        let mut later = Purge(vec![]);
++        sd.purge_instances(now() + days(2), &mut later).unwrap();
++        assert_eq!(later.0, ["old"]);
++
++        let left: BTreeSet<_> = sd
++            .list_instances::<Nick>()
++            .map(|id| id.unwrap().to_string())
++            .collect();
++        assert_eq!(left, BTreeSet::from(["held".to_string(), "keep".to_string()]));
++    }
+ }
+diff --git a/crates/tor-persist/src/state_dir/memory.rs b/crates/tor-persist/src/state_dir/memory.rs
+new file mode 100644
+index 0000000..6eed655
+--- /dev/null
++++ b/crates/tor-persist/src/state_dir/memory.rs
+@@ -0,0 +1,189 @@
++//! In-memory backing for a [`StateDirectory`](super::StateDirectory)
++//!
++//! Each instance is a set of serialised storage items,
++//! a lock flag, and a last-modification time,
++//! held for as long as some clone of the `StateDirectory` exists.
++//! Nothing reaches the filesystem.
++
++use std::collections::HashMap;
++use std::sync::{Arc, Mutex, MutexGuard};
++
++use web_time_compat::SystemTime;
++
++use crate::slug::{Slug, SlugRef};
++
++/// The instances of an in-memory state directory, shared by its clones
++#[derive(Debug, Clone, Default)]
++pub(super) struct Store {
++    /// Every instance, by kind and identity
++    instances: Arc<Mutex<HashMap<InstanceKey, Instance>>>,
++}
++
++/// An instance's kind and identity
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++struct InstanceKey {
++    /// The instance's kind
++    kind: Slug,
++    /// The instance's identity
++    id: Slug,
++}
++
++/// The state of one instance
++#[derive(Debug)]
++struct Instance {
++    /// Whether an `InstanceLock` for this instance exists
++    locked: bool,
++    /// When the instance was last acquired or written to
++    modified: SystemTime,
++    /// Serialised storage items, by key
++    items: HashMap<Slug, String>,
++}
++
++impl Store {
++    /// Lock the instances table
++    fn table(&self) -> MutexGuard<'_, HashMap<InstanceKey, Instance>> {
++        self.instances.lock().expect("state directory lock poisoned")
++    }
++
++    /// Acquire `kind/id`, creating it if need be, and mark it modified
++    ///
++    /// Returns `None` if the instance is already locked.
++    pub(super) fn acquire(&self, kind: &SlugRef, id: &SlugRef, now: SystemTime) -> Option<InstanceLock> {
++        let key = InstanceKey {
++            kind: kind.to_owned(),
++            id: id.to_owned(),
++        };
++        let mut table = self.table();
++        let instance = table.entry(key.clone()).or_insert_with(|| Instance {
++            locked: false,
++            modified: now,
++            items: HashMap::new(),
++        });
++        if instance.locked {
++            return None;
++        }
++        instance.locked = true;
++        instance.modified = now;
++        Some(InstanceLock {
++            store: self.clone(),
++            key,
++        })
++    }
++
++    /// Lock an existing instance `kind/id` without marking it modified
++    ///
++    /// Returns `None` if the instance is absent or already locked.
++    pub(super) fn lock_existing(&self, kind: &SlugRef, id: &SlugRef) -> Option<InstanceLock> {
++        let key = InstanceKey {
++            kind: kind.to_owned(),
++            id: id.to_owned(),
++        };
++        let mut table = self.table();
++        let instance = table.get_mut(&key)?;
++        if instance.locked {
++            return None;
++        }
++        instance.locked = true;
++        Some(InstanceLock {
++            store: self.clone(),
++            key,
++        })
++    }
++
++    /// The identities of every instance of `kind`
++    pub(super) fn list(&self, kind: &SlugRef) -> Vec<Slug> {
++        self.table()
++            .keys()
++            .filter(|key| *key.kind == *kind)
++            .map(|key| key.id.clone())
++            .collect()
++    }
++
++    /// When `kind/id` was last modified, or `None` if it does not exist
++    pub(super) fn modified(&self, kind: &SlugRef, id: &SlugRef) -> Option<SystemTime> {
++        let key = InstanceKey {
++            kind: kind.to_owned(),
++            id: id.to_owned(),
++        };
++        self.table().get(&key).map(|instance| instance.modified)
++    }
++
++    /// The serialised item `item` of `kind/id`, if present
++    pub(super) fn peek(&self, kind: &SlugRef, id: &SlugRef, item: &SlugRef) -> Option<String> {
++        let key = InstanceKey {
++            kind: kind.to_owned(),
++            id: id.to_owned(),
++        };
++        self.table()
++            .get(&key)
++            .and_then(|instance| instance.items.get(item).cloned())
++    }
++}
++
++/// Exclusive access to one in-memory instance
++///
++/// Dropping it releases the instance.
++#[derive(Debug)]
++pub(super) struct InstanceLock {
++    /// The store holding the instance
++    store: Store,
++    /// Which instance
++    key: InstanceKey,
++}
++
++impl InstanceLock {
++    /// Run `f` on this instance's state
++    fn with<R>(&self, f: impl FnOnce(&mut Instance) -> R) -> R {
++        let mut table = self.store.table();
++        let instance = table
++            .get_mut(&self.key)
++            .expect("locked in-memory instance vanished");
++        f(instance)
++    }
++
++    /// The instance's kind
++    pub(super) fn kind(&self) -> &SlugRef {
++        &self.key.kind
++    }
++
++    /// The instance's identity
++    pub(super) fn id(&self) -> &SlugRef {
++        &self.key.id
++    }
++
++    /// The serialised item `item`, if present
++    pub(super) fn load(&self, item: &SlugRef) -> Option<String> {
++        self.with(|instance| instance.items.get(item).cloned())
++    }
++
++    /// Replace the serialised item `item`, and mark the instance modified
++    pub(super) fn store(&self, item: &SlugRef, value: String, now: SystemTime) {
++        self.with(|instance| {
++            instance.items.insert(item.to_owned(), value);
++            instance.modified = now;
++        });
++    }
++
++    /// Remove the item `item`; marks the instance modified if it was present
++    pub(super) fn delete(&self, item: &SlugRef, now: SystemTime) {
++        self.with(|instance| {
++            if instance.items.remove(item).is_some() {
++                instance.modified = now;
++            }
++        });
++    }
++
++    /// Remove the instance and everything it holds
++    pub(super) fn purge(self) {
++        // Drop finds the instance gone and has nothing to release.
++        self.store.table().remove(&self.key);
++    }
++}
++
++impl Drop for InstanceLock {
++    fn drop(&mut self) {
++        if let Some(instance) = self.store.table().get_mut(&self.key) {
++            instance.locked = false;
++        }
++    }
++}
+-- 
+2.39.5 (Apple Git-154)
+

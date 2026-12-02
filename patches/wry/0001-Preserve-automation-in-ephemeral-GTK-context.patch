@@ -1,0 +1,102 @@
+Subject: [PATCH] Keep private GTK data per view while retaining its context
+
+Use WebKitWebView:is-ephemeral for an independent private data manager
+without discarding the supplied automation context. Clear browsing data
+through the view's manager, matching the cookie operations.
+
+Licensed under Wry's MIT OR Apache-2.0 license.
+
+diff --git a/src/webkitgtk/mod.rs b/src/webkitgtk/mod.rs
+--- a/src/webkitgtk/mod.rs
++++ b/src/webkitgtk/mod.rs
+@@ -256,16 +256,11 @@
+   {
+     // default_context allows us to create a scoped context on-demand
+     let mut default_context;
+-    let web_context = if attributes.incognito {
+-      default_context = WebContext::new_ephemeral();
+-      &mut default_context
+-    } else {
+-      match attributes.context.take() {
+-        Some(w) => w,
+-        None => {
+-          default_context = Default::default();
+-          &mut default_context
+-        }
++    let web_context = match attributes.context.take() {
++      Some(w) => w,
++      None => {
++        default_context = Default::default();
++        &mut default_context
+       }
+     };
+     if let Some(proxy_setting) = &attributes.proxy_config {
+@@ -406,6 +401,9 @@
+   ) -> WebView {
+     let mut builder = WebView::builder()
+       .user_content_manager(&UserContentManager::new())
++      // Each private view gets its own ephemeral data manager while retaining
++      // the supplied context's automation and custom-protocol configuration.
++      .is_ephemeral(attributes.incognito)
+       .is_controlled_by_automation(web_context.allows_automation());
+ 
+     if attributes.autoplay {
+@@ -930,15 +928,14 @@
+   }
+ 
+   pub fn clear_all_browsing_data(&self) -> Result<()> {
+-    if let Some(context) = self.webview.context() {
+-      if let Some(data_manger) = context.website_data_manager() {
+-        data_manger.clear(
+-          webkit2gtk::WebsiteDataTypes::ALL,
+-          gtk::glib::TimeSpan::from_seconds(0),
+-          None::<&Cancellable>,
+-          |_| {},
+-        );
+-      }
++    // A private view's data manager differs from its context's manager.
++    if let Some(data_manager) = self.webview.website_data_manager() {
++      data_manager.clear(
++        webkit2gtk::WebsiteDataTypes::ALL,
++        gtk::glib::TimeSpan::from_seconds(0),
++        None::<&Cancellable>,
++        |_| {},
++      );
+     }
+ 
+     Ok(())
+diff --git a/src/web_context.rs b/src/web_context.rs
+--- a/src/web_context.rs
++++ b/src/web_context.rs
+@@ -46,15 +46,6 @@
+     Self {
+       os: WebContextImpl::new(data_directory.as_deref()),
+       data_directory,
+-      custom_protocols: Default::default(),
+-    }
+-  }
+-
+-  #[cfg(gtk)]
+-  pub(crate) fn new_ephemeral() -> Self {
+-    Self {
+-      os: WebContextImpl::new_ephemeral(),
+-      data_directory: None,
+       custom_protocols: Default::default(),
+     }
+   }
+diff --git a/src/webkitgtk/web_context.rs b/src/webkitgtk/web_context.rs
+--- a/src/webkitgtk/web_context.rs
++++ b/src/webkitgtk/web_context.rs
+@@ -51,12 +51,6 @@
+     Self::create_context(context)
+   }
+ 
+-  pub fn new_ephemeral() -> Self {
+-    let context = WebContext::new_ephemeral();
+-
+-    Self::create_context(context)
+-  }
+-
+   pub fn create_context(context: WebContext) -> Self {
+     let automation = false;
+     context.set_automation_allowed(automation);

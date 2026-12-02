@@ -1,0 +1,26 @@
+{
+  "world": "sim_world",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "CatchUpStalled { slot: 4 }",
+  "actions": [
+    {
+      "admit_contributor": {
+        "slot": 4
+      }
+    },
+    {
+      "unrecorded_edit": {
+        "holder": 2,
+        "writer": 1,
+        "key": 2
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 4,
+        "target": 0
+      }
+    }
+  ]
+}

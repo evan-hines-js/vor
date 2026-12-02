@@ -1,0 +1,20 @@
+{
+  "world": "sim_world",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "Harness(\"digest query\")",
+  "actions": [
+    {
+      "fault": {
+        "slot": 2,
+        "point": "invitation_delete",
+        "abort": true,
+        "op": {
+          "revoke_invitation": {
+            "target": 3
+          }
+        }
+      }
+    }
+  ]
+}

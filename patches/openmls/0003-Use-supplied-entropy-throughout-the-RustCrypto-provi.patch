@@ -1,0 +1,339 @@
+From 2ae98f96124c4d844b6d59f21677dddf398305d2 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 08 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use supplied entropy throughout the RustCrypto provider
+
+---
+ openmls/Cargo.toml                            |  1 +
+ openmls/tests/provider_clock.rs               | 50 ++++++++++++--
+ openmls_rust_crypto/src/lib.rs                | 10 +++
+ openmls_rust_crypto/src/provider.rs           | 46 +++++++++----
+ openmls_rust_crypto/tests/entropy_provider.rs | 68 +++++++++++++++++++
+ 5 files changed, 158 insertions(+), 17 deletions(-)
+ create mode 100644 openmls_rust_crypto/tests/entropy_provider.rs
+
+diff --git a/openmls/Cargo.toml b/openmls/Cargo.toml
+index 4449d7b80..fcf94f20c 100644
+--- a/openmls/Cargo.toml
++++ b/openmls/Cargo.toml
+@@ -165,6 +165,7 @@ fork-resolution = []
+ unchecked-conversions = []
+ 
+ [dev-dependencies]
++rand_chacha = "0.3"
+ criterion = { version = "^0.8", default-features = false, features = [
+     "plotters",
+     "html_reports",
+diff --git a/openmls/tests/provider_clock.rs b/openmls/tests/provider_clock.rs
+index 413dbb1d9..7f25645f2 100644
+--- a/openmls/tests/provider_clock.rs
++++ b/openmls/tests/provider_clock.rs
+@@ -2,6 +2,7 @@ use openmls::prelude::*;
+ use openmls_basic_credential::SignatureKeyPair;
+ use openmls_rust_crypto::{MemoryStorage, OpenMlsRustCrypto, RustCrypto};
+ use openmls_traits::{clock::OpenMlsClock, OpenMlsProvider};
++use rand_chacha::rand_core::SeedableRng;
+ use std::sync::atomic::{AtomicU64, Ordering};
+ use tls_codec::{Deserialize, Serialize};
+ 
+@@ -41,7 +42,11 @@ impl OpenMlsProvider for Provider {
+ }
+ const SUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+ fn identity(name: &[u8], provider: &Provider) -> (SignatureKeyPair, CredentialWithKey) {
+-    let signer = SignatureKeyPair::new(SUITE.signature_algorithm()).unwrap();
++    let (private, public) = provider
++        .crypto()
++        .signature_key_gen(SUITE.signature_algorithm())
++        .unwrap();
++    let signer = SignatureKeyPair::from_raw(SUITE.signature_algorithm(), private, public);
+     signer.store(provider.storage()).unwrap();
+     let credential = CredentialWithKey {
+         credential: BasicCredential::new(name.to_vec()).into(),
+@@ -58,9 +63,25 @@ fn provider_clock_controls_generation_validation_and_received_add_commit() {
+ }
+ 
+ fn check_received_commit(receive_time: u64) {
+-    let alice = Provider::new();
+-    let bob = Provider::new();
+-    let carol = Provider::new();
++    run_world(receive_time, None);
++}
++
++fn run_world(receive_time: u64, seed: Option<[u8; 32]>) -> Vec<Vec<u8>> {
++    let make_provider = |device: u8| match seed {
++        None => Provider::new(),
++        Some(mut seed) => {
++            seed[0] ^= device;
++            Provider {
++                inner: OpenMlsRustCrypto::with_crypto(RustCrypto::with_rng(
++                    rand_chacha::ChaCha20Rng::from_seed(seed),
++                )),
++                now: AtomicU64::new(10_000),
++            }
++        }
++    };
++    let alice = make_provider(0);
++    let bob = make_provider(1);
++    let carol = make_provider(2);
+     let (alice_signer, alice_credential) = identity(b"alice", &alice);
+     let (bob_signer, bob_credential) = identity(b"bob", &bob);
+     let (carol_signer, carol_credential) = identity(b"carol", &carol);
+@@ -129,4 +150,25 @@ fn check_received_commit(receive_time: u64) {
+         bob_group.process_message(&bob, message).is_ok(),
+         receive_time < 10_100
+     );
++    let values: std::collections::BTreeMap<_, _> = alice
++        .storage()
++        .values
++        .read()
++        .unwrap()
++        .iter()
++        .map(|(key, value)| (key.clone(), value.clone()))
++        .collect();
++    let canonical = serde_json::to_vec(&values.into_iter().collect::<Vec<_>>()).unwrap();
++    let checkpoint_digest = alice
++        .crypto()
++        .hash(openmls_traits::types::HashType::Sha2_256, &canonical)
++        .unwrap();
++    vec![welcome_bytes, encoded, checkpoint_digest]
++}
++
++#[test]
++fn entire_mls_world_replays_with_supplied_provider() {
++    let first = run_world(10_099, Some([4; 32]));
++    assert_eq!(first, run_world(10_099, Some([4; 32])));
++    assert_ne!(first, run_world(10_099, Some([5; 32])));
+ }
+diff --git a/openmls_rust_crypto/src/lib.rs b/openmls_rust_crypto/src/lib.rs
+index ea791ad02..14838af40 100644
+--- a/openmls_rust_crypto/src/lib.rs
++++ b/openmls_rust_crypto/src/lib.rs
+@@ -22,6 +22,16 @@ pub struct OpenMlsRustCrypto {
+     key_store: MemoryStorage,
+ }
+ 
++impl OpenMlsRustCrypto {
++    /// Construct a provider with a supplied cryptographic backend and fresh storage.
++    pub fn with_crypto(crypto: RustCrypto) -> Self {
++        Self {
++            crypto,
++            key_store: MemoryStorage::default(),
++        }
++    }
++}
++
+ impl OpenMlsProvider for OpenMlsRustCrypto {
+     type CryptoProvider = RustCrypto;
+     type RandProvider = RustCrypto;
+diff --git a/openmls_rust_crypto/src/provider.rs b/openmls_rust_crypto/src/provider.rs
+index bc49145c5..844328813 100644
+--- a/openmls_rust_crypto/src/provider.rs
++++ b/openmls_rust_crypto/src/provider.rs
+@@ -9,7 +9,7 @@ use ed25519_dalek::Signer;
+ use hkdf::Hkdf;
+ use hpke::Hpke;
+ use hpke_rs_crypto::types as hpke_types;
+-use hpke_rs_rust_crypto::HpkeRustCrypto;
++use hpke_rs_rust_crypto::{HpkeRustCrypto, HpkeRustCryptoPrng};
+ #[cfg(feature = "targeted-messages-draft")]
+ use openmls_traits::crypto::HpkeSealPskResolvedAadError;
+ use openmls_traits::{
+@@ -46,10 +46,24 @@ impl Clone for RustCrypto {
+ 
+ impl Default for RustCrypto {
+     fn default() -> Self {
++        Self::with_rng(rand_chacha::ChaCha20Rng::from_entropy())
++    }
++}
++
++impl RustCrypto {
++    /// Use a supplied entropy stream. Production callers must seed it securely
++    /// and must never rewind or reuse streams.
++    pub fn with_rng(rng: rand_chacha::ChaCha20Rng) -> Self {
+         Self {
+-            rng: RwLock::new(rand_chacha::ChaCha20Rng::from_entropy()),
++            rng: RwLock::new(rng),
+         }
+     }
++
++    fn hpke_prng(&self) -> Result<HpkeRustCryptoPrng, CryptoError> {
++        self.random_array()
++            .map(HpkeRustCryptoPrng::from_seed)
++            .map_err(|_| CryptoError::InsufficientRandomness)
++    }
+ }
+ 
+ #[inline(always)]
+@@ -511,7 +525,7 @@ impl OpenMlsCrypto for RustCrypto {
+         aad: &[u8],
+         ptxt: &[u8],
+     ) -> Result<types::HpkeCiphertext, CryptoError> {
+-        let (kem_output, ciphertext) = hpke_from_config(config)
++        let (kem_output, ciphertext) = hpke_from_config(config, self.hpke_prng()?)
+             .seal(&pk_r.into(), info, aad, ptxt, None, None, None)
+             .map_err(|e| match e {
+                 hpke::HpkeError::InvalidInput => CryptoError::InvalidLength,
+@@ -531,7 +545,7 @@ impl OpenMlsCrypto for RustCrypto {
+         info: &[u8],
+         aad: &[u8],
+     ) -> Result<Vec<u8>, CryptoError> {
+-        hpke_from_config(config)
++        hpke_from_config(config, self.hpke_prng()?)
+             .open(
+                 input.kem_output.as_slice(),
+                 &sk_r.into(),
+@@ -553,7 +567,7 @@ impl OpenMlsCrypto for RustCrypto {
+         exporter_context: &[u8],
+         exporter_length: usize,
+     ) -> Result<(Vec<u8>, ExporterSecret), CryptoError> {
+-        let (kem_output, context) = hpke_from_config(config)
++        let (kem_output, context) = hpke_from_config(config, self.hpke_prng()?)
+             .setup_sender(&pk_r.into(), info, None, None, None)
+             .map_err(|_| CryptoError::SenderSetupError)?;
+         let exported_secret = context
+@@ -571,7 +585,7 @@ impl OpenMlsCrypto for RustCrypto {
+         exporter_context: &[u8],
+         exporter_length: usize,
+     ) -> Result<ExporterSecret, CryptoError> {
+-        let context = hpke_from_config(config)
++        let context = hpke_from_config(config, self.hpke_prng()?)
+             .setup_receiver(enc, &sk_r.into(), info, None, None, None)
+             .map_err(|_| CryptoError::ReceiverSetupError)?;
+         let exported_secret = context
+@@ -585,7 +599,7 @@ impl OpenMlsCrypto for RustCrypto {
+         config: HpkeConfig,
+         ikm: &[u8],
+     ) -> Result<types::HpkeKeyPair, CryptoError> {
+-        let kp = hpke_from_config(config)
++        let kp = hpke_from_config(config, self.hpke_prng()?)
+             .derive_key_pair(ikm)
+             .map_err(|e| match e {
+                 hpke::HpkeError::InvalidInput => CryptoError::InvalidLength,
+@@ -609,7 +623,7 @@ impl OpenMlsCrypto for RustCrypto {
+         psk: &[u8],
+         psk_id: &[u8],
+     ) -> Result<Vec<u8>, CryptoError> {
+-        hpke_psk_from_config(config)
++        hpke_psk_from_config(config, self.hpke_prng()?)
+             .open(
+                 input.kem_output.as_slice(),
+                 &sk_r.into(),
+@@ -637,7 +651,11 @@ impl OpenMlsCrypto for RustCrypto {
+     where
+         F: FnOnce(&[u8]) -> Result<Vec<u8>, E>,
+     {
+-        let mut hpke = hpke_psk_from_config(config);
++        let mut hpke = hpke_psk_from_config(
++            config,
++            self.hpke_prng()
++                .map_err(HpkeSealPskResolvedAadError::CryptoError)?,
++        );
+         let (kem_output, mut context) = hpke
+             .setup_sender(&pk_r.into(), info, Some(psk), Some(psk_id), None)
+             .map_err(|_| HpkeSealPskResolvedAadError::CryptoError(CryptoError::SenderSetupError))?;
+@@ -669,22 +687,24 @@ impl OpenMlsCrypto for RustCrypto {
+     }
+ }
+ 
+-fn hpke_from_config(config: HpkeConfig) -> Hpke<HpkeRustCrypto> {
+-    Hpke::<HpkeRustCrypto>::new(
++fn hpke_from_config(config: HpkeConfig, prng: HpkeRustCryptoPrng) -> Hpke<HpkeRustCrypto> {
++    Hpke::<HpkeRustCrypto>::with_prng(
+         hpke::Mode::Base,
+         kem_mode(config.0),
+         kdf_mode(config.1),
+         aead_mode(config.2),
++        prng,
+     )
+ }
+ 
+ #[cfg(feature = "targeted-messages-draft")]
+-fn hpke_psk_from_config(config: HpkeConfig) -> Hpke<HpkeRustCrypto> {
+-    Hpke::<HpkeRustCrypto>::new(
++fn hpke_psk_from_config(config: HpkeConfig, prng: HpkeRustCryptoPrng) -> Hpke<HpkeRustCrypto> {
++    Hpke::<HpkeRustCrypto>::with_prng(
+         hpke::Mode::Psk,
+         kem_mode(config.0),
+         kdf_mode(config.1),
+         aead_mode(config.2),
++        prng,
+     )
+ }
+ 
+diff --git a/openmls_rust_crypto/tests/entropy_provider.rs b/openmls_rust_crypto/tests/entropy_provider.rs
+new file mode 100644
+index 000000000..b49203d57
+--- /dev/null
++++ b/openmls_rust_crypto/tests/entropy_provider.rs
+@@ -0,0 +1,68 @@
++use openmls_rust_crypto::RustCrypto;
++use openmls_traits::{crypto::OpenMlsCrypto, random::OpenMlsRand, types::*};
++use rand_chacha::ChaCha20Rng;
++use rand_core::SeedableRng;
++
++const HPKE: HpkeConfig = HpkeConfig(
++    HpkeKemType::DhKem25519,
++    HpkeKdfType::HkdfSha256,
++    HpkeAeadType::AesGcm128,
++);
++
++fn transcript(backend: &RustCrypto) -> Vec<Vec<u8>> {
++    let random = backend.random_vec(37).unwrap();
++    let (secret, public) = backend.signature_key_gen(SignatureScheme::ED25519).unwrap();
++    let signature = backend
++        .sign(SignatureScheme::ED25519, b"message", &secret)
++        .unwrap();
++    backend
++        .verify_signature(SignatureScheme::ED25519, b"message", &public, &signature)
++        .unwrap();
++    let recipient = backend.derive_hpke_keypair(HPKE, &[41; 32]).unwrap();
++    let ciphertext = backend
++        .hpke_seal(HPKE, &recipient.public, b"info", b"aad", b"payload")
++        .unwrap();
++    assert_eq!(
++        backend
++            .hpke_open(HPKE, &ciphertext, &recipient.private, b"info", b"aad")
++            .unwrap(),
++        b"payload"
++    );
++    let (enc, exported) = backend
++        .hpke_setup_sender_and_export(HPKE, &recipient.public, b"info", b"context", 32)
++        .unwrap();
++    let recovered = backend
++        .hpke_setup_receiver_and_export(HPKE, &enc, &recipient.private, b"info", b"context", 32)
++        .unwrap();
++    assert_eq!(&*exported, &*recovered);
++    vec![
++        random,
++        public,
++        signature,
++        ciphertext.kem_output.as_slice().to_vec(),
++        ciphertext.ciphertext.as_slice().to_vec(),
++        enc,
++        exported.to_vec(),
++    ]
++}
++
++#[test]
++fn injected_stream_replays_all_randomized_operations() {
++    let first = RustCrypto::with_rng(ChaCha20Rng::from_seed([7; 32]));
++    let replay = RustCrypto::with_rng(ChaCha20Rng::from_seed([7; 32]));
++    let different = RustCrypto::with_rng(ChaCha20Rng::from_seed([8; 32]));
++    let first_transcript = transcript(&first);
++    assert_eq!(first_transcript, transcript(&replay));
++    assert_ne!(first_transcript, transcript(&different));
++    let next = transcript(&first);
++    assert_ne!(first_transcript, next, "a provider must advance its stream");
++    assert_eq!(next, transcript(&replay));
++}
++
++#[test]
++fn default_backends_use_independent_entropy() {
++    assert_ne!(
++        transcript(&RustCrypto::default()),
++        transcript(&RustCrypto::default())
++    );
++}
+-- 
+2.39.5 (Apple Git-154)
+

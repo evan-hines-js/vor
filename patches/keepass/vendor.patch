@@ -1,0 +1,118 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,7 +53,7 @@
+ save_kdbx4 = []
+ serialization = [
+     "serde_json",
+-    "chrono/serde",
++    "jiff/serde",
+ ]
+ totp = [
+     "totp-lite",
+@@ -67,6 +67,18 @@
+     "serialization",
+     "totp",
+ ]
++zeroize = [
++    "aes/zeroize",
++    "argon2/zeroize",
++    "cbc/zeroize",
++    "chacha20/zeroize",
++    "cipher/zeroize",
++    "hmac/zeroize",
++    "hybrid-array/zeroize",
++    "salsa20/zeroize",
++    "sha2/zeroize",
++    "twofish/zeroize",
++]
+
+ [lib]
+ name = "keepass"
+@@ -143,6 +155,11 @@
+ [dependencies.aes]
+ version = "0.9"
+
++[dependencies.argon2]
++version = "0.6"
++features = ["alloc"]
++default-features = false
++
+ [dependencies.anyhow]
+ version = "1"
+ optional = true
+@@ -172,13 +189,9 @@
+ optional = true
+ default-features = false
+
+-[dependencies.chrono]
+-version = "0.4.23"
+-features = [
+-    "serde",
+-    "clock",
+-    "std",
+-]
++[dependencies.jiff]
++version = "0.2.43"
++features = ["std", "serde"]
+ default-features = false
+
+ [dependencies.cipher]
+@@ -223,9 +236,6 @@
+ [dependencies.rpassword]
+ version = "7"
+ optional = true
+-
+-[dependencies.rust-argon2]
+-version = "3.0"
+
+ [dependencies.salsa20]
+ version = "0.11"
+diff --git a/Cargo.toml.orig b/Cargo.toml.orig
+--- a/Cargo.toml.orig
++++ b/Cargo.toml.orig
+@@ -25,11 +25,26 @@
+
+ [features]
+ utilities = ["anyhow", "clap", "rpassword", "serialization", "totp"]
+-serialization = ["serde_json", "chrono/serde"]
++serialization = ["serde_json", "jiff/serde"]
+ totp = ["totp-lite", "url", "base32"]
+ save_kdbx4 = []
+ challenge_response = ["sha1", "dep:challenge_response"]
+ _merge = []
++
++# Wipe decrypted buffers, derived keys and cipher state from memory when they are dropped, in this
++# crate and in the RustCrypto crates it uses. See `src/secret.rs`.
++zeroize = [
++  "aes/zeroize",
++  "argon2/zeroize",
++  "cbc/zeroize",
++  "chacha20/zeroize",
++  "cipher/zeroize",
++  "hmac/zeroize",
++  "hybrid-array/zeroize",
++  "salsa20/zeroize",
++  "sha2/zeroize",
++  "twofish/zeroize",
++]
+
+ default = []
+
+@@ -44,14 +59,10 @@
+ quick-xml = { version = "0.42", features = ["serialize"] }
+ hex-literal = "1"
+ secrecy = "0.10.3"
+-chrono = { version = "0.4.23", default-features = false, features = [
+-    "serde",
+-    "clock",
+-    "std",
+-] }
++jiff = { version = "0.2.43", default-features = false, features = ["std", "serde"] }
+
+ # cryptography
+-rust-argon2 = "3.0"
++argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+ sha1 = { version = "0.11", optional = true }
+ sha2 = "0.11"
+ aes = "0.9"

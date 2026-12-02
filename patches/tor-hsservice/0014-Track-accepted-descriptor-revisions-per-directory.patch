@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Track accepted descriptor revisions per directory
+
+---
+ crates/tor-hsservice/src/publish/reactor.rs | 42 +++++++++++++++++----
+ 1 file changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index b3aa55f..2982342 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -460,8 +460,6 @@ struct TimePeriodContext {
+     hs_dirs: Vec<(RelayIds, DescriptorStatus)>,
+     /// Which destinations current clients can use to discover this period.
+     client_ring: ClientRing,
+-    /// The revision counter of the last successful upload, if any.
+-    last_successful: Option<RevisionCounter>,
+     /// The outcome of the last upload, if any.
+     upload_results: Vec<HsDirUploadStatus>,
+     /// Exclusive batch ownership, including changes queued during that batch.
+@@ -623,7 +621,6 @@ impl TimePeriodContext {
+             params,
+             hs_dirs,
+             client_ring,
+-            last_successful: None,
+             upload_results,
+             batch: UploadBatch::Idle,
+         })
+@@ -690,9 +687,10 @@ impl TimePeriodContext {
+             let Some((_, status)) = self.hs_dirs.iter_mut()
+                 .find(|(id, _)| id == &result.relay_ids) else { continue; };
+             if result.upload_res.is_ok()
+-                && self.last_successful.is_none_or(|counter| counter <= result.revision_counter)
++                && self.upload_results.iter()
++                    .find(|previous| previous.relay_ids == result.relay_ids)
++                    .is_none_or(|previous| previous.revision_counter <= result.revision_counter)
+             {
+-                self.last_successful = Some(result.revision_counter);
+                 if !matches!(self.batch, UploadBatch::ChangedWhileRunning) {
+                     *status = DescriptorStatus::Clean;
+                 }
+@@ -1238,7 +1236,6 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                         ctx.upload_results.clone(),
+                     )?;
+                     next.batch = ctx.batch.clone();
+-                    next.last_successful = ctx.last_successful;
+                     if next.hs_dirs.iter().any(|(id, _)| !ctx.hs_dirs.iter().any(|(old, _)| old == id)) {
+                         next.batch.changed();
+                     }
+@@ -2559,7 +2556,6 @@ mod test {
+             } else {
+                 ClientRing::Secondary
+             },
+-            last_successful: None,
+             upload_results,
+             batch: UploadBatch::Idle,
+         }
+@@ -2654,6 +2650,38 @@ mod test {
+         assert_eq!(claim_uploads(&mut periods).len(), 1);
+     }
+ 
++    #[test]
++    fn successful_destinations_are_clean_even_when_revisions_finish_out_of_order() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        let mut period = create_time_period_ctx(&params[0], vec![]);
++        let accepted = |identity: u8, revision| {
++            let mut result = create_upload_status(Ok(()));
++            result.relay_ids = RelayIds::builder()
++                .ed_identity([identity; 32].into()).build().unwrap();
++            result.revision_counter = RevisionCounter::from(revision);
++            result
++        };
++        let earlier = accepted(1, 13);
++        let later = accepted(2, 14);
++        period.hs_dirs = vec![
++            (earlier.relay_ids.clone(), DescriptorStatus::Dirty),
++            (later.relay_ids.clone(), DescriptorStatus::Dirty),
++        ];
++        // Each destination builds its descriptor separately. A slower upload
++        // can finish after a later revision at a different destination.
++        period.record_upload_results(vec![later]);
++        period.record_upload_results(vec![earlier]);
++        assert!(period.hs_dirs.iter().all(|(_, status)| *status == DescriptorStatus::Clean),
++            "a success at another destination must not invalidate this accepted upload");
++        assert!(!period.prepare_reupload(ReuploadKind::Retry),
++            "a retry timer must not republish already successful destinations");
++        period.mark_all_dirty();
++        period.record_upload_results(vec![accepted(1, 12)]);
++        assert_eq!(period.hs_dirs[0].1, DescriptorStatus::Dirty,
++            "an older result for this same destination cannot clear newer pending work");
++    }
++
+     #[test]
+     fn partial_upload_results_keep_other_reachable_directories() {
+         let netdir = construct_netdir();

@@ -1,0 +1,9 @@
+{
+  "world": "app",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "NetworkDown { device: 0 }",
+  "actions": [
+    "Settle"
+  ]
+}

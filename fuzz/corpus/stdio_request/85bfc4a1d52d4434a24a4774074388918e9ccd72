@@ -1,0 +1,27 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"create","password":"correct horse"}
+{"kind":"create_shared"}
+{"kind":"set_value","vault":"private","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"set_value","vault":{"shared":0},"key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","vault":{"shared":1},"revision":"0101010101010101010101010101010101010101010101010101010101010101","field":"notes"}
+{"kind":"resolve","vault":"private","key":"Work/Email","selected":"0101010101010101010101010101010101010101010101010101010101010101","expected":["0101010101010101010101010101010101010101010101010101010101010101"]}
+{"kind":"copy_entry","from":"private","to":{"shared":0},"revision":"0101010101010101010101010101010101010101010101010101010101010101","key":"Work/Email","expected":[]}
+{"kind":"set_file","vault":"private","key":"Report","source":"/tmp/r","expected":[]}
+{"invitation":"{\"type\":\"vor.invite.v2\",\"vault\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"committer\":\"e08cbc20d74338fbfe67217f95a3e98adb1f3d663480b3a304163af1a441e341\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"b2c9ce9641034489b03ee89f0ac49d8de57531e4510d1fdee2b7b3a70eab6e49\",\"secret\":\"2c35478eb0f2f34dd84be48f3927cff08b015b9f6cf2e7466ea08aef37706168\",\"expires\":1700086400,\"signature\":\"e9fec77fceda62afa503219bfabda89ac5715f1eb723a5a598ba20622be3ec405b3e99dc83a701fcb9417c7c595f1d0ce33dabfb4002f71a1072cc2bddc63509\"}","kind":"join"}
+{"kind":"share","shared":0}
+{"kind":"share","shared":0,"access":"contributor"}
+{"kind":"share","shared":7,"access":"read_only"}
+{"kind":"share","shared":8,"access":"read_only"}
+{"kind":"go_online","shared":0}
+{"kind":"sync","shared":"private"}
+{"kind":"search","query":"Work"}
+{"kind":"list","since":[{"vault":"private","generation":{"vault":1,"files":null}},{"vault":{"shared":0},"generation":{"vault":2,"files":3}}]}
+{"kind":"set_bridges","shared":0,"bridges":"","programs":""}
+{"kind":"set_onion_retention","shared":0,"retention":{"kind":"indefinite"}}
+{"kind":"set_onion_retention","shared":0,"retention":{"kind":"days","days":1}}
+{"kind":"set_onion_retention","shared":0,"retention":{"kind":"days","days":65535}}
+{"kind":"set_onion_retention","shared":0,"retention":{"kind":"days","days":0}}
+{"kind":"set_onion_retention","shared":0,"retention":{"kind":"days","days":65536}}
+{"kind":"set_onion_retention","shared":0,"retention":{"kind":"indefinite","days":1}}
+{"kind":"lock"}

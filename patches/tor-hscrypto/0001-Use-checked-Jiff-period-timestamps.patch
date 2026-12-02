@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use checked Jiff period timestamps
+
+Use checked Jiff timestamps for onion-service period diagnostics.
+Fall back to native SystemTime outside the supported calendar range.
+Keep period arithmetic and key derivation unchanged.
+
+---
+diff --git a/crates/tor-hscrypto/src/pk.rs b/crates/tor-hscrypto/src/pk.rs
+--- a/crates/tor-hscrypto/src/pk.rs
++++ b/crates/tor-hscrypto/src/pk.rs
+@@ -908,9 +908,12 @@
+             .unwrap(),
+         );
+         let time_period = TimePeriod::new(
+-            humantime::parse_duration("1 day").unwrap(),
+-            humantime::parse_rfc3339("1973-05-20T01:50:33Z").unwrap(),
+-            humantime::parse_duration("12 hours").unwrap(),
++            std::time::Duration::from_secs(24 * 3600),
++            "1973-05-20T01:50:33Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap(),
++            std::time::Duration::from_secs(12 * 3600),
+         )
+         .unwrap();
+         assert_eq!(time_period.interval_num, 1234);
+diff --git a/crates/tor-hscrypto/src/time.rs b/crates/tor-hscrypto/src/time.rs
+--- a/crates/tor-hscrypto/src/time.rs
++++ b/crates/tor-hscrypto/src/time.rs
+@@ -2,7 +2,6 @@
+
+ use std::fmt::Display;
+
+-use humantime::format_rfc3339_seconds;
+ use tor_units::IntegerMinutes;
+ use web_time_compat::{Duration, SystemTime};
+
+@@ -51,13 +50,13 @@
+         match self.range() {
+             Ok(r) => {
+                 let mins = self.length().as_minutes();
+-                write!(
+-                    f,
+-                    "{}..+{}:{:02}",
+-                    format_rfc3339_seconds(r.start),
+-                    mins / 60,
+-                    mins % 60
+-                )
++                // SystemTime can represent dates outside Jiff's calendar range.
++                // Diagnostics must still be printable for those valid periods.
++                match jiff::Timestamp::try_from(r.start) {
++                    Ok(timestamp) => write!(f, "{timestamp}")?,
++                    Err(_) => write!(f, "{:?}", r.start)?,
++                }
++                write!(f, "..+{}:{:02}", mins / 60, mins % 60)
+             }
+             Err(_) => write!(f, "overflow! {self:?}"),
+         }
+@@ -238,7 +237,6 @@
+     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
+
+     use super::*;
+-    use humantime::{parse_duration, parse_rfc3339};
+
+     /// Check reconstructing `period` from parts produces an identical `TimePeriod`.
+     fn assert_eq_from_parts(period: TimePeriod) {
+@@ -256,14 +254,20 @@
+     fn check_testvec() {
+         // Test case from C tor, taken from rend-spec.
+         let offset = Duration::new(12 * 60 * 60, 0);
+-        let time = parse_rfc3339("2016-04-13T11:00:00Z").unwrap();
+-        let one_day = parse_duration("1day").unwrap();
++        let time = "2016-04-13T11:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
++        let one_day = Duration::from_secs(24 * 3600);
+         let period = TimePeriod::new(one_day, time, offset).unwrap();
+         assert_eq!(period.interval_num, 16903);
+         assert!(period.contains(time));
+         assert_eq_from_parts(period);
+
+-        let time = parse_rfc3339("2016-04-13T11:59:59Z").unwrap();
++        let time = "2016-04-13T11:59:59Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+         let period = TimePeriod::new(one_day, time, offset).unwrap();
+         assert_eq!(period.interval_num, 16903); // still the same.
+         assert!(period.contains(time));
+@@ -272,7 +276,10 @@
+         assert_eq!(period.prev().unwrap().interval_num, 16902);
+         assert_eq!(period.next().unwrap().interval_num, 16904);
+
+-        let time2 = parse_rfc3339("2016-04-13T12:00:00Z").unwrap();
++        let time2 = "2016-04-13T12:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+         let period2 = TimePeriod::new(one_day, time2, offset).unwrap();
+         assert_eq!(period2.interval_num, 16904);
+         assert!(period < period2);
+@@ -285,14 +292,45 @@
+
+         assert_eq!(
+             period.range().unwrap(),
+-            parse_rfc3339("2016-04-12T12:00:00Z").unwrap()
+-                ..parse_rfc3339("2016-04-13T12:00:00Z").unwrap()
++            "2016-04-12T12:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
++                .."2016-04-13T12:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap()
+         );
+         assert_eq!(
+             period2.range().unwrap(),
+-            parse_rfc3339("2016-04-13T12:00:00Z").unwrap()
+-                ..parse_rfc3339("2016-04-14T12:00:00Z").unwrap()
++            "2016-04-13T12:00:00Z"
++                .parse::<jiff::Timestamp>()
++                .map(std::time::SystemTime::from)
++                .unwrap()
++                .."2016-04-14T12:00:00Z"
++                    .parse::<jiff::Timestamp>()
++                    .map(std::time::SystemTime::from)
++                    .unwrap()
+         );
+         assert_eq_from_parts(period2);
+     }
+-}
++
++    #[test]
++    fn display_handles_calendar_and_period_overflow() {
++        let epoch = TimePeriod::from_parts(1, 0, 0);
++        assert_eq!(epoch.to_string(), "#0 1970-01-01T00:00:00Z..+0:01");
++
++        let far = TimePeriod::from_parts(1, 253_402_300_800 / 60, 0);
++        let start = far.range().unwrap().start;
++        assert!(jiff::Timestamp::try_from(start).is_err());
++        assert_eq!(
++            far.to_string(),
++            format!("#{} {start:?}..+0:01", far.interval_num())
++        );
++        assert!(far.contains(start));
++
++        let overflow = TimePeriod::from_parts(1, u64::MAX, 0);
++        assert!(overflow.range().is_err());
++        assert!(overflow.to_string().contains("overflow!"));
++    }
++}
+diff --git a/crates/tor-hscrypto/Cargo.toml b/crates/tor-hscrypto/Cargo.toml
+--- a/crates/tor-hscrypto/Cargo.toml
++++ b/crates/tor-hscrypto/Cargo.toml
+@@ -51,7 +51,7 @@
+ digest = "0.11.3"
+ equix = { path = "../equix", version = "0.8.0", optional = true }
+ hex = "0.4"
+-humantime = "2"
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ itertools = "0.15.0"
+ paste = "1.0.15"
+ rand = "0.10.3"

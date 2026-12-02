@@ -1,0 +1,6 @@
+{e"}
+{"configuration":{"daemon":{"endpoint":{"address":"193.0.2.1ion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges5e996ba1e7e2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1ion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridgezs":"","programs":""}
+{"kind":"lock"}

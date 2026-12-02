@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Remove human time dependencies from diagnostics
+
+Use structured native timestamps for bridge-download diagnostics and
+Duration debug formatting for retry delays. Remove unused humantime-serde.
+Scheduling and the HTTP conditional-request timestamp are unchanged.
+
+---
+diff --git a/crates/tor-dirmgr/src/bridgedesc.rs b/crates/tor-dirmgr/src/bridgedesc.rs
+--- a/crates/tor-dirmgr/src/bridgedesc.rs
++++ b/crates/tor-dirmgr/src/bridgedesc.rs
+@@ -1065,17 +1065,7 @@
+             .as_ref()
+             .map(|got| got.desc.as_ref().published());
+
+-        debug!(
+-            r#"starting download for "{}"{}"#,
+-            bridge,
+-            match if_modified_since {
+-                Some(ims) => format!(
+-                    " if-modified-since {}",
+-                    humantime::format_rfc3339_seconds(ims),
+-                ),
+-                None => "".into(),
+-            }
+-        );
++        debug!(bridge = %bridge, ?if_modified_since, "starting bridge descriptor download");
+
+         let text = mockable
+             .clone()
+diff --git a/crates/tor-dirmgr/src/lib.rs b/crates/tor-dirmgr/src/lib.rs
+--- a/crates/tor-dirmgr/src/lib.rs
++++ b/crates/tor-dirmgr/src/lib.rs
+@@ -728,8 +728,8 @@
+                     let delay = retry_delay.next_delay(&mut rand::rng());
+                     warn_report!(
+                         err,
+-                        "Unable to download a usable directory. (We will restart in {})",
+-                        humantime::format_duration(delay),
++                        "Unable to download a usable directory. (We will restart in {:?})",
++                        delay,
+                     );
+                     {
+                         let dirmgr = upgrade_weak_ref(&weak)?;
+diff --git a/crates/tor-dirmgr/Cargo.toml b/crates/tor-dirmgr/Cargo.toml
+--- a/crates/tor-dirmgr/Cargo.toml
++++ b/crates/tor-dirmgr/Cargo.toml
+@@ -78,8 +78,6 @@
+ futures = "0.3.34"
+ hex = "0.4"
+ httpdate = { version = "1", optional = true }
+-humantime = "2"
+-humantime-serde = "1.1.1"
+ itertools = "0.15.0"
+ memmap2 = { version = "0.9.12", optional = true }
+ oneshot-fused-workaround = { path = "../oneshot-fused-workaround", version = "0.8.0" }

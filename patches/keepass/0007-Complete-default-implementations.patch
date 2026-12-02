@@ -1,0 +1,63 @@
+Subject: [PATCH] Complete default implementations without lint suppressions
+
+Derive the unchanged no-obfuscation default and delegate ID defaults to
+the existing random-ID constructors.
+
+Licensed under the keepass crate's MIT license.
+
+diff --git a/src/db/types/autotype.rs b/src/db/types/autotype.rs
+--- a/src/db/types/autotype.rs
++++ b/src/db/types/autotype.rs
+@@ -30,18 +30,13 @@
+ }
+
+ /// Obfuscation methods for auto-type data transfer.
+-#[derive(Debug, Eq, PartialEq, Clone)]
++#[derive(Debug, Default, Eq, PartialEq, Clone)]
+ #[cfg_attr(feature = "serialization", derive(serde::Serialize))]
+ pub enum DataTransferObfuscation {
+     /// No obfuscation. The auto-type sequence is sent as-is.
++    #[default]
+     None,
+
+     /// Obfuscate auto-type sequence using the clipboard
+     UseClipboard,
+ }
+-
+-impl Default for DataTransferObfuscation {
+-    fn default() -> Self {
+-        Self::None
+-    }
+-}
+diff --git a/src/db/types/entry.rs b/src/db/types/entry.rs
+--- a/src/db/types/entry.rs
++++ b/src/db/types/entry.rs
+@@ -20,6 +20,12 @@
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ #[cfg_attr(feature = "serialization", derive(serde::Serialize))]
+ pub struct EntryId(Uuid);
++
++impl Default for EntryId {
++    fn default() -> Self {
++        Self::new()
++    }
++}
+
+ impl EntryId {
+     /// Generate a new random `EntryId`.
+diff --git a/src/db/types/group.rs b/src/db/types/group.rs
+--- a/src/db/types/group.rs
++++ b/src/db/types/group.rs
+@@ -19,6 +19,12 @@
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ #[cfg_attr(feature = "serialization", derive(serde::Serialize))]
+ pub struct GroupId(Uuid);
++
++impl Default for GroupId {
++    fn default() -> Self {
++        Self::new()
++    }
++}
+
+ impl GroupId {
+     /// Generate a new random `GroupId`.

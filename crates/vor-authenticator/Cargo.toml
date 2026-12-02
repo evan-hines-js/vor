@@ -1,0 +1,31 @@
+[package]
+license.workspace = true
+name = "vor-authenticator"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vor-keys.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+serde = { version = "1", features = ["derive"] }
+hmac = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+ctap-hid-fido2 = { version = "3.6.1", optional = true }
+anyhow = { version = "1", optional = true }
+
+[features]
+default = []
+# The software authenticator: security keys held in memory, for tests, the
+# simulator and the UAT backend. Release builds never enable it.
+software = ["dep:hmac", "dep:sha2"]
+# Real FIDO2 security keys over USB HID (CTAP2 hmac-secret).
+usb = ["dep:ctap-hid-fido2", "dep:anyhow"]
+
+[dev-dependencies]
+vor-authenticator = { path = ".", features = ["software"] }
+vor-keys = { workspace = true, features = ["test-utils"] }

@@ -1,0 +1,101 @@
+[package]
+license.workspace = true
+name = "vor-onion"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vor-ids = { workspace = true }
+vor-crypto = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+zeroize.workspace = true
+tracing = { workspace = true }
+bytes = { version = "1", optional = true }
+http = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["client", "server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+
+# Real Tor transport — feature-gated so the heavy arti dependency tree
+# only enters the build when explicitly requested (e2e Tor tests, prod).
+arti-client = { workspace = true, optional = true }
+tor-hsservice = { workspace = true, optional = true }
+tor-hscrypto = { workspace = true, optional = true }
+tor-keymgr = { workspace = true, optional = true }
+tor-llcrypto = { workspace = true, optional = true }
+tor-proto = { workspace = true, optional = true }
+tor-cell = { workspace = true, optional = true }
+tor-rtcompat = { workspace = true, optional = true }
+tor-guardmgr = { workspace = true, optional = true }
+tor-config = { workspace = true, optional = true }
+tor-persist = { workspace = true, optional = true }
+tokio-util = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+safelog = { version = "0.10", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[features]
+default = []
+http-client = ["tor", "dep:bytes", "dep:http", "dep:http-body-util", "dep:hyper", "dep:hyper-util"]
+tor = [
+    "dep:tokio-rustls",
+    "dep:arti-client",
+    "dep:tor-hsservice",
+    "dep:tor-hscrypto",
+    "dep:tor-keymgr",
+    "dep:tor-llcrypto",
+    "dep:tor-proto",
+    "dep:tor-cell",
+    "dep:tor-rtcompat",
+    "dep:tor-guardmgr",
+    "dep:tor-config",
+    "dep:tor-persist",
+    "dep:tokio-util",
+    "dep:futures",
+    "dep:safelog",
+    "dep:serde",
+    "dep:serde_json",
+]
+# Loopback TCP for the UAT/Playwright harnesses only; no metadata protection.
+# Release builds carry every connection over Tor onion services.
+loopback = []
+# The simulated onion network, for tests and simulation only.
+sim = []
+
+[dev-dependencies]
+# The directory-preparation example rejects stale inputs before Arti bootstrap.
+# This filter is test tooling only; production Tor keeps its normal policy.
+arti-client = { workspace = true, features = ["dirfilter"] }
+tor-dirmgr = { version = "=0.48.0", default-features = false, features = ["dirfilter"] }
+tor-netdoc = { version = "=0.48.0", default-features = false }
+tor-netdir = { version = "=0.48.0", features = ["testing", "hs-service"] }
+vor-crypto = { workspace = true, features = ["test-utils"] }
+vor-fs.workspace = true
+ed25519-dalek.workspace = true
+futures.workspace = true
+openmls_rust_crypto.workspace = true
+vor-sim.workspace = true
+rusqlite.workspace = true
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
+vor-test-fixtures = { workspace = true }
+vor-onion = { workspace = true, features = ["sim"] }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[target.'cfg(vor_loom)'.dev-dependencies]
+loom.workspace = true
+
+[[example]]
+name = "prepare-directory"
+required-features = ["tor"]

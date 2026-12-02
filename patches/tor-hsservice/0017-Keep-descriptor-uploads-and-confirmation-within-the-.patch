@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Mon, 16 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Keep descriptor uploads and confirmation within the adaptive
+
+---
+ crates/tor-hsservice/src/internal_prelude.rs |  2 +-
+ crates/tor-hsservice/src/publish.rs          |  4 +-
+ crates/tor-hsservice/src/publish/reactor.rs  | 52 +++++++++++++++++---
+ 3 files changed, 49 insertions(+), 9 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/internal_prelude.rs b/crates/tor-hsservice/src/internal_prelude.rs
+index eb53da5..2764c73 100644
+--- a/crates/tor-hsservice/src/internal_prelude.rs
++++ b/crates/tor-hsservice/src/internal_prelude.rs
+@@ -77,7 +77,7 @@ pub(crate) use {
+     tor_circmgr::hspool::HsCircPool,
+     tor_config::{ConfigBuildError, Reconfigure, ReconfigureError},
+     tor_dirclient::request::HsDescUploadRequest,
+-    tor_dirclient::{Error as DirClientError, RequestFailedError, send_request},
++    tor_dirclient::{Error as DirClientError, RequestFailedError, send_request_with_response_timeout},
+     tor_error::define_asref_dyn_std_error,
+     tor_error::{Bug, ErrorKind, ErrorReport as _, HasKind},
+     tor_error::{bad_api_usage, internal, into_bad_api_usage, into_internal},
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 2649f2f..e99f8a5 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -537,6 +537,7 @@ mod test {
+         ChangedInputs,
+     }
+ 
++    #[allow(clippy::too_many_arguments)] // Existing scenario fixture inputs.
+     fn run_test<I: PollReadIter>(
+         runtime: MockRuntime,
+         nickname: HsNickname,
+@@ -747,6 +748,7 @@ mod test {
+     /// obtain the total expected number of uploads (this works because the test "HSDirs" all
+     /// behave the same, so the number of uploads is the number of HSDirs multiplied by the number
+     /// of retries).
++    #[allow(clippy::too_many_arguments)] // Existing scenario fixture inputs.
+     fn publish_after_ipt_change<I: PollReadIter>(
+         temp_dir: &Path,
+         poll_read_responses: I,
+@@ -763,7 +765,7 @@ mod test {
+         let (_config_tx, config_rx) = watch::channel_with(Arc::new(config));
+ 
+         let (mut mv, pv) = ipts_channel(&runtime, create_storage_handles(temp_dir).1).unwrap();
+-        let updates = std::cell::Cell::new(0u64);
++        let updates = std::cell::Cell::new(0_u64);
+         let update_ipts = || {
+             updates.set(updates.get() + 1);
+             let ipts: Vec<IptInSet> = test_data::test_parsed_hsdesc()
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 5f71573..cf89a54 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -762,12 +762,13 @@ async fn upload_to_directory<R: Runtime, T: MockableDirTunnel, D: MockableDirTun
+     readback: impl std::future::Future<Output = Result<D, tor_circmgr::Error>>,
+     hsdesc: Arc<str>,
+     blind_id: HsBlindId,
++    response_timeout: Duration,
+ ) -> Result<(), UploadError> {
+     let request = HsDescUploadRequest::new(hsdesc.clone());
+     let source = tunnel.source_info()
+         .map_err(into_internal!("Couldn't get SourceInfo for circuit"))?;
+     let mut stream = tunnel.begin_dir_stream().await.map_err(UploadError::Stream)?;
+-    let result = send_request(runtime, &request, &mut stream, source).await
++    let result = send_request_with_response_timeout(runtime, &request, &mut stream, source, response_timeout).await
+         .map_err(upload_request_error)
+         .and_then(|response| response.into_output_string().map_err(UploadError::from));
+     if result.as_ref().is_err_and(|error| error.needs_new_descriptor()) {
+@@ -779,7 +780,7 @@ async fn upload_to_directory<R: Runtime, T: MockableDirTunnel, D: MockableDirTun
+             let source = tunnel.source_info()
+                 .map_err(into_internal!("Couldn't get SourceInfo for circuit"))?;
+             let mut stream = tunnel.begin_dir_stream().await.map_err(UploadError::Stream)?;
+-            let stored = send_request(runtime, &request, &mut stream, source).await
++            let stored = send_request_with_response_timeout(runtime, &request, &mut stream, source, response_timeout).await
+                 .map_err(upload_request_error)?.into_output_string()?;
+             Ok::<_, UploadError>(stored == hsdesc.as_ref())
+         }.await;
+@@ -2029,7 +2030,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+     /// If an upload fails, this returns an `Err`. This function does not handle retries. It is up
+     /// to the caller to retry on failure.
+     ///
+-    /// This function does not handle timeouts.
++    /// The backoff controller bounds the whole attempt. HTTP response phases
++    /// use that same adaptive budget rather than a shorter generic deadline.
+     async fn upload_descriptor(
+         hsdesc: Arc<str>,
+         blind_id: HsBlindId,
+@@ -2048,7 +2050,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         upload_to_directory(
+             &imm.runtime, &tunnel,
+             imm.mockable.get_or_launch_hs_dir_readback(netdir, OwnedCircTarget::from_circ_target(hsdir)),
+-            hsdesc, blind_id,
++            hsdesc, blind_id, imm.mockable.estimate_upload_timeout(),
+         ).await
+     }
+ 
+@@ -2621,11 +2623,13 @@ mod test {
+ 
+     #[derive(Debug)]
+     struct DirectoryReplies {
++        delay: Option<(tor_rtmock::MockRuntime, Duration)>,
+         replies: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+         requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+     }
+ 
+     struct DirectoryStream {
++        delay: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+         reply: futures::io::Cursor<Vec<u8>>,
+         requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+         slot: usize,
+@@ -2639,7 +2643,7 @@ mod test {
+             let mut requests = self.requests.lock().unwrap();
+             let slot = requests.len();
+             requests.push(Vec::new());
+-            Ok(DirectoryStream { reply: futures::io::Cursor::new(reply),
++            Ok(DirectoryStream { delay: self.delay.as_ref().map(|(rt, delay)| Box::pin(rt.sleep(*delay)) as _), reply: futures::io::Cursor::new(reply),
+                 requests: self.requests.clone(), slot })
+         }
+         fn source_info(&self) -> tor_proto::Result<Option<SourceInfo>> { Ok(None) }
+@@ -2648,6 +2652,10 @@ mod test {
+     impl AsyncRead for DirectoryStream {
+         fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>,
+                      buf: &mut [u8]) -> std::task::Poll<std::io::Result<usize>> {
++            if let Some(delay) = &mut self.delay {
++                if delay.as_mut().poll(cx).is_pending() { return std::task::Poll::Pending; }
++                self.delay = None;
++            }
+             std::pin::Pin::new(&mut self.reply).poll_read(cx, buf)
+         }
+     }
+@@ -2663,6 +2671,34 @@ mod test {
+             -> std::task::Poll<std::io::Result<()>> { std::task::Poll::Ready(Ok(())) }
+     }
+ 
++    #[test]
++    fn slow_upload_and_confirmation_respect_the_attempt_deadline() {
++        tor_rtmock::MockRuntime::test_with_various(|rt| async move {
++            let driver = rt.clone();
++            let task = driver.spawn_join("publisher response deadline", async move {
++                for status in [200, 400] {
++                    let body: Arc<str> = Arc::from("synthetic signed descriptor");
++                    let tunnel = DirectoryReplies {
++                        delay: Some((rt.clone(), Duration::from_secs(12))),
++                        replies: std::sync::Mutex::new([format!("HTTP/1.0 {status} reply\r\n\r\n").into_bytes()].into()),
++                        requests: Arc::new(std::sync::Mutex::new(Vec::new())),
++                    };
++                    let readback = async { Ok(DirectoryReplies {
++                        delay: Some((rt.clone(), Duration::from_secs(12))),
++                        replies: std::sync::Mutex::new([format!("HTTP/1.0 200 OK\r\n\r\n{body}").into_bytes()].into()),
++                        requests: tunnel.requests.clone(),
++                    }) };
++                    let result = rt.timeout(Duration::from_secs(30), upload_to_directory(
++                        &rt, &tunnel, readback, body.clone(), HsBlindId::from([7; 32]), Duration::from_secs(30),
++                    )).await;
++                    assert!(result.as_ref().is_ok_and(|r| r.is_ok()), "{result:?}");
++                }
++            });
++            driver.advance_until_stalled().await;
++            task.await;
++        });
++    }
++
+     #[test]
+     fn rejected_upload_is_confirmed_only_by_identical_stored_bytes() {
+         use tor_rtcompat::ToplevelBlockOn;
+@@ -2681,6 +2717,7 @@ mod test {
+             let runtime = tor_rtmock::MockRuntime::new();
+             runtime.clone().block_on(async {
+                 let tunnel = DirectoryReplies {
++                    delay: None,
+                     replies: std::sync::Mutex::new([
+                         Vec::new(), // The acknowledgement was lost after storing sent.
+                         b"HTTP/1.0 400 Invalid HS descriptor. Rejected.\r\nContent-Length: 0\r\n\r\n".to_vec(),
+@@ -2691,16 +2728,17 @@ mod test {
+                 let download = || async {
+                     downloads.set(downloads.get() + 1);
+                     Ok(DirectoryReplies {
++                        delay: None,
+                         replies: std::sync::Mutex::new([readback.clone().into_bytes()].into()),
+                         requests: tunnel.requests.clone(),
+                     })
+                 };
+                 let first = upload_to_directory(&runtime, &tunnel, download(), Arc::from(sent),
+-                                                HsBlindId::from([7; 32])).await;
++                                                HsBlindId::from([7; 32]), Duration::from_secs(30)).await;
+                 assert!(first.is_err(), "a lost response alone cannot establish publication");
+                 assert_eq!(downloads.get(), 0, "ordinary failures must not launch read-back circuits");
+                 let result = upload_to_directory(&runtime, &tunnel, download(), Arc::from(sent),
+-                                                 HsBlindId::from([7; 32])).await;
++                                                 HsBlindId::from([7; 32]), Duration::from_secs(30)).await;
+                 assert_eq!(result.is_ok(), expected,
+                     "a duplicate rejection is success only after exact byte confirmation");
+                 assert_eq!(downloads.get(), 1, "one bounded download after rejection");

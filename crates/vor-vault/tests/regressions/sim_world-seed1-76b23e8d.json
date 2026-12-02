@@ -1,0 +1,26 @@
+{
+  "world": "sim_world",
+  "seed": 1,
+  "status": "open",
+  "violation": "AccessLost { slot: 3 }",
+  "actions": [
+    {
+      "admit_contributor": {
+        "slot": 3
+      }
+    },
+    {
+      "byzantine": {
+        "slot": 3,
+        "to": 2,
+        "attack": {
+          "equivocate": {
+            "key": 2,
+            "count": 8,
+            "twin": 4
+          }
+        }
+      }
+    }
+  ]
+}

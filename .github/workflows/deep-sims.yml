@@ -1,0 +1,58 @@
+name: Deep simulations
+
+# Every seeded world at 48 seeds. Everyday CI runs 8; the rarer schedules
+# only the wider sweep reaches run weekly and before every release.
+on:
+  schedule:
+    - cron: "41 3 * * 2"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  VOR_SIM_SEEDS: "48"
+
+jobs:
+  seeded:
+    name: Seeded worlds at 48 seeds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: deep-sims-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: deep-sims-
+      - name: Every seeded world, 48 seeds each
+        run: cargo test --locked --workspace --all-features --no-fail-fast --exclude vor-forensics seeded
+      # The memory world reads a production vor-headless process's memory,
+      # which needs root with CAP_SYS_PTRACE; the process runs as nobody.
+      - name: The memory world, 48 seeds, as root
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked --release -p vor-app --bin vor-headless
+          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless
+          VOR_HEADLESS=/tmp/vor-memory/vor-headless \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+            cargo test --locked --release -p vor-forensics --no-fail-fast seeded
+      - name: Keep any shrunk failures
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: shrunk-regressions
+          path: crates/*/tests/regressions/
+          retention-days: 30

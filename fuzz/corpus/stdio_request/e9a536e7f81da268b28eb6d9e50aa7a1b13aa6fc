@@ -1,0 +1,13 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_va01010101010101010101010101010101010101ssil01010101010101010101","expected":["0101010100ind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_va01010101010101010101010101010101010101ssil01010101010101010101","expected":["0101010100000000000000000000000000000000000009049050887641808730"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vaul0000000000000000000000000009049050887641808730"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vault\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdff703e8f48d6f814e\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\",\"secret\":\"e8923b8011c9597f5a49423ef86419f30c0857523f7fdb7063527b42bd9681a9\",\"expires\":170005e996ba7c4ef1818c213ea241#bdb0cbd9cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{e","programs":""}
+{"kind":"lock"000000000000000000000000000000000009049050887641808730"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vaul0000000000000000000000000009049050887641808730"]}
+{"invitation":"{\"type\":\"vor.invite.v1\",\"vault\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdff703e8f48d6f814e\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\",\"secret\":\"e8923b8011c9597f5a49423ef86419f30c0857523f7fdb7063527b42bd9681a9\",\"expires\":170005e996ba7c4ef1818c213ea241#bdb0cbd9cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{e","programs":""}
+{"kind":"lock"}

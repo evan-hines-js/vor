@@ -1,0 +1,1 @@
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"sallet":{"endpoint":{"address":"d.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}

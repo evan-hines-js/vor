@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH 2/2] arti-client: make dormant mode hold for running tasks and
+ the onion circuit pool
+
+tasks_monitor_dormant cancelled each periodic task's pending firing, but
+a task that was running at that moment rescheduled itself when it
+finished, so dormancy did not hold. Suspend the schedules as well, and
+resume them on waking. Also tell the onion circuit pool, so that a
+refill already under way builds no further circuits.
+---
+ crates/arti-client/src/client.rs | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -1343,6 +1343,8 @@
+                 chanmgr.clone(),
+                 #[cfg(feature = "bridge-client")]
+                 bridge_desc_mgr.clone(),
++                #[cfg(any(feature = "onion-service-client", feature = "onion-service-service"))]
++                hs_circ_pool.clone(),
+                 periodic_task_handles,
+             ))
+             .map_err(|e| ErrorDetail::from_spawn("periodic task dormant monitor", e))?;
+@@ -2593,6 +2595,8 @@
+     netdir: Arc<dyn NetDirProvider>,
+     chanmgr: Arc<tor_chanmgr::ChanMgr<R>>,
+     #[cfg(feature = "bridge-client")] bridge_desc_mgr: Arc<Mutex<Option<Arc<BridgeDescMgr<R>>>>>,
++    #[cfg(any(feature = "onion-service-client", feature = "onion-service-service"))]
++    hs_circ_pool: Arc<tor_circmgr::hspool::HsCircPool<R>>,
+     periodic_task_handles: Vec<TaskHandle>,
+ ) {
+     while let Some(Some(mode)) = dormant_rx.next().await {
+@@ -2613,10 +2617,19 @@
+ 
+         let is_dormant = matches!(mode, DormantMode::Soft);
+ 
++        // Stop the onion circuit pool between attempts too, so that a refill
++        // already under way builds nothing more.
++        #[cfg(any(feature = "onion-service-client", feature = "onion-service-service"))]
++        hs_circ_pool.set_dormant(is_dormant);
++
+         for task in periodic_task_handles.iter() {
+             if is_dormant {
++                // Suspending, not only cancelling, keeps a task that is
++                // running now from rescheduling itself while we are dormant.
+                 task.cancel();
++                task.suspend();
+             } else {
++                task.resume();
+                 task.fire();
+             }
+         }
+-- 
+2.39.5 (Apple Git-154)
+

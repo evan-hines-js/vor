@@ -1,0 +1,10 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010170707070707070707070707070707070707070707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdff703e8f48d6f814e\",\"onio8ec3f62ab25243847491c90fb458c65e996ba7c4ef1818c213ea241abdb0cbd9cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"approve_payment","offer":"0707070707070value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"01010101010101010101010170707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdfbbe65ad7db4105a994c332f144b116cf8ec3f62ab25243847491c90fb458c65e996ba7c4ef1818c213ea241abdb0cbd9cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"approve_payment","offer":"0707070707070707070707070707070707070707070707070707070707070707afef0a92d0e40afd8fe68b80ea3ebfc89fabc2b965f5ed6a3ff5b50f8296ecfd0452d38bbb6dca3bd6d04394597e3366477510c"}
+{"kind":"lock"}

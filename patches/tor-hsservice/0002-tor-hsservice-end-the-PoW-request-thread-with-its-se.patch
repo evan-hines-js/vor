@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Fri, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] tor-hsservice: end the PoW request thread with its service
+
+With hs-pow-full, every onion service started two blocking threads, even
+when proof of work is disabled. Each first waited for a timely network
+directory, and the expiry thread then looped forever. A service hosted on a
+client that never bootstrapped kept both threads blocked, and every service
+left its expiry thread behind when it ended. A Tokio runtime waits for its
+blocking threads when dropped, so dropping one hung.
+
+One thread now accepts requests and expires old ones. It reads consensus
+parameters as it needs them (the defaults until a directory arrives), so it
+never waits for one. It waits on requests ahead of the expiry timer and
+ends when the service drops its sender of requests: Tokio shuts down tasks
+before its timers, so the thread sees the closed channel first.
+---
+ crates/tor-hsservice/src/pow/v1.rs | 261 +++++++++++++++++------------
+ 1 file changed, 151 insertions(+), 110 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/pow/v1.rs b/crates/tor-hsservice/src/pow/v1.rs
+index 5b56889..d632bc4 100644
+--- a/crates/tor-hsservice/src/pow/v1.rs
++++ b/crates/tor-hsservice/src/pow/v1.rs
+@@ -12,7 +12,7 @@ use std::{
+ 
+ use arrayvec::ArrayVec;
+ use equix::EquiXBuilder;
+-use futures::{SinkExt, StreamExt};
++use futures::{FutureExt as _, SinkExt, StreamExt};
+ use futures::{Stream, channel::mpsc};
+ use num_traits::FromPrimitive;
+ use rand::CryptoRng;
+@@ -314,7 +314,10 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+         };
+         let pow_manager = Arc::new(PowManagerGeneric(RwLock::new(state)));
+ 
+-        rend_req_rx.start_accept_thread(runtime, pow_manager.clone(), rend_req_rx_channel);
++        // The thread ends once the service drops its sender of rendezvous requests. Nothing
++        // waits for it, so its handle is detached.
++        let _accepting =
++            rend_req_rx.start_accept_thread(runtime, pow_manager.clone(), rend_req_rx_channel);
+ 
+         Ok(NewPowManager {
+             pow_manager,
+@@ -928,46 +931,21 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> RendRequestReceiver<R,
+         })))
+     }
+ 
+-    // spawn_blocking executes immediately, but some of our abstractions make clippy not
+-    // realize this.
+-    #[allow(clippy::let_underscore_future)]
+-    /// Start helper thread to accept and validate [`RendRequest`]s.
++    /// Start the helper thread that accepts and validates [`RendRequest`]s, and expires old ones.
++    ///
++    /// The thread ends once every sender of `inner_receiver` is dropped, as when the service
++    /// shuts down, whether or not a network directory ever arrived.
+     fn start_accept_thread<P: MockablePowManager + Send + Sync + 'static>(
+         &self,
+         runtime: R,
+         pow_manager: Arc<P>,
+         inner_receiver: mpsc::Receiver<Q>,
+-    ) {
+-        let receiver = self.clone();
+-        let runtime_clone = runtime.clone();
+-        let _ = runtime.clone().spawn_blocking(move || {
+-            if let Err(err) =
+-                receiver
+-                    .clone()
+-                    .accept_loop(&runtime_clone, &pow_manager, inner_receiver)
+-            {
+-                warn_report!(err, "PoW accept loop error!");
+-                receiver
+-                    .0
+-                    .lock()
+-                    .expect("Lock poisoned")
+-                    .status_tx
+-                    .send_broken(Problem::Pow(err));
+-            }
+-        });
+-
++    ) -> R::ThreadHandle<()> {
+         let receiver = self.clone();
+-        let _ = runtime.clone().spawn_blocking(move || {
+-            if let Err(err) = receiver.clone().expire_old_requests_loop(&runtime) {
+-                warn_report!(err, "PoW request expiration loop error!");
+-                receiver
+-                    .0
+-                    .lock()
+-                    .expect("Lock poisoned")
+-                    .status_tx
+-                    .send_broken(Problem::Pow(err));
+-            }
+-        });
++        let spawner = runtime.clone();
++        spawner.spawn_blocking(move || {
++            receiver.accept_loop(&runtime, &pow_manager, inner_receiver);
++        })
+     }
+ 
+     /// Update the suggested effort value, as per the algorithm in prop362
+@@ -1044,13 +1022,17 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> RendRequestReceiver<R,
+     }
+ 
+     /// Loop to accept message from the wrapped [`mpsc::Receiver`], validate PoW solves, and
+-    /// enqueue onto the priority queue.
++    /// enqueue onto the priority queue, and to remove requests older than our timeout from it.
++    ///
++    /// Returns once every sender of `receiver` is dropped. Consensus parameters are read as each
++    /// request arrives: before any network directory arrives they are the defaults, so the loop
++    /// never waits for one.
+     fn accept_loop<P: MockablePowManager>(
+         self,
+         runtime: &R,
+         pow_manager: &Arc<P>,
+         mut receiver: mpsc::Receiver<Q>,
+-    ) -> Result<(), PowError> {
++    ) {
+         let mut request_num = 0;
+ 
+         let netdir_provider = self
+@@ -1059,17 +1041,6 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> RendRequestReceiver<R,
+             .expect("Lock poisoned")
+             .netdir_provider
+             .clone();
+-        let net_params = runtime
+-            .reenter_block_on(netdir_provider.wait_for_netdir(tor_netdir::Timeliness::Timely))?
+-            .params()
+-            .clone();
+-
+-        let max_effort: u32 = net_params
+-            .hs_pow_v1_max_effort
+-            .get()
+-            .try_into()
+-            .expect("Bounded i32 not in range of u32?!");
+-        let max_effort = Effort::from(max_effort);
+ 
+         let config_rx = self.0.lock().expect("Lock poisoned").config_rx.clone();
+ 
+@@ -1106,22 +1077,82 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> RendRequestReceiver<R,
+                     "arti_hss_pow_rendrequest_effort_hist",
+                     "nickname" => nickname.clone()
+                 );
++                let counter_rendrequest_expired = metrics::counter!(
++                    "arti_hss_pow_rendrequest_expired_total",
++                    "nickname" => nickname.clone()
++                );
+             }
+         }
+ 
+         loop {
+-            let rend_request = if let Some(rend_request) = runtime.reenter_block_on(receiver.next())
+-            {
+-                rend_request
+-            } else {
+-                self.0
+-                    .lock()
+-                    .expect("Lock poisoned")
+-                    .status_tx
+-                    .send_shutdown();
+-                return Ok(());
++            let params = netdir_provider.params();
++            let net_params: &NetParameters = (*params).as_ref();
++            let max_age: Duration = net_params
++                .hs_pow_v1_service_intro_timeout
++                .try_into()
++                .expect(
++                    "Couldn't convert HiddenServiceProofOfWorkV1ServiceIntroTimeoutSeconds to Duration",
++                );
++
++            // Wake up when the oldest request will reach the expiration age, if there is one.
++            let expiry = self
++                .0
++                .lock()
++                .expect("Lock poisoned")
++                .queue
++                .first()
++                .map(|r| {
++                    max_age.saturating_sub(runtime.now().saturating_duration_since(r.recv_time))
++                });
++
++            // Requests come first: once the service ends, its senders are dropped before
++            // anything else it ran, such as the runtime's timers, shuts down.
++            let next = runtime.reenter_block_on(async {
++                match expiry {
++                    None => receiver
++                        .next()
++                        .await
++                        .map_or(Accepted::Ended, Accepted::Request),
++                    Some(wait_time) => futures::select_biased! {
++                        request = receiver.next() => {
++                            request.map_or(Accepted::Ended, Accepted::Request)
++                        }
++                        () = runtime.sleep(wait_time).fuse() => Accepted::ExpiryDue,
++                    },
++                }
++            });
++
++            let rend_request = match next {
++                Accepted::Request(rend_request) => rend_request,
++                Accepted::ExpiryDue => {
++                    let mut inner = self.0.lock().expect("Lock poisoned");
++                    let now = runtime.now();
++                    let prev_len = inner.queue.len();
++                    inner.queue.retain(|r| now - r.recv_time < max_age);
++                    let dropped = prev_len - inner.queue.len();
++                    tracing::trace!(dropped, "Expired timed out RendRequests");
++                    #[cfg(feature = "metrics")]
++                    counter_rendrequest_expired
++                        .increment(dropped.try_into().expect("usize overflowed u64!"));
++                    continue;
++                }
++                Accepted::Ended => {
++                    self.0
++                        .lock()
++                        .expect("Lock poisoned")
++                        .status_tx
++                        .send_shutdown();
++                    return;
++                }
+             };
+ 
++            let max_effort: u32 = net_params
++                .hs_pow_v1_max_effort
++                .get()
++                .try_into()
++                .expect("Bounded i32 not in range of u32?!");
++            let max_effort = Effort::from(max_effort);
++
+             if config_rx.borrow().enable_pow {
+                 let rend_request =
+                     match RendRequestOrdByEffort::new(rend_request, max_effort, request_num) {
+@@ -1203,57 +1234,16 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> RendRequestReceiver<R,
+             }
+         }
+     }
++}
+ 
+-    /// Loop to check for messages that are older than our timeout and remove them from the queue.
+-    fn expire_old_requests_loop(self, runtime: &R) -> Result<(), PowError> {
+-        let netdir_provider = self
+-            .0
+-            .lock()
+-            .expect("Lock poisoned")
+-            .netdir_provider
+-            .clone();
+-        let net_params = runtime
+-            .reenter_block_on(netdir_provider.wait_for_netdir(tor_netdir::Timeliness::Timely))?
+-            .params()
+-            .clone();
+-
+-        let max_age: Duration = net_params
+-            .hs_pow_v1_service_intro_timeout
+-            .try_into()
+-            .expect(
+-                "Couldn't convert HiddenServiceProofOfWorkV1ServiceIntroTimeoutSeconds to Duration",
+-            );
+-
+-        let nickname = self.0.lock().expect("Lock poisoned").nickname.to_string();
+-        #[cfg(feature = "metrics")]
+-        let counter_rendrequest_expired = metrics::counter!("arti_hss_pow_rendrequest_expired_total", "nickname" => nickname.clone());
+-
+-        loop {
+-            let inner = self.0.lock().expect("Lock poisoned");
+-            // Wake up when the oldest request will reach the expiration age, or, if there are no
+-            // items currently in the queue, wait for the maximum age.
+-            let wait_time = inner
+-                .queue
+-                .first()
+-                .map(|r| {
+-                    max_age.saturating_sub(runtime.now().saturating_duration_since(r.recv_time))
+-                })
+-                .unwrap_or(max_age);
+-            drop(inner);
+-
+-            runtime.reenter_block_on(runtime.sleep(wait_time));
+-
+-            let mut inner = self.0.lock().expect("Lock poisoned");
+-            let now = runtime.now();
+-            let prev_len = inner.queue.len();
+-            inner.queue.retain(|r| now - r.recv_time < max_age);
+-            let dropped = prev_len - inner.queue.len();
+-            tracing::trace!(dropped, "Expired timed out RendRequests");
+-            #[cfg(feature = "metrics")]
+-            counter_rendrequest_expired
+-                .increment(dropped.try_into().expect("usize overflowed u64!"));
+-        }
+-    }
++/// What the accept loop of a [`RendRequestReceiver`] woke up for.
++enum Accepted<Q> {
++    /// A request arrived.
++    Request(Q),
++    /// The oldest queued request reached the expiration age.
++    ExpiryDue,
++    /// Every sender of requests was dropped.
++    Ended,
+ }
+ 
+ impl<R: Runtime, Q: MockableRendRequest> Stream for RendRequestReceiver<R, Q> {
+@@ -1395,7 +1385,7 @@ mod test {
+             config_rx,
+         );
+         let (tx, rx) = mpsc::channel(32);
+-        receiver.start_accept_thread(runtime.clone(), pow_manager, rx);
++        let _accepting = receiver.start_accept_thread(runtime.clone(), pow_manager, rx);
+ 
+         (receiver, tx, suggested_effort, net_params, config_tx)
+     }
+@@ -1551,6 +1541,57 @@ mod test {
+         });
+     }
+ 
++    /// A receiver whose network directory never arrives, as before bootstrap.
++    fn make_receiver_without_netdir(
++        runtime: &MockRuntime,
++    ) -> (
++        RendRequestReceiver<MockRuntime, MockRendRequest>,
++        mpsc::Sender<MockRendRequest>,
++        <MockRuntime as tor_rtcompat::Blocking>::ThreadHandle<()>,
++    ) {
++        let nickname = HsNickname::new("test-hs".to_string()).unwrap();
++        let (_config_tx, config_rx) = postage::watch::channel_with(Arc::new(
++            OnionServiceConfigBuilder::default()
++                .nickname(nickname.clone())
++                .enable_pow(true)
++                .build()
++                .unwrap(),
++        ));
++        let receiver: RendRequestReceiver<_, MockRendRequest> = RendRequestReceiver::new(
++            runtime.clone(),
++            nickname,
++            Arc::new(Mutex::new(Effort::zero())),
++            Arc::new(TestNetDirProvider::new()),
++            StatusSender::new(OnionServiceStatus::new_shutdown()).into(),
++            config_rx,
++        );
++        let (tx, rx) = mpsc::channel(32);
++        let accepting = receiver.start_accept_thread(runtime.clone(), Arc::new(MockPowManager), rx);
++        (receiver, tx, accepting)
++    }
++
++    #[test]
++    fn test_accept_thread_ends_with_the_service_without_netdir() {
++        MockRuntime::test_with_various(|runtime| async move {
++            let (_receiver, tx, accepting) = make_receiver_without_netdir(&runtime);
++
++            // The service ends before any network directory arrives.
++            drop(tx);
++
++            accepting.await;
++        });
++    }
++
++    #[test]
++    fn test_requests_accepted_without_netdir() {
++        MockRuntime::test_with_various(|runtime| async move {
++            let (mut receiver, mut tx, _accepting) = make_receiver_without_netdir(&runtime);
++
++            tx.send(make_req(0, Some(0))).await.unwrap();
++            assert_eq!(receiver.next().await.unwrap().id, 0);
++        });
++    }
++
+     #[test]
+     fn test_rendrequest_timeout() {
+         MockRuntime::test_with_various(|runtime| async move {

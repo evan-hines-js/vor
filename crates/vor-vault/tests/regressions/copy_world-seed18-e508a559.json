@@ -1,0 +1,21 @@
+{
+  "world": "copy_world",
+  "seed": 18,
+  "status": "fixed",
+  "violation": "CopySilent { slot: 3 }",
+  "actions": [
+    {
+      "unrecorded_edit": {
+        "holder": 3,
+        "writer": 1,
+        "key": 0
+      }
+    },
+    {
+      "clone": {
+        "slot": 3
+      }
+    },
+    "heal"
+  ]
+}

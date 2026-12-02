@@ -1,0 +1,25 @@
+{
+  "world": "sim_world",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "NotRetryable { slot: 0, point: InvitationDelete }",
+  "actions": [
+    {
+      "admit": {
+        "slot": 3
+      }
+    },
+    {
+      "fault": {
+        "slot": 1,
+        "point": "invitation_delete",
+        "abort": false,
+        "op": {
+          "revoke_invitation": {
+            "target": 3
+          }
+        }
+      }
+    }
+  ]
+}

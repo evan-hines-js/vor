@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vor <dev@vor.invalid>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Refresh publication on late directory descriptors
+
+---
+ crates/tor-hsservice/src/publish.rs         | 80 +++++++++++++++++++--
+ crates/tor-hsservice/src/publish/reactor.rs | 19 ++---
+ 2 files changed, 84 insertions(+), 15 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 48d1a60..c28505e 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -487,6 +487,26 @@ mod test {
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
++    /// Deliver descriptor arrivals without inventing a new consensus.
++    struct DescriptorProvider(TestNetDirProvider);
++
++    impl NetDirProvider for DescriptorProvider {
++        fn netdir(&self, timeliness: tor_netdir::Timeliness) -> tor_netdir::Result<Arc<NetDir>> {
++            self.0.netdir(timeliness)
++        }
++        fn events(&self) -> futures::stream::BoxStream<'static, tor_netdir::DirEvent> {
++            use futures::StreamExt as _;
++            Box::pin(self.0.events().map(|_| tor_netdir::DirEvent::NewDescriptors))
++        }
++        fn params(&self) -> Arc<dyn AsRef<tor_netdir::params::NetParameters>> {
++            self.0.params()
++        }
++        fn protocol_statuses(&self) -> Option<(std::time::SystemTime,
++            Arc<tor_netdoc::doc::netstatus::ProtoStatuses>)> {
++            self.0.protocol_statuses()
++        }
++    }
++
+     fn run_test<I: PollReadIter>(
+         runtime: MockRuntime,
+         nickname: HsNickname,
+@@ -495,6 +515,7 @@ mod test {
+         config_rx: watch::Receiver<Arc<OnionServiceConfig>>,
+         status_tx: StatusSender,
+         netdir: NetDir,
++        descriptor_update: Option<(NetDir, usize)>,
+         reactor_event: impl FnOnce(),
+         poll_read_responses: I,
+         expected_upload_count: usize,
+@@ -502,8 +523,8 @@ mod test {
+         expect_errors: bool,
+     ) {
+         runtime.clone().block_on(async move {
+-            let netdir_provider: Arc<dyn NetDirProvider> =
+-                Arc::new(TestNetDirProvider::from(netdir));
++            let updates = Arc::new(DescriptorProvider(TestNetDirProvider::from(netdir)));
++            let netdir_provider: Arc<dyn NetDirProvider> = updates.clone();
+             let publish_count = Default::default();
+             let circpool = MockReactorState {
+                 publish_count: Arc::clone(&publish_count),
+@@ -585,6 +606,21 @@ mod test {
+             }
+             assert!(status.current_problem().is_none());
+ 
++            if let Some((updated, additional)) = descriptor_update {
++                // Only the newly selected directory needs an upload. Existing successes
++                // must survive both this update and a repeated notification.
++                updates.0.set_netdir_and_notify(updated.clone()).await;
++                runtime.progress_until_stalled().await;
++                runtime.advance_by(Duration::from_secs(61)).await;
++                runtime.progress_until_stalled().await;
++                assert_eq!(publish_count.load(Ordering::SeqCst), initial_publish_count + additional);
++                updates.0.set_netdir_and_notify(updated).await;
++                runtime.progress_until_stalled().await;
++                runtime.advance_by(Duration::from_secs(61)).await;
++                runtime.progress_until_stalled().await;
++                assert_eq!(publish_count.load(Ordering::SeqCst), initial_publish_count + additional);
++            }
++
+             if republish_count > 0 {
+                 /// The latest time the descriptor can be republished.
+                 const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 120);
+@@ -624,6 +660,7 @@ mod test {
+         multiplier: usize,
+         republish_count: usize,
+         expect_errors: bool,
++        late_descriptor: bool,
+     ) {
+         let runtime = MockRuntime::new();
+         let nickname = HsNickname::try_from(TEST_SVC_NICKNAME.to_string()).unwrap();
+@@ -649,11 +686,35 @@ mod test {
+             });
+         };
+ 
+-        let netdir = testnet::construct_netdir().unwrap_if_sufficient().unwrap();
++        use tor_netdir::{MdReceiver, PartialNetDir};
++        let (consensus, descriptors) = testnet::construct_network().unwrap();
++        let mut directory = PartialNetDir::new(consensus.clone(), None);
++        for descriptor in &descriptors {
++            assert!(directory.add_microdesc(descriptor.clone()));
++        }
++        let netdir = directory.unwrap_if_sufficient().unwrap();
+         let keystore_dir = tempdir().unwrap();
+ 
+         let (_hsid, blind_id, keymgr) = init_keymgr(&keystore_dir, &nickname, &netdir);
+ 
++        let (netdir, descriptor_update) = if late_descriptor {
++            let missing = *netdir.hs_dirs_upload(blind_id, netdir.hs_time_period())
++                .unwrap().next().unwrap().ed_identity().unwrap();
++            let mut partial = PartialNetDir::new(consensus, None);
++            for descriptor in descriptors {
++                if descriptor.ed25519_id() != &missing {
++                    assert!(partial.add_microdesc(descriptor));
++                }
++            }
++            let initial = partial.unwrap_if_sufficient().unwrap();
++            let previous: Vec<_> = initial.hs_dirs_upload(blind_id, initial.hs_time_period())
++                .unwrap().map(|relay| *relay.ed_identity().unwrap()).collect();
++            let additional = netdir.hs_dirs_upload(blind_id, netdir.hs_time_period())
++                .unwrap().filter(|relay| !previous.contains(relay.ed_identity().unwrap())).count();
++            assert_eq!(additional, 1);
++            (initial, Some((netdir, additional)))
++        } else { (netdir, None) };
++
+         let hsdir_count = netdir
+             .hs_dirs_upload(blind_id, netdir.hs_time_period())
+             .unwrap()
+@@ -675,6 +736,7 @@ mod test {
+             config_rx,
+             status_tx,
+             netdir,
++            descriptor_update,
+             update_ipts,
+             poll_read_responses,
+             expected_upload_count,
+@@ -683,12 +745,18 @@ mod test {
+         );
+     }
+ 
++    #[test]
++    fn late_descriptors_publish_only_to_new_directories() {
++        let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, true));
++    }
++
+     #[test]
+     fn publish_after_ipt_change_no_errors() {
+         // The HSDirs always respond with 200 OK, so we expect to publish hsdir_count times.
+         let poll_reads = [Ok(OK_RESPONSE.into())].into_iter();
+ 
+-        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false));
++        test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, 0, false, false));
+     }
+ 
+     #[test]
+@@ -712,7 +780,7 @@ mod test {
+             ]
+             .into_iter();
+ 
+-            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true));
++            test_temp_dir!().used_by(|dir| publish_after_ipt_change(dir, poll_reads, 2, 0, true, false));
+         }
+     }
+ 
+@@ -723,7 +791,7 @@ mod test {
+         const REUPLOAD_COUNT: usize = 4;
+ 
+         test_temp_dir!()
+-            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false));
++            .used_by(|dir| publish_after_ipt_change(dir, poll_reads, 1, REUPLOAD_COUNT, false, false));
+     }
+ 
+     // TODO (#1120): test that the descriptor is republished when the config changes
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 0cb12f5..ca35173 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -508,7 +508,7 @@ impl TimePeriodContext {
+         params: HsDirParams,
+         blind_id: HsBlindId,
+         netdir: &Arc<NetDir>,
+-        old_hsdirs: impl Iterator<Item = &'r (RelayIds, DescriptorStatus)>,
++        old_hsdirs: impl Iterator<Item = &'r (RelayIds, DescriptorStatus)> + Clone,
+         old_upload_results: Vec<HsDirUploadStatus>,
+     ) -> Result<Self, FatalError> {
+         let period = params.time_period();
+@@ -535,7 +535,7 @@ impl TimePeriodContext {
+         period: TimePeriod,
+         blind_id: HsBlindId,
+         netdir: &Arc<NetDir>,
+-        mut old_hsdirs: impl Iterator<Item = &'r (RelayIds, DescriptorStatus)>,
++        old_hsdirs: impl Iterator<Item = &'r (RelayIds, DescriptorStatus)> + Clone,
+     ) -> Result<Vec<(RelayIds, DescriptorStatus)>, FatalError> {
+         let hs_dirs = netdir.hs_dirs_upload(blind_id, period)?;
+ 
+@@ -552,9 +552,9 @@ impl TimePeriodContext {
+ 
+                 let relay_id = builder.build().unwrap_or_else(|_| RelayIds::empty());
+ 
+-                // Have we uploaded the descriptor to thiw relay before? If so, we don't need to
++                // Have we uploaded the descriptor to this relay before? If so, we don't need to
+                 // reupload it unless it was already dirty and due for a reupload.
+-                let status = match old_hsdirs.find(|(id, _)| *id == relay_id) {
++                let status = match old_hsdirs.clone().find(|(id, _)| *id == relay_id) {
+                     Some((_, status)) => *status,
+                     None => DescriptorStatus::Dirty,
+                 };
+@@ -827,11 +827,12 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                     return Ok(ShutdownStatus::Terminate);
+                 };
+ 
+-                if !matches!(netdir_event, DirEvent::NewConsensus) {
++                if !matches!(netdir_event, DirEvent::NewConsensus | DirEvent::NewDescriptors) {
+                     return Ok(ShutdownStatus::Continue);
+                 };
+ 
+-                // The consensus changed. Grab a new NetDir.
++                // A usable directory can gain HSDirs as missing descriptors arrive.
++                // Refresh it while retaining successful uploads to unchanged HSDirs.
+                 let netdir = match self.dir_provider.netdir(Timeliness::Timely) {
+                     Ok(y) => y,
+                     Err(e) => {
+@@ -851,7 +852,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                     }
+                 };
+                 let relevant_periods = netdir.hs_all_time_periods();
+-                self.handle_consensus_change(netdir).await?;
++                self.handle_directory_change(netdir).await?;
+                 expire_publisher_keys(
+                     &self.imm.keymgr,
+                     &self.imm.nickname,
+@@ -995,8 +996,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+     }
+ 
+     /// Maybe update our list of HsDirs.
+-    async fn handle_consensus_change(&mut self, netdir: Arc<NetDir>) -> Result<(), FatalError> {
+-        trace!("the consensus has changed; recomputing HSDirs");
++    async fn handle_directory_change(&mut self, netdir: Arc<NetDir>) -> Result<(), FatalError> {
++        trace!("the directory has changed; recomputing HSDirs");
+ 
+         let _old: Option<Arc<NetDir>> = self.replace_netdir(netdir);
+ 

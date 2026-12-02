@@ -1,0 +1,7 @@
+{"kind":"list"}
+{"kind":"open","password":"correctddc1179951bbe65ad7db4105a994c332f144b116cf8ec3f62ab25243847491c90fb458c65e996ba7c4ef1818c213ea241abdb0cbd9cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"approve_payment","d":"https"c2b965f5ed6a3ff5b50f8296ecfd0452d38bbb6dca3bd6d04394597cef6f38bo873a952288191ec354ef6bd1e7e2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.examp+e","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

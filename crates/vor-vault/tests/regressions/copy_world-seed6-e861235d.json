@@ -1,0 +1,32 @@
+{
+  "world": "copy_world",
+  "seed": 6,
+  "status": "fixed",
+  "violation": "FalseAccusation { slot: 0 }",
+  "actions": [
+    {
+      "clone": {
+        "slot": 1
+      }
+    },
+    {
+      "write": {
+        "slot": 1,
+        "key": 0,
+        "value": 198
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 190,
+        "op": {
+          "write": {
+            "key": 2,
+            "value": 107
+          }
+        }
+      }
+    },
+    "heal"
+  ]
+}

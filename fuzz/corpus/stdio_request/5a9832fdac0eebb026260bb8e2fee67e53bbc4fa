@@ -1,0 +1,8 @@
+{"kind":"list"}
+{"kind":"open","password":"corr]ct horse"}
+{cddf9c44d5208570d\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"approve_payment",94597e3130b43e03c96172b7d967cef6f38bf873a952288191ec354ef6bd1e7e2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesbrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjleh,\"noise\":\"a4\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\e 9292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209\",\"secret\":\"e8923b8011c9597f5a4942700086400,\"signature\":\"6ac69ddc1179951bbe65ad00677566b8b7019a41g7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"oepo"}

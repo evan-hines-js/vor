@@ -1,0 +1,120 @@
+# cargo-deny policy for Vor. Run through `scripts/supply-chain-check.sh`.
+# Rationale for every entry lives in docs/SUPPLY_CHAIN.md.
+
+[graph]
+# Every target platform and every feature: a release may enable any of them.
+targets = []
+all-features = true
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# RustSec advisory database. Vulnerabilities, unsound code, yanked versions,
+# and unmaintained crates all fail the gate unless listed below with a reason.
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    # rsa 0.9 Marvin timing attack on private-key decryption/signing. Reached
+    # through arti's ssh-key fork for keystore parsing and Tor's legacy RSA
+    # identity verification; Vor performs no RSA private-key operation.
+    { id = "RUSTSEC-2023-0071", reason = "arti uses RSA public-key verification only; no RSA private-key op" },
+    # glib 0.18 VariantStrIter unsoundness. Linux-only, pulled by Tauri's
+    # gtk 0.18 stack; Vor never calls GVariant string iteration. Fixed in
+    # glib 0.20, which Tauri/wry/tao/muda have not adopted.
+    { id = "RUSTSEC-2024-0429", reason = "Tauri gtk 0.18 stack; VariantStrIter unused by Vor" },
+    # Unmaintained build-time proc macros with no successor in the upstream
+    # crates that pull them: paste (arti pwd-grp/tor-config),
+    # proc-macro-error (Tauri glib-macros), proc-macro-error2 (arti getset).
+    { id = "RUSTSEC-2024-0436", reason = "build-time proc macro via arti; no upstream replacement yet" },
+    { id = "RUSTSEC-2024-0370", reason = "build-time proc macro via Tauri glib-macros; no upstream replacement yet" },
+    { id = "RUSTSEC-2026-0173", reason = "build-time proc macro via arti getset; no upstream replacement yet" },
+]
+
+[licenses]
+# Vor is AGPL-3.0-or-later. Every license here is GPL-3.0-compatible (FSF
+# list), and AGPL-3.0 section 13 permits combining with GPL-3.0 code, so all
+# of them link into an AGPL-3.0-or-later binary.
+allow = [
+    "0BSD",
+    "AGPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
+    "ISC",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-or-later",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+exceptions = [
+    # The SQLCipher amalgamation: SQLite's public-domain blessing and
+    # libtomcrypt's WTFPL, both free and GPL-compatible, for this crate only.
+    { crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] },
+    # libFuzzer's University of Illinois/NCSA license, free and
+    # GPL-compatible, in the fuzz harness only; no release links it.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+    # Arti's onion-service proof of work (Equi-X over HashX), from tevador's
+    # LGPL-3.0 reference; LGPL-3.0 links into a GPL-3.0-or-later binary.
+    { crate = "equix", allow = ["LGPL-3.0-only"] },
+    { crate = "hashx", allow = ["LGPL-3.0-only"] },
+]
+
+[licenses.private]
+# Workspace crates carry `publish = false`; they are still license-checked.
+ignore = false
+registries = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+deny = [
+    # Unmaintained serializer; the project uses borsh and postcard.
+    { name = "bincode" },
+    # The only TLS stack is rustls; native TLS stacks widen the trusted base.
+    { name = "openssl" },
+    { name = "native-tls" },
+    # SQLCipher needs a crypto library for its page cipher. libsqlite3-sys
+    # builds the one pinned OpenSSL from source (openssl-src) and links it
+    # statically on every platform; nothing else may use it.
+    { name = "openssl-sys", wrappers = ["libsqlite3-sys"], reason = "SQLCipher's page cipher only; rustls stays the only TLS stack" },
+    { name = "openssl-src", wrappers = ["openssl-sys"], reason = "the pinned OpenSSL source SQLCipher's crypto is built from" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+# crates.io only. No git dependencies. The vendored OpenMLS, HPKE,
+# openssl-src, clipboard-plugin and Arti 0.48 (arti-client,
+# tor-circmgr, tor-dirmgr, tor-persist, tor-hsservice) packages under vendor/
+# are path dependencies selected by `[patch.crates-io]`; cargo-deny treats
+# path sources as local and they are reviewed through patches/ (see
+# vendor/README.md).
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

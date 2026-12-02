@@ -1,0 +1,230 @@
+{
+  "world": "sync",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "Diverged",
+  "actions": [
+    {
+      "Advance": {
+        "seconds": 42
+      }
+    },
+    {
+      "Break": {
+        "a": 1,
+        "b": 2,
+        "bytes": 2165
+      }
+    },
+    {
+      "Cut": {
+        "a": 2,
+        "b": 1
+      }
+    },
+    {
+      "KillService": {
+        "device": 2
+      }
+    },
+    {
+      "KillService": {
+        "device": 0
+      }
+    },
+    {
+      "Sever": {
+        "a": 3,
+        "b": 1
+      }
+    },
+    {
+      "Sync": {
+        "device": 4
+      }
+    },
+    {
+      "Sever": {
+        "a": 1,
+        "b": 2
+      }
+    },
+    {
+      "Heal": {
+        "a": 3,
+        "b": 2
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 116
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 49
+      }
+    },
+    {
+      "Sever": {
+        "a": 2,
+        "b": 5
+      }
+    },
+    {
+      "Sync": {
+        "device": 3
+      }
+    },
+    {
+      "Throttle": {
+        "a": 4,
+        "b": 5,
+        "bytes_per_second": 8529
+      }
+    },
+    "Join",
+    {
+      "Heal": {
+        "a": 4,
+        "b": 5
+      }
+    },
+    {
+      "Cut": {
+        "a": 4,
+        "b": 0
+      }
+    },
+    {
+      "Heal": {
+        "a": 5,
+        "b": 3
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 54
+      }
+    },
+    {
+      "Break": {
+        "a": 4,
+        "b": 1,
+        "bytes": 2357
+      }
+    },
+    {
+      "Write": {
+        "device": 5,
+        "bytes": 64
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 114
+      }
+    },
+    {
+      "Write": {
+        "device": 4,
+        "bytes": 64
+      }
+    },
+    {
+      "Sync": {
+        "device": 0
+      }
+    },
+    {
+      "Sync": {
+        "device": 3
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 37
+      }
+    },
+    {
+      "Write": {
+        "device": 0,
+        "bytes": 64
+      }
+    },
+    {
+      "Cut": {
+        "a": 0,
+        "b": 1
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 68
+      }
+    },
+    {
+      "Sync": {
+        "device": 5
+      }
+    },
+    {
+      "Sync": {
+        "device": 0
+      }
+    },
+    {
+      "Delay": {
+        "a": 4,
+        "b": 5,
+        "millis": 23417
+      }
+    },
+    {
+      "Throttle": {
+        "a": 5,
+        "b": 1,
+        "bytes_per_second": 8125
+      }
+    },
+    {
+      "Break": {
+        "a": 4,
+        "b": 1,
+        "bytes": 2735
+      }
+    },
+    {
+      "Sync": {
+        "device": 0
+      }
+    },
+    {
+      "Write": {
+        "device": 5,
+        "bytes": 49152
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 15
+      }
+    },
+    {
+      "Advance": {
+        "seconds": 33
+      }
+    },
+    {
+      "Restart": {
+        "device": 2
+      }
+    },
+    {
+      "Remove": {
+        "device": 5
+      }
+    },
+    "Settle"
+  ]
+}

@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Fri, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] tor-hsservice: end the PoW manager's main loop with its
+
+The PoW manager's main loop, which rotates seeds and updates the suggested
+effort, never returned: it outlived its service, kept the manager alive,
+and went on rotating seeds and storing PoW state for a service that had
+ended. A process that relaunches services accumulated one such task per
+launch.
+
+The request thread now drops a oneshot sender when it returns, once the
+service has dropped its sender of rendezvous requests. The main loop races
+its work against that signal and returns when it fires, whether it is
+waiting for a network directory or sleeping until the next rotation.
+---
+ crates/tor-hsservice/src/pow/v1.rs | 125 ++++++++++++++++++++++++++---
+ 1 file changed, 115 insertions(+), 10 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/pow/v1.rs b/crates/tor-hsservice/src/pow/v1.rs
+index d632bc4..936ac86 100644
+--- a/crates/tor-hsservice/src/pow/v1.rs
++++ b/crates/tor-hsservice/src/pow/v1.rs
+@@ -6,6 +6,7 @@
+ 
+ use std::{
+     collections::{BTreeSet, HashMap, VecDeque},
++    convert::Infallible,
+     sync::{Arc, Mutex, RwLock},
+     task::Waker,
+ };
+@@ -13,11 +14,12 @@ use std::{
+ use arrayvec::ArrayVec;
+ use equix::EquiXBuilder;
+ use futures::{FutureExt as _, SinkExt, StreamExt};
+-use futures::{Stream, channel::mpsc};
++use futures::{Stream, channel::mpsc, future::Shared};
+ use num_traits::FromPrimitive;
+ use rand::CryptoRng;
+ use serde::{Deserialize, Serialize};
+ use thiserror::Error;
++use tor_async_utils::oneshot;
+ use tor_basic_utils::RngExt as _;
+ use tor_cell::relaycell::hs::pow::{ProofOfWork, v1::ProofOfWorkV1};
+ use tor_checkable::timed::TimeRangeBound;
+@@ -107,6 +109,10 @@ struct State<R, Q> {
+ 
+     /// Receiver for the current configuration.
+     config_rx: postage::watch::Receiver<Arc<OnionServiceConfig>>,
++
++    /// Resolves once the service has ended: its sender of rendezvous requests was dropped, and
++    /// the thread accepting them has returned.
++    service_ended: Shared<oneshot::Receiver<Infallible>>,
+ }
+ 
+ #[derive(Serialize, Deserialize, Debug, Clone)]
+@@ -288,6 +294,7 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+             crate::mpsc_channel_no_memquota(PUBLISHER_UPDATE_QUEUE_DEPTH);
+ 
+         let (rend_req_tx, rend_req_rx_channel) = super::make_rend_queue();
++        let (accepting, service_ended) = oneshot::channel();
+         let rend_req_rx = RendRequestReceiver::new(
+             runtime.clone(),
+             nickname.clone(),
+@@ -311,13 +318,19 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+             netdir_provider,
+             status_tx,
+             config_rx,
++            service_ended: service_ended.shared(),
+         };
+         let pow_manager = Arc::new(PowManagerGeneric(RwLock::new(state)));
+ 
+-        // The thread ends once the service drops its sender of rendezvous requests. Nothing
+-        // waits for it, so its handle is detached.
+-        let _accepting =
+-            rend_req_rx.start_accept_thread(runtime, pow_manager.clone(), rend_req_rx_channel);
++        // The thread ends once the service drops its sender of rendezvous requests, and then
++        // drops `accepting`, which ends the main loop. Nothing else waits for the thread, so its
++        // handle is detached.
++        let _accepting = rend_req_rx.start_accept_thread(
++            runtime,
++            pow_manager.clone(),
++            rend_req_rx_channel,
++            accepting,
++        );
+ 
+         Ok(NewPowManager {
+             pow_manager,
+@@ -347,9 +360,15 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> PowManagerGeneric<R, Q
+         Ok(())
+     }
+ 
+-    /// Run [`Self::main_loop_task`], reporting any errors.
++    /// Run [`Self::main_loop_task`] until the service ends, reporting any errors.
+     async fn main_loop_error_wrapper(self: Arc<Self>) {
+-        if let Err(err) = self.clone().main_loop_task().await {
++        let mut service_ended = self.0.read().expect("Lock poisoned").service_ended.clone();
++        let result = futures::select_biased! {
++            // Nothing is ever sent: the sender is only dropped.
++            _ = service_ended => Ok(()),
++            result = self.clone().main_loop_task().fuse() => result,
++        };
++        if let Err(err) = result {
+             self.0
+                 .write()
+                 .expect("Lock poisoned")
+@@ -934,17 +953,19 @@ impl<R: Runtime, Q: MockableRendRequest + Send + 'static> RendRequestReceiver<R,
+     /// Start the helper thread that accepts and validates [`RendRequest`]s, and expires old ones.
+     ///
+     /// The thread ends once every sender of `inner_receiver` is dropped, as when the service
+-    /// shuts down, whether or not a network directory ever arrived.
++    /// shuts down, whether or not a network directory ever arrived. It then drops `accepting`.
+     fn start_accept_thread<P: MockablePowManager + Send + Sync + 'static>(
+         &self,
+         runtime: R,
+         pow_manager: Arc<P>,
+         inner_receiver: mpsc::Receiver<Q>,
++        accepting: oneshot::Sender<Infallible>,
+     ) -> R::ThreadHandle<()> {
+         let receiver = self.clone();
+         let spawner = runtime.clone();
+         spawner.spawn_blocking(move || {
+             receiver.accept_loop(&runtime, &pow_manager, inner_receiver);
++            drop(accepting);
+         })
+     }
+ 
+@@ -1385,7 +1406,8 @@ mod test {
+             config_rx,
+         );
+         let (tx, rx) = mpsc::channel(32);
+-        let _accepting = receiver.start_accept_thread(runtime.clone(), pow_manager, rx);
++        let _accepting =
++            receiver.start_accept_thread(runtime.clone(), pow_manager, rx, oneshot::channel().0);
+ 
+         (receiver, tx, suggested_effort, net_params, config_tx)
+     }
+@@ -1566,7 +1588,12 @@ mod test {
+             config_rx,
+         );
+         let (tx, rx) = mpsc::channel(32);
+-        let accepting = receiver.start_accept_thread(runtime.clone(), Arc::new(MockPowManager), rx);
++        let accepting = receiver.start_accept_thread(
++            runtime.clone(),
++            Arc::new(MockPowManager),
++            rx,
++            oneshot::channel().0,
++        );
+         (receiver, tx, accepting)
+     }
+ 
+@@ -1592,6 +1619,84 @@ mod test {
+         });
+     }
+ 
++    /// Launch a [`PowManager`] for a service, let the service end, and check that nothing the
++    /// manager started outlives it.
++    fn check_pow_manager_ends_with_the_service(with_netdir: bool) {
++        MockRuntime::test_with_various(|runtime| async move {
++            let temp_dir = test_temp_dir::test_temp_dir!();
++            let mistrust = fs_mistrust::Mistrust::new_dangerously_trust_everyone();
++            let state_dir = tor_persist::state_dir::StateDirectory::new(
++                temp_dir.subdir_untracked("state_dir"),
++                &mistrust,
++            )
++            .unwrap();
++            let nickname = HsNickname::new("test-hs".to_string()).unwrap();
++            let state_handle = state_dir.acquire_instance(&nickname).unwrap();
++            let keystore_dir = tempfile::tempdir().unwrap();
++            let keystore =
++                tor_keymgr::ArtiNativeKeystore::from_path_and_mistrust(&keystore_dir, &mistrust)
++                    .unwrap();
++            let keymgr = tor_keymgr::KeyMgrBuilder::default()
++                .primary_store(Box::new(keystore))
++                .build()
++                .unwrap();
++            let netdir_provider = Arc::new(if with_netdir {
++                TestNetDirProvider::from(
++                    testnet::construct_netdir().unwrap_if_sufficient().unwrap(),
++                )
++            } else {
++                TestNetDirProvider::new()
++            });
++            let (_config_tx, config_rx) = postage::watch::channel_with(Arc::new(
++                OnionServiceConfigBuilder::default()
++                    .nickname(nickname.clone())
++                    .enable_pow(true)
++                    .build()
++                    .unwrap(),
++            ));
++
++            let NewPowManager {
++                pow_manager,
++                rend_req_tx,
++                rend_req_rx,
++                publisher_update_rx,
++            } = PowManager::new(
++                runtime.clone(),
++                nickname,
++                state_handle.raw_subdir("pow_nonces").unwrap(),
++                Arc::new(keymgr),
++                state_handle.storage_handle("pow_manager").unwrap(),
++                netdir_provider,
++                StatusSender::new(OnionServiceStatus::new_shutdown()).into(),
++                config_rx,
++            )
++            .unwrap();
++            pow_manager.launch().unwrap();
++            runtime.progress_until_stalled().await;
++
++            // The service ends: it drops its sender of rendezvous requests, and the rest of
++            // what it held.
++            let weak = Arc::downgrade(&pow_manager);
++            drop((pow_manager, rend_req_tx, rend_req_rx, publisher_update_rx));
++            runtime.progress_until_stalled().await;
++
++            assert!(
++                weak.upgrade().is_none(),
++                "a task or thread of the PoW manager outlived its service"
++            );
++        });
++    }
++
++    #[test]
++    fn test_pow_manager_ends_with_the_service() {
++        check_pow_manager_ends_with_the_service(true);
++    }
++
++    #[test]
++    fn test_pow_manager_ends_with_the_service_without_netdir() {
++        check_pow_manager_ends_with_the_service(false);
++    }
++
+     #[test]
+     fn test_rendrequest_timeout() {
+         MockRuntime::test_with_various(|runtime| async move {

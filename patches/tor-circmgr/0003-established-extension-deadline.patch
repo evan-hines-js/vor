@@ -1,0 +1,142 @@
+From 1080fcdfb8dfb80ead5719afe516295bc46187e0 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Mon, 16 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use the close window when extending established onion
+ circuits
+
+---
+ crates/tor-circmgr/src/hspool.rs | 103 ++++++++++++++++++++++++++-----
+ 1 file changed, 87 insertions(+), 16 deletions(-)
+
+diff --git a/crates/tor-circmgr/src/hspool.rs b/crates/tor-circmgr/src/hspool.rs
+index 4a52a3b..82aa16a 100644
+--- a/crates/tor-circmgr/src/hspool.rs
++++ b/crates/tor-circmgr/src/hspool.rs
+@@ -607,23 +607,15 @@ impl<B: AbstractTunnelBuilder<R> + 'static, R: Runtime> HsCircPoolInner<B, R> {
+         // Estimate how long it will take to extend it one more hop, and
+         // construct a timeout as appropriate.
+         let n_hops = circ.n_hops().map_err(protocol_err)?;
+-        let (extend_timeout, _) = self.circmgr.mgr.peek_builder().estimator().timeouts(
+-            &crate::timeouts::Action::ExtendCircuit {
+-                initial_length: n_hops,
+-                final_length: n_hops + 1,
+-            },
+-        );
+-
+-        // Make a future to extend the circuit.
+         let extend_future = circ.extend(&target, params).map_err(protocol_err);
+-
+-        // Wait up to the timeout for the future to complete.
+-        self.circmgr
+-            .mgr
+-            .peek_runtime()
+-            .timeout(extend_timeout, extend_future)
+-            .await
+-            .map_err(|_| Error::CircTimeout(Some(circ.unique_id())))??;
++        extend_with_timeout(
++            self.circmgr.mgr.peek_runtime(),
++            self.circmgr.mgr.peek_builder().estimator(),
++            n_hops,
++            extend_future,
++        )
++        .await
++        .map_err(|_| Error::CircTimeout(Some(circ.unique_id())))??;
+ 
+         // With any luck, return the circuit.
+         Ok(circ.circ)
+@@ -1274,6 +1266,24 @@ async fn remove_unusable_circuits<B: AbstractTunnelBuilder<R> + 'static, R: Runt
+     }
+ }
+ 
++/// Apply the circuit-extension deadline to an already established stem.
++async fn extend_with_timeout<R: Runtime, F: std::future::Future>(
++    runtime: &R,
++    estimator: &timeouts::Estimator,
++    initial_length: usize,
++    extension: F,
++) -> StdResult<F::Output, tor_rtcompat::TimeoutError> {
++    // The stem has already passed circuit-build selection. As in C Tor's
++    // cannibalized-circuit policy, allow the final extension its close window.
++    // A fast three-hop prefix must not impose a sub-second final-hop cutoff.
++    // The enclosing descriptor/connection attempt retains its own deadline.
++    let (_, deadline) = estimator.timeouts(&timeouts::Action::ExtendCircuit {
++        initial_length,
++        final_length: initial_length + 1,
++    });
++    runtime.timeout(deadline, extension).await
++}
++
+ #[cfg(test)]
+ mod test {
+     // @@ begin test lint list maintained by maint/add_warning @@
+@@ -1345,6 +1355,67 @@ mod test {
+         .into()
+     }
+ 
++    #[test]
++    fn established_stem_extension_survives_fast_prefix_estimates() {
++        use crate::timeouts::TimeoutEstimator as _;
++        use tor_rtcompat::SleepProvider as _;
++        MockRuntime::test_with_various(|runtime| async move {
++            let mut learned = timeouts::pareto::ParetoTimeoutEstimator::default();
++            for millis in [300, 500, 542, 305, 543, 307, 212, 203, 617, 413]
++                .into_iter()
++                .cycle()
++                .take(100)
++            {
++                learned.note_hop_completed(2, Duration::from_millis(millis), true);
++            }
++            let action = timeouts::Action::ExtendCircuit {
++                initial_length: 4,
++                final_length: 5,
++            };
++            let (usage, close) = learned.timeouts(&action);
++            let delayed = Duration::from_secs(2);
++            assert!(usage < delayed && delayed < close);
++            let estimator = timeouts::Estimator::new(learned);
++            let driver = runtime.clone();
++            let task = driver.spawn_join("established stem extension", async move {
++                let start = runtime.now();
++                let received = extend_with_timeout(&runtime, &estimator, 4, async {
++                    runtime.sleep(delayed).await;
++                    7_u8
++                })
++                .await;
++                assert_eq!(
++                    received,
++                    Ok(7),
++                    "a slow final hop must not be censored by fast prefix samples"
++                );
++                assert_eq!(runtime.now() - start, delayed);
++                let start = runtime.now();
++                let never =
++                    extend_with_timeout(&runtime, &estimator, 4, futures::future::pending::<()>())
++                        .await;
++                assert!(never.is_err(), "an unreachable final hop remains bounded");
++                assert_eq!(runtime.now() - start, close);
++                let start = runtime.now();
++                let outer = runtime
++                    .timeout(
++                        Duration::from_secs(1),
++                        extend_with_timeout(
++                            &runtime,
++                            &estimator,
++                            4,
++                            futures::future::pending::<()>(),
++                        ),
++                    )
++                    .await;
++                assert!(outer.is_err());
++                assert_eq!(runtime.now() - start, Duration::from_secs(1));
++            });
++            driver.advance_until_stalled().await;
++            task.await;
++        });
++    }
++
+     // Prevents TROVE-2024-005 (arti#1424)
+     #[test]
+     fn pool_with_vanguards_disabled() {
+-- 
+2.39.5 (Apple Git-154)
+

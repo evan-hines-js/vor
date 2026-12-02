@@ -1,0 +1,48 @@
+[package]
+license.workspace = true
+name = "vor-files"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Store access for tests of the transfer protocol (`vor_files::test_utils`).
+test-utils = ["vor-vault/test-utils"]
+
+[dependencies]
+aes-gcm = { workspace = true }
+async-trait = { workspace = true }
+rusqlite = { workspace = true }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { workspace = true }
+vor-core = { workspace = true }
+vor-ids = { workspace = true }
+vor-crypto = { workspace = true }
+vor-fs = { workspace = true }
+vor-keys = { workspace = true }
+vor-onion = { workspace = true }
+vor-vault = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+hex = { workspace = true }
+vor-files = { workspace = true, features = ["test-utils"] }
+rand = { workspace = true }
+rand_chacha = "0.10"
+rusqlite = { workspace = true }
+vor-sim = { workspace = true }
+vor-test-fixtures = { workspace = true }
+vor-onion = { workspace = true, features = ["sim"] }
+openmls_rust_crypto = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

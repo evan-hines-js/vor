@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <radialGradient id="red-glow" cx="50%" cy="55%" r="50%">
+      <stop offset="0%" stop-color="#ff4d5e" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#ff4d5e" stop-opacity="0"/>
+    </radialGradient>
+    <g id="grave">
+      <path class="i-stone i-o" d="M34 106 V 54 C 34 36 46 26 60 26 C 74 26 86 36 86 54 V 106 Z"/>
+      <path class="i-stone-light" d="M40 56 C 40 42 48 34 58 32 C 50 38 46 46 46 58 V 100 H 40 Z" opacity="0.8"/>
+      <path class="i-soft" d="M50 52 H 70 M60 44 V 66"/>
+      <path class="i-leaf i-o" stroke-width="3" d="M24 106 Q 28 96 33 106 Q 36 98 40 106 Z"/>
+      <path class="i-leaf i-o" stroke-width="3" d="M80 106 Q 84 97 88 106 Q 92 99 96 106 Z"/>
+      <path class="i-o" fill="none" d="M20 107 H 100"/>
+    </g>
+    <g id="two-versions">
+      <g transform="rotate(-14 46 66)">
+        <rect class="i-card-a i-o" x="22" y="34" width="44" height="58" rx="8"/>
+        <path class="i-line" d="M31 50 H 57 M31 60 H 52 M31 70 H 55"/>
+      </g>
+      <g transform="rotate(14 74 66)">
+        <rect class="i-card-b i-o" x="54" y="34" width="44" height="58" rx="8"/>
+        <path class="i-line" d="M63 50 H 89 M63 60 H 84 M63 70 H 87"/>
+      </g>
+      <path class="i-gold i-o" stroke-width="3" d="M60 20 L 54 34 H 61 L 56 46 L 68 30 H 61 L 66 20 Z"/>
+    </g>
+    <g id="heart">
+      <path class="i-coral i-o" d="M60 96 C 40 82 24 68 24 50 C 24 38 33 30 43 30 C 51 30 57 35 60 42 C 63 35 69 30 77 30 C 87 30 96 38 96 50 C 96 68 80 82 60 96 Z"/>
+      <ellipse fill="#fff" opacity="0.6" cx="40" cy="45" rx="6" ry="3.6" transform="rotate(-35 40 45)"/>
+    </g>
+  </defs>
+</svg>
+<header id="topbar">
+  <div class="brand"><img class="brand-mark" src="assets/crab-small.png" alt=""><span class="brand-name">Vor</span><span class="brand-tag">passwords • files • friends</span></div>
+  <div id="vault-bar" class="vault-bar" hidden>
+    <div class="menu-wrap switcher-wrap">
+      <button id="vault-switcher" type="button" class="quiet switcher" aria-haspopup="menu" aria-expanded="false" aria-controls="vault-menu"><span id="vault-switcher-name" class="switcher-name">Personal</span><span id="approval-badge" class="badge warn" hidden></span><span class="switcher-caret" aria-hidden="true"></span></button>
+      <div id="vault-menu" class="menu" role="menu" aria-label="Vaults" hidden></div>
+    </div>
+    <button id="vault-page-open" type="button" class="quiet page-open" aria-label="Vault page">⋯</button>
+    <input id="search" type="search" placeholder="search every vault" aria-label="Search entries" autocomplete="off" spellcheck="false">
+    <div class="bar-actions">
+      <button id="tray" type="button" class="tray-chip" hidden></button>
+      <button id="new-entry" type="button" class="primary" aria-label="New entry">New</button>
+      <button id="lock" type="button">Lock</button>
+    </div>
+  </div>
+</header>
+<!-- The shared vault in view: where its network stands, its people, sharing
+     and Sync, each once in the app. Its settings stay on its page. -->
+<section id="vault-strip" class="vault-strip" aria-label="This shared vault" hidden>
+  <div id="strip-net" class="strip-net tipped" data-state="offline">
+    <span class="net-dot" aria-hidden="true"></span>
+    <span id="network-word" class="net-word">Offline</span>
+    <button id="network-toggle" type="button" class="quiet net-toggle" aria-describedby="network-tip">Go online</button>
+    <p id="network-tip" class="strip-tip" role="tooltip"></p>
+  </div>
+  <div class="strip-actions">
+    <button id="members" type="button" class="quiet strip-button" data-unlocked aria-describedby="people-summary"><span class="strip-icon people-icon" aria-hidden="true"></span>Members<span id="members-count" class="strip-count" aria-hidden="true"></span><span id="members-waiting" class="badge warn" aria-hidden="true" hidden></span></button>
+    <span id="people-summary" class="visually-hidden"></span>
+    <button id="share" type="button" class="quiet strip-button" data-owner hidden><span class="strip-icon share-icon" aria-hidden="true"></span>Share vault</button>
+    <div id="sync-wrap" class="sync-wrap tipped">
+      <span id="sync-when" class="sync-when"></span>
+      <button id="sync" type="button" class="sync-button" data-state="idle" aria-describedby="sync-tip"><span class="sync-icon" aria-hidden="true"></span><span id="sync-label">Sync</span></button>
+      <button id="cancel-sync" type="button" class="quiet cancel-sync" aria-label="Cancel sync" hidden><span class="cancel-mark" aria-hidden="true"></span></button>
+      <p id="sync-tip" class="strip-tip" role="tooltip"></p>
+    </div>
+  </div>
+</section>
+
+<main>
+<section id="connect-screen" class="welcome" hidden>
+  <img class="mascot" src="assets/crab.png" alt="Vor’s crab in a hoodie, holding a key and a folder, with an old padlock behind it">
+  <form id="connect" class="card">
+    <h1>hi! i’ll keep your secrets safe (｡•ᴗ•｡)</h1>
+    <p id="password-note" class="hint">you’ll type your password in vor’s own secure window, outside this page ✧</p>
+    <div id="place-field" class="choice" role="radiogroup" aria-labelledby="place-label" hidden><span id="place-label" class="choice-label">Keep a new vault</span><span id="create-place" class="segments"></span></div>
+    <div class="actions">
+      <button id="unlock" type="submit" class="primary">Unlock</button>
+      <button id="create" type="button">Make my vault</button>
+      <button id="restore-private" type="button">Restore a backup</button>
+    </div>
+    <p id="connect-hint" class="hint">your vault stays on this device. share or join from inside it.</p>
+    <p id="early-note" class="hint">Vor v0 has not had a security audit yet. If your safety depends on it, wait for an audited release.</p>
+  </form>
+</section>
+
+<!-- The join form's fields, shown on an open home's shared vault page,
+     and what a joining shared vault says, shown in its list. -->
+<div id="join-holder" hidden>
+<section id="joining-screen" class="joining" hidden>
+  <div class="card">
+    <h1>Waiting for approval</h1>
+    <p>Your access request is saved on this device. Access has not been approved yet.</p>
+    <section id="joining-code-card" hidden>
+      <h2>Verify with the owner</h2>
+      <p>Send this code back a different way than the invitation reached you — by phone, in person, or another trusted channel. Someone who intercepted the invitation could fake a reply through the same channel.</p>
+      <p id="joining-code" class="join-code" aria-label="Your join code"></p>
+      <p class="hint">Compare codes with the person who invited you. If theirs is different, don’t use this vault; ask for a new invitation.</p>
+    </section>
+    <p>After the owner approves, press Sync to check. This shared vault must be online to check.</p>
+    <p class="hint">You can close Vor and return later. Your request stays saved.</p>
+  </div>
+</section>
+  <div id="join-fields" class="join-fields">
+    <label>Invitation <textarea id="invite" autocomplete="off" spellcheck="false" placeholder="Paste the invitation text you were sent"></textarea></label>
+    <label>Read invitation QR image <input id="qr-image" type="file" accept="image/png"></label>
+    <label class="switch"><input id="join-bridges" type="checkbox" role="switch">Connect through bridges</label>
+    <div id="join-bridge-fields" hidden>
+      <p class="hint">for places vor can’t reach on its own. i’ll use them from the very first hello.</p>
+      <div id="connect-bridge-fields" class="grid-fields"></div>
+    </div>
+    <p class="hint">The owner still has to approve this device. Joining goes online for the shared vault at once.</p>
+  </div>
+</div>
+
+<section id="factor-screen" class="welcome" hidden>
+  <form id="factor-form" class="card" autocomplete="off">
+    <h1>one more step: your security key</h1>
+    <p>Your password found this vault. It unlocks with your password + one of its security keys, or your password + its recovery code.</p>
+    <p class="hint">plug in one of these keys, press Unlock with key, then touch the key when it blinks.</p>
+    <ul id="factor-keys" aria-label="This vault’s security keys"></ul>
+    <p id="factor-status" aria-live="polite"></p>
+    <div class="actions">
+      <button type="submit" class="primary">Unlock with key</button>
+      <button id="use-recovery-code" type="button" hidden>Use my recovery code</button>
+      <button id="factor-back" type="button">Back</button>
+    </div>
+  </form>
+</section>
+
+
+<p id="copied-note" class="notice danger" hidden></p>
+<p id="frozen-note" class="notice danger" hidden>The owner’s device has been copied. No one can be added or removed until the owner starts a new vault. Entries still sync with members whose membership matches this device’s.</p>
+<p id="unanswered-note" class="notice warn" hidden></p>
+<p id="computer-note" class="notice warn" hidden></p>
+<section id="vault-screen" class="vault" hidden>
+  <section class="list-pane" aria-label="Entries">
+    <p id="vault-audience" class="vault-audience"></p>
+    <div id="list-tools" class="list-tools" hidden>
+      <div class="segments" role="group" aria-label="Entry view">
+        <button id="view-all" class="segment" type="button" aria-pressed="true">All</button>
+        <button id="view-recent" class="segment" type="button" aria-pressed="false">Recent</button>
+      </div>
+      <div class="menu-wrap">
+        <button id="folder-filter" type="button" class="quiet chip" aria-haspopup="menu" aria-expanded="false" aria-controls="folder-menu">All folders</button>
+        <div id="folder-menu" class="menu" role="menu" aria-label="Folders" hidden></div>
+      </div>
+    </div>
+    <div class="list-scroll">
+      <section id="pinned-section" class="list-section" aria-labelledby="pinned-title" hidden>
+        <h2 id="pinned-title" class="small-heading">Pinned</h2>
+        <ul id="pinned-list" class="entry-rows"></ul>
+      </section>
+      <section id="recent-section" class="list-section" aria-labelledby="recent-title" hidden>
+        <h2 id="recent-title" class="small-heading">Recent</h2>
+        <ul id="recent-list" class="entry-rows"></ul>
+        <p id="recent-empty" class="hint" hidden>Entries you open or copy appear here.</p>
+      </section>
+      <section id="all-section" class="list-section" aria-labelledby="all-title">
+        <div class="section-head">
+          <h2 id="all-title" class="small-heading">All</h2>
+        </div>
+        <ul id="entry-list" class="entry-rows"></ul>
+        <div id="list-empty"></div>
+      </section>
+    </div>
+    <section id="file-jobs" aria-label="File tasks" hidden></section>
+  </section>
+  <section class="pane">
+    <nav id="crumbs" class="crumbs" aria-label="You are here" hidden>
+      <button id="back" type="button" class="quiet back" aria-label="Back"><span class="back-arrow" aria-hidden="true">‹</span><span class="back-word">back</span></button>
+      <ol id="crumb-trail" class="crumb-trail"></ol>
+    </nav>
+    <section id="detail" class="detail" aria-live="polite"></section>
+  </section>
+</section>
+</main>
+
+<!-- What Vor says: under the panes, as tall as the words need. -->
+<div class="statusbar">
+  <p id="message" role="status" aria-live="polite"></p>
+  <p id="status-line" aria-live="polite"></p>
+</div>
+
+<!-- A vault's page: its sections, moved into the detail pane while it shows. -->
+<div id="vault-page-parts" hidden>
+  <section id="page-people" class="page-section" aria-labelledby="page-people-title" data-shared>
+    <h3 id="page-people-title">People</h3>
+    <p id="share-not-owner" class="setting-note">Only the vault owner’s device invites people.</p>
+  </section>
+  <section id="page-sync" class="page-section" aria-labelledby="page-sync-title" data-shared>
+    <h3 id="page-sync-title">Online and sync</h3>
+    <div class="settings">
+      <div class="setting sync-setting">
+        <div id="sync-box" class="sync-box">
+          <p id="network" aria-live="polite"></p>
+          <p id="sync-status" class="sync-status" aria-live="polite"></p>
+        </div>
+      </div>
+      <div id="sync-toggles">
+        <div class="setting"><label class="switch"><input id="online-on-open" type="checkbox" role="switch">Go online when I open this vault</label>
+        <p class="hint">off, this vault opens offline until you press Go online.</p></div>
+        <div class="setting"><label class="switch"><input id="auto-sync" type="checkbox" role="switch">Sync automatically</label>
+        <p class="hint">while online, vor starts a sync over the network 5–10 seconds after the last one ends, a little longer in a big vault.</p></div>
+      </div>
+    </div>
+  </section>
+  <section id="page-files" class="page-section" aria-labelledby="page-files-title" data-shared>
+    <h3 id="page-files-title">Files</h3>
+    <p id="file-hosting" class="setting-note"></p>
+    <div id="file-toggles" class="settings">
+      <div class="setting"><label class="switch"><input id="auto-download" type="checkbox" role="switch">Download shared files automatically</label>
+      <p class="hint">off, a shared file downloads only when you press Download.</p></div>
+      <div class="setting"><label class="switch"><input id="help-share" type="checkbox" role="switch">Help share files I've downloaded</label>
+      <p class="hint">off, only the member who shared a file, and the vault's mailbox, serve it.</p></div>
+    </div>
+  </section>
+  <section id="page-advanced" class="page-section" aria-labelledby="page-advanced-title" data-shared>
+    <h3 id="page-advanced-title">Advanced</h3>
+    <ul class="settings">
+      <li class="setting"><button id="bridges" type="button" class="quiet setting-open" data-shared-vault aria-describedby="bridges-state">Bridges</button><p id="bridges-state" class="setting-state">For places vor can’t reach its members on its own.</p></li>
+      <li class="setting"><button id="open-onion-retention" type="button" class="quiet setting-open" hidden aria-describedby="retention-state">Catch-up window</button><p id="retention-state" class="setting-state">How long members who were away can still catch up.</p></li>
+    </ul>
+    <div class="setting setting-danger">
+      <button id="open-forget-shared" type="button" class="danger-outline" aria-describedby="forget-shared-state">Forget this shared vault</button>
+      <p id="forget-shared-state" class="setting-state">Remove its local copy and free a slot, even offline. Personal and your other vaults stay.</p>
+    </div>
+  </section>
+  <section id="page-home" class="page-section" aria-labelledby="page-home-title">
+    <h3 id="page-home-title">This home</h3>
+    <p class="setting-note">Personal and every shared vault open together with your password, on this computer.</p>
+    <h4 class="settings-group">Keeping it safe</h4>
+    <ul class="settings">
+      <li class="setting"><button id="security" type="button" class="quiet setting-open" aria-describedby="security-state">Security</button><p id="security-state" class="setting-state">Auto-lock and your password</p></li>
+      <li class="setting"><button id="open-keys" type="button" class="quiet setting-open" data-protected aria-describedby="keys-state">Security keys</button><p id="keys-state" class="setting-state">Unlock with your password and a key</p></li>
+      <li class="setting"><button id="this-computer" type="button" class="quiet setting-open" aria-describedby="computer-state">This computer</button><p id="computer-state" class="setting-state">What this computer may write of Vor’s memory to its disk</p></li>
+    </ul>
+    <h4 class="settings-group">Data</h4>
+    <ul class="settings">
+      <li class="setting"><button id="backup-private" type="button" class="quiet setting-open" aria-describedby="backup-state">Back up private vault</button><p id="backup-state" class="setting-state">An encrypted copy of Personal, to keep somewhere safe</p></li>
+      <li class="setting"><button id="import-keepass" type="button" class="quiet setting-open" aria-describedby="keepass-state">Import from KeePass</button><p id="keepass-state" class="setting-state">Bring entries in from a .kdbx file</p></li>
+      <li class="setting"><button id="offline-computer" type="button" class="quiet setting-open" aria-describedby="offline-state">Offline computer</button><p id="offline-state" class="setting-state">Pair a computer that never goes online</p></li>
+    </ul>
+    <h4 class="settings-group">Sharing files</h4>
+    <ul class="settings">
+      <li class="setting"><button id="open-cleaner" type="button" class="quiet setting-open" aria-describedby="cleaner-state">Clean files before sharing</button><p id="cleaner-state" class="setting-state">Off. Files go as they are, hidden details included.</p></li>
+    </ul>
+    <h4 class="settings-group">Looks</h4>
+    <div class="settings">
+      <div class="setting appearance-setting">
+        <div class="choice" role="radiogroup" aria-labelledby="appearance-label"><span id="appearance-label" class="choice-label">Appearance</span><span id="appearance" class="segments"></span></div>
+        <p class="hint">just for this device. System follows your computer’s light or dark setting.</p>
+      </div>
+    </div>
+    <h4 class="settings-group">About</h4>
+    <ul class="settings">
+      <li class="setting"><button id="about" type="button" class="quiet setting-open" aria-describedby="about-state">About Vor</button><p id="about-state" class="setting-state">Version and the commit it was made from</p></li>
+    </ul>
+    <div class="setting setting-danger">
+      <button id="open-forget" type="button" class="danger-outline" aria-describedby="forget-state">Forget this home</button>
+      <p id="forget-state" class="setting-state">Erases Personal, shared vaults in this home and their stored files. This can’t be undone.</p>
+    </div>
+  </section>
+</div>
+
+<dialog id="members-dialog" class="plain" aria-labelledby="members-title">
+  <h2 id="members-title">people in this vault</h2>
+  <p>These are the devices that share this vault. The owner approves every removal.</p>
+  <ul id="member-list" aria-label="Vault members"></ul>
+  <section id="member-requests" aria-label="Removal requests"></section>
+  <ul id="member-invitations" aria-label="Open invitations" hidden></ul>
+  <p id="members-error" role="alert"></p>
+  <div class="actions"><button id="close-members" type="button">Close members</button></div>
+</dialog>
+
+<dialog id="share-dialog" class="plain" aria-labelledby="share-title">
+  <h2 id="share-title">Invite a friend</h2>
+  <form id="share-form">
+    <div class="choice stacked" role="radiogroup" aria-labelledby="share-access-label">
+      <span id="share-access-label" class="choice-label">Access</span>
+      <span class="segments">
+        <label class="segment"><input type="radio" name="share-access" value="read_write" checked>Read and write</label>
+        <label class="segment"><input type="radio" name="share-access" value="contributor">Can add files and edit only their own</label>
+        <label class="segment"><input type="radio" name="share-access" value="read_only">Read-only</label>
+        <label class="segment"><input type="radio" name="share-access" value="mailbox">Mailbox</label>
+      </span>
+    </div>
+    <p id="share-hint"></p>
+    <p class="hint">They wait outside the vault until you compare join codes and approve their device. Ask for their code back a different way than the invitation went: by phone, in person, or another trusted channel.</p>
+    <p id="share-error" role="alert"></p>
+    <div class="actions"><button type="submit" class="primary">Create invitation</button></div>
+  </form>
+  <section id="share-result" hidden>
+    <p>This invite admits one device. Anyone holding it can request access once before it expires, so share it privately.</p>
+    <p id="share-summary"></p>
+    <img id="share-qr" alt="One-use vault invitation">
+    <label>Invitation<textarea id="share-invite" readonly spellcheck="false"></textarea></label>
+    <div class="actions"><button id="copy-invite" type="button">Copy invitation</button></div>
+    <p id="share-copy-status" aria-live="polite"></p>
+  </section>
+  <div class="actions"><button id="close-share" type="button">Done</button></div>
+</dialog>
+
+
+
+<dialog id="bridges-dialog" class="plain" aria-labelledby="bridges-title">
+  <form id="bridges-form" autocomplete="off">
+    <h2 id="bridges-title">bridges</h2>
+    <p>If the private route won’t open where you are, paste bridge lines from bridges.torproject.org, one per line.</p>
+    <div id="bridges-fields"></div>
+    <p class="hint">Bridges like obfs4 or snowflake need their program: its name, a space, then its full path. While bridges are saved, Vor opens its private route only through them, never directly. They stay on this device, encrypted in this vault.</p>
+    <p id="bridges-error" role="alert"></p>
+    <div class="actions">
+      <button type="submit" class="primary">Save bridges</button>
+      <button type="button" id="close-bridges">Close bridges</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="cleaner-dialog" class="plain" aria-labelledby="cleaner-title">
+  <form id="cleaner-form" autocomplete="off">
+    <h2 id="cleaner-title">clean files before sharing</h2>
+    <p>Files can carry hidden details, like where and when a photo was taken or who wrote a document. A cleaner program removes them before a file goes to a vault’s members.</p>
+    <p>It doesn’t change what the file shows: faces, text, and a document’s tracked changes stay.</p>
+    <label class="switch"><input id="cleaner-on" type="checkbox" role="switch">Clean files before sharing</label>
+    <div id="cleaner-fields" hidden>
+      <label>Cleaner program<input id="cleaner-program" type="text" spellcheck="false" placeholder="/usr/bin/exiftool"></label>
+      <label>Arguments, one per line<textarea id="cleaner-arguments" spellcheck="false"></textarea></label>
+      <p class="hint">Vor hands each file to this program and shares what it gives back. If the cleaner fails, nothing is shared. This setting stays on this device.</p>
+      <div class="actions"><button type="button" id="test-cleaner">Test cleaner</button></div>
+      <p id="cleaner-test" aria-live="polite"></p>
+    </div>
+    <p id="cleaner-error" role="alert"></p>
+    <div class="actions">
+      <button type="submit" class="primary">Save</button>
+      <button type="button" id="close-cleaner">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="security-dialog" class="plain" aria-labelledby="security-title">
+  <h2 id="security-title">keeping this vault safe</h2>
+  <p id="security-storage" class="notice warn" hidden></p>
+  <div class="choice" role="radiogroup" aria-labelledby="auto-lock-label"><span id="auto-lock-label" class="choice-label">Lock when idle for</span><span id="auto-lock" class="segments"></span></div>
+  <p class="hint">on this device only, and i also lock when it sleeps or its screen locks.</p>
+  <form id="password-form" autocomplete="off">
+    <fieldset>
+      <legend>Change password</legend>
+      <p class="hint">vor asks for your current password, then the new one twice, in its own secure window.</p>
+    </fieldset>
+    <p class="hint">if you forget the new one, there’s no way back in. someone who already has a copy of this vault’s files and knows the old password can still open that old copy.</p>
+    <p id="password-error" role="alert"></p>
+    <div class="actions">
+      <button type="submit" class="primary">Change password</button>
+      <button type="button" id="close-security">Close security</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="onion-retention-dialog" class="plain" aria-labelledby="onion-retention-title">
+  <h2 id="onion-retention-title">catching up after time away</h2>
+  <form id="onion-retention-form">
+    <label class="switch"><input id="expire-old-onions" type="checkbox">Set a catch-up window</label>
+    <label id="onion-days-label" hidden>Days to catch up<input id="onion-days" type="number" min="1" max="65535" step="1" value="30" required></label>
+    <p class="hint">after a membership change, give absent members this long to catch up. after that, they may need a fresh invitation. off keeps old addresses open indefinitely; addresses already closed stay closed.</p>
+    <div class="actions"><button type="submit">Save catch-up window</button><button type="button" id="close-onion-retention">Back</button></div>
+  </form>
+</dialog>
+
+<dialog id="about-dialog" class="plain" aria-labelledby="about-title">
+  <h2 id="about-title">about vor</h2>
+  <p id="about-version"></p>
+  <p id="about-commit"></p>
+  <p class="hint">Match the version and commit against the checksums published with each release, to know your copy is the one that was released.</p>
+  <div class="actions"><button type="button" id="close-about" class="primary">Done</button></div>
+</dialog>
+
+<dialog id="computer-dialog" class="plain" aria-labelledby="computer-title">
+  <h2 id="computer-title">this computer</h2>
+  <p id="computer-summary"></p>
+  <ul id="computer-findings"></ul>
+  <p class="hint">Vor checks this each time a vault opens. It only reads this computer’s settings and changes none of them.</p>
+  <div class="actions"><button type="button" id="close-computer" class="primary">Done</button></div>
+</dialog>
+
+<dialog id="forget-dialog" class="plain" role="alertdialog" aria-labelledby="forget-title" aria-describedby="forget-consequence">
+  <h2 id="forget-title">forget this home on this device?</h2>
+  <form id="forget-form" autocomplete="off">
+    <p id="forget-consequence">This erases this home from this device for good: Personal, every shared vault in this home, and all their locally stored files. Other members keep their own copies of each shared vault. It can’t be undone, and it can’t reach a copy someone already made.</p>
+    <p class="hint">to be sure it’s you, vor asks for this home’s password in its own secure window.</p>
+    <p id="forget-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="keep-vault" class="primary" autofocus>Keep this home</button>
+      <button type="submit" id="confirm-forget" class="danger">Forget this home on this device</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="keys-dialog" class="plain" aria-labelledby="keys-title">
+  <h2 id="keys-title">security keys</h2>
+  <form id="keys-form" autocomplete="off">
+    <fieldset>
+      <p id="protection-summary"></p>
+      <p id="protection-pending" class="notice warn" hidden>Add a second key or create a recovery code to turn this on. Until then your password alone still unlocks this vault.</p>
+      <ul id="security-keys" aria-label="Security keys"></ul>
+      <div class="grid-fields">
+        <label>Name for a new key<input id="key-name" autocomplete="off" placeholder="blue key"></label>
+      </div>
+      <p class="hint">each change asks for this vault’s password, and a new key’s PIN if it has one, in vor’s own secure window.</p>
+      <p class="hint">a key protects against someone who learns your password, and against password guessing on a copy of this vault’s files. it does not protect against someone forcing you to unlock, or against a device that is already unlocked or taken over.</p>
+      <p class="hint">losing every key and the recovery code loses this vault for good. a recovery code stands in for a lost key; it never replaces your password, and a forgotten password cannot be recovered.</p>
+      <p id="keys-status" aria-live="polite"></p>
+      <p id="keys-error" role="alert"></p>
+      <div class="actions">
+        <button type="submit" class="primary">Add a security key</button>
+        <button type="button" id="create-recovery-code">Create a recovery code</button>
+        <button type="button" id="close-keys">Close security keys</button>
+      </div>
+    </fieldset>
+  </form>
+</dialog>
+
+<dialog id="history-dialog" class="plain" aria-labelledby="history-title">
+  <h2 id="history-title">tidy this entry’s history</h2>
+  <div id="history-settings"></div>
+  <div class="actions"><button type="button" id="close-history">Done</button></div>
+</dialog>
+
+
+<dialog id="auto-download-dialog" class="plain" role="alertdialog" aria-labelledby="auto-download-title" aria-describedby="auto-download-consequence">
+  <h2 id="auto-download-title">heads up before you flip this on ✧</h2>
+  <p id="auto-download-consequence">Files anyone in this vault shares are saved to your private vault and stay there, even if they delete them. This happens before you’ve seen what it is. If someone shares something illegal, it lands on your device, and you could be the one answering for it.</p>
+  <p>Only turn this on for vaults where you’d trust every single member with your freedom. Auto-saving files from people you half know, for a bit of convenience? Friend. No. ✧</p>
+  <div class="actions">
+    <button type="button" id="keep-auto-download-off" class="primary" autofocus>Keep it off</button>
+    <button type="button" id="turn-on-auto-download">Turn on automatic downloads</button>
+  </div>
+</dialog>
+
+<dialog id="help-share-dialog" class="plain" role="alertdialog" aria-labelledby="help-share-title" aria-describedby="help-share-consequence">
+  <h2 id="help-share-title">before you help share ✧</h2>
+  <p id="help-share-consequence">This device sends every file it downloaded from this vault to any member who asks for it, while the file is still shared. You redistribute what other people shared. If someone shared something illegal, you are passing it on, and you could be the one answering for it.</p>
+  <p>Everyone in this vault will see which files you help share.</p>
+  <div class="actions">
+    <button type="button" id="keep-help-share-off" class="primary" autofocus>Keep it off</button>
+    <button type="button" id="turn-on-help-share">Help share files I've downloaded</button>
+  </div>
+</dialog>
+
+<dialog id="go-online-dialog" class="plain" role="alertdialog" aria-labelledby="go-online-title" aria-describedby="go-online-consequence">
+  <h2 id="go-online-title">go online?</h2>
+  <p id="go-online-consequence">This vault is offline. Going online opens a private route over Tor for this vault, so this device can reach its members and they can reach it, until you go offline or lock the vault.</p>
+  <div class="actions">
+    <button type="button" id="confirm-go-online" class="primary" autofocus>Go online</button>
+    <button type="button" id="stay-offline">Stay offline</button>
+  </div>
+</dialog>
+
+<script src="vendor/jsQR.js"></script>
+<script src="qr.js"></script>
+<script src="app.js"></script>
+<script src="nav.js"></script>
+<script src="icons.js"></script>
+<script src="switcher.js"></script>
+<script src="list.js"></script>
+<script src="entry.js"></script>
+<script src="versions.js"></script>
+<script src="bridges.js"></script>
+<script src="security.js"></script>
+<script src="keys.js"></script>
+<script src="forget.js"></script>
+<script src="computer.js"></script>
+<script src="sharing.js"></script>
+<script src="members.js"></script>
+<script src="keepass.js"></script>
+<script src="backups.js"></script>
+<script src="cleaner.js"></script>
+<script src="computers.js"></script>
+<script src="page.js"></script>
+<script src="start.js"></script>
+</body>
+</html>

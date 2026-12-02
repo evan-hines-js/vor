@@ -1,0 +1,11 @@
+{
+  "world": "memory",
+  "seed": 22,
+  "status": "fixed",
+  "violation": "Leak { canary: RecoveryCode, phase: Locked }",
+  "actions": [
+    "Create",
+    "RecoveryCode",
+    "Lock"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "world": "sim_world",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "Unreachable { slot: 0, from: 3 }",
+  "actions": [
+    {
+      "admit": {
+        "slot": 3
+      }
+    },
+    {
+      "advance_clock": {
+        "slot": 1,
+        "seconds": 86400
+      }
+    },
+    "heal"
+  ]
+}

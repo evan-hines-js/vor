@@ -1,0 +1,14 @@
+{
+  "world": "app",
+  "seed": 4,
+  "status": "fixed",
+  "violation": "PrivateLeaked { device: 1 }",
+  "actions": [
+    {
+      "ShareFile": {
+        "device": 1,
+        "vault": 0
+      }
+    }
+  ]
+}

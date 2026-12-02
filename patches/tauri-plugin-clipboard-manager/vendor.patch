@@ -1,0 +1,42 @@
+diff --git a/plugins/clipboard-manager/Cargo.toml b/plugins/clipboard-manager/Cargo.toml
+index 5a5997bd49f95e488afa0634e0883a38a9d6bd3b..7b84fe61a1de5750511b1a1030b9cb1d9c07f249 100644
+--- a/plugins/clipboard-manager/Cargo.toml
++++ b/plugins/clipboard-manager/Cargo.toml
+@@ -60,6 +60,10 @@ notes = "Only plain-text content support"
+ level = "partial"
+ notes = "Only plain-text content support"
+ 
++[features]
++default = ["image"]
++image = ["arboard/image-data"]
++
+ [lib]
+ name = "tauri_plugin_clipboard_manager"
+ path = "src/lib.rs"
+@@ -88,6 +92,7 @@ features = ["build"]
+ [target.'cfg(any(target_os = "macos", windows, target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies.arboard]
+ version = "3.6"
+ features = ["wayland-data-control"]
++default-features = false
+ 
+ [target.'cfg(target_os = "ios")'.dependencies.tauri]
+ version = "2.12"
+diff --git a/plugins/clipboard-manager/Cargo.toml.orig b/plugins/clipboard-manager/Cargo.toml.orig
+index ad4d5df84534f7a5d393190fb4bb9baeacd184f9..add869b58245847433a4e269e7ace1394fa5e919 100644
+--- a/plugins/clipboard-manager/Cargo.toml.orig
++++ b/plugins/clipboard-manager/Cargo.toml.orig
+@@ -42,4 +42,13 @@ thiserror = { workspace = true }
+ tauri = { workspace = true, features = ["wry"] }
+ 
+ [target."cfg(any(target_os = \"macos\", windows, target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\"))".dependencies]
+-arboard = { version = "3.6", features = ["wayland-data-control"] }
++arboard = { version = "3.6", default-features = false, features = [
++  "wayland-data-control",
++] }
++
++[features]
++default = ["image"]
++# Read and write clipboard images on desktop through arboard's image
++# support. Without it, `read_image` and `write_image` return an error, as
++# they do on mobile.
++image = ["arboard/image-data"]

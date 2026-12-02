@@ -1,0 +1,52 @@
+Subject: [PATCH] Pack Windows drag-message coordinates instead of a pointer
+
+WM_NCLBUTTONDOWN expects signed screen coordinates in the low two words
+of LPARAM. A pointer to a stack POINTS value supplies unrelated coordinates.
+Keep dispatch on the window thread and encode the coordinates by value.
+
+Licensed under Tao's Apache-2.0 license.
+
+--- a/src/platform_impl/windows/window.rs
++++ b/src/platform_impl/windows/window.rs
+@@ -514,7 +514,7 @@
+           Some(window.hwnd()),
+           WM_NCLBUTTONDOWN,
+           wparam,
+-          LPARAM(&points as *const _ as _),
++          cursor_message_position(points),
+         )
+       };
+     });
+@@ -1577,6 +1577,12 @@
+       ResizeDirection::West => HTLEFT,
+     }
+   }
++}
++
++// WM_NCLBUTTONDOWN packs signed screen coordinates into the low two words;
++// it does not accept a pointer to a POINTS value.
++fn cursor_message_position(points: POINTS) -> LPARAM {
++  LPARAM(((u32::from(points.y as u16) << 16) | u32::from(points.x as u16)) as isize)
+ }
+ 
+ /// Converts `position` to physical pixels with the scale factor of a monitor and returns it with
+@@ -1611,6 +1617,19 @@
+   use crate::dpi::LogicalPosition;
+ 
+   #[test]
++  fn drag_message_contains_signed_screen_coordinates() {
++    for (x, y, packed) in [
++      (0, 0, 0u32),
++      (1, -1, 0xffff_0001),
++      (-1, 1, 0x0001_ffff),
++      (i16::MIN, i16::MAX, 0x7fff_8000),
++      (i16::MAX, i16::MIN, 0x8000_7fff),
++    ] {
++      assert_eq!(cursor_message_position(POINTS { x, y }).0 as u32, packed);
++    }
++  }
++
++  #[test]
+   fn logical_position_is_closest_to_the_monitor_it_was_derived_from() {
+     // 1920x1080 @ 100% primary, 3840x2160 @ 150% to its right; physical x = 1920 is logical 1280.
+     let position = Position::Logical(LogicalPosition::new(1280.0, 0.0));

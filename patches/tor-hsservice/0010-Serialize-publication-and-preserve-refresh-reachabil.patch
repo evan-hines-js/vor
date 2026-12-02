@@ -1,0 +1,497 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Serialize publication and preserve refresh reachability
+
+Keep one upload batch per period. Retain dirty state when publication changes
+while a batch is running, and schedule a fresh batch after completion. Stop
+retrying the identical descriptor after an HTTP 400; retry with a new
+revision on the ordinary failed-destination schedule instead. Scheduling a
+background refresh must not demote a working service to bootstrapping.
+---
+ crates/tor-hsservice/src/lib.rs             |   4 +
+ crates/tor-hsservice/src/publish/reactor.rs | 219 +++++++++++++++-----
+ crates/tor-hsservice/src/status.rs          |   8 +
+ 3 files changed, 182 insertions(+), 49 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/lib.rs b/crates/tor-hsservice/src/lib.rs
+index 62fdc73..b5d71de 100644
+--- a/crates/tor-hsservice/src/lib.rs
++++ b/crates/tor-hsservice/src/lib.rs
+@@ -255,7 +255,9 @@ impl From<oneshot::Canceled> for ShutdownStatus {
+ /// are tracked too. Holding an extra clone can delay shutdown, never fake it.
+ #[derive(Clone, Debug)]
+ pub struct KeyWriterScope {
++    /// Strong owners keep publication work alive.
+     owners: Arc<oneshot::Sender<()>>,
++    /// Resolves after the final publication owner has gone.
+     ended: futures::future::Shared<oneshot::Receiver<()>>,
+ }
+ 
+@@ -273,7 +275,9 @@ impl Default for KeyWriterScope {
+ /// Observation only: completion cannot be signalled by callers.
+ #[derive(Clone, Debug)]
+ pub struct KeyWritersShutdown {
++    /// Observing shutdown must not itself keep publication work alive.
+     owners: std::sync::Weak<oneshot::Sender<()>>,
++    /// Resolves after the final publication owner has gone.
+     ended: futures::future::Shared<oneshot::Receiver<()>>,
+ }
+ 
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index d852071..d69c2f5 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -172,11 +172,11 @@ pub(super) struct Reactor<R: Runtime, M: Mockable> {
+     /// A channel for sending upload completion notifications.
+     ///
+     /// This channel is polled in the main loop of the reactor.
+-    upload_task_complete_rx: mpsc::Receiver<TimePeriodUploadResult>,
++    upload_task_complete_rx: mpsc::Receiver<UploadCompletion>,
+     /// A channel for receiving upload completion notifications.
+     ///
+     /// A copy of this sender is handed to each upload task.
+-    upload_task_complete_tx: mpsc::Sender<TimePeriodUploadResult>,
++    upload_task_complete_tx: mpsc::Sender<UploadCompletion>,
+     /// A sender for notifying any pending upload tasks that the reactor is shutting down.
+     ///
+     /// Receivers can use this channel to find out when reactor is dropped.
+@@ -462,6 +462,35 @@ struct TimePeriodContext {
+     last_successful: Option<RevisionCounter>,
+     /// The outcome of the last upload, if any.
+     upload_results: Vec<HsDirUploadStatus>,
++    /// Exclusive batch ownership, including changes queued during that batch.
++    batch: UploadBatch,
++}
++
++/// One batch per period. Changes during a batch survive its older completion.
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
++enum UploadBatch {
++    /// No task owns this period.
++    #[default]
++    Idle,
++    /// One task owns the period and its descriptor inputs are unchanged.
++    Running,
++    /// One task owns the period; another update must follow its completion.
++    ChangedWhileRunning,
++}
++
++impl UploadBatch {
++    /// Coalesce notifications without allowing another simultaneous batch.
++    fn changed(&mut self) {
++        match self {
++            Self::Idle => {},
++            Self::Running | Self::ChangedWhileRunning => *self = Self::ChangedWhileRunning,
++        }
++    }
++
++    /// Release this period and report whether a newer update is waiting.
++    fn finish(&mut self) -> bool {
++        matches!(std::mem::replace(self, Self::Idle), Self::ChangedWhileRunning)
++    }
+ }
+ 
+ /// One period with at least one dirty descriptor destination. A clean ring
+@@ -486,6 +515,7 @@ impl PendingUpload {
+ /// Every dirty ring, independently of whether an earlier ring is clean.
+ fn pending_uploads(periods: &[TimePeriodContext]) -> impl Iterator<Item = PendingUpload> + '_ {
+     periods.iter().filter_map(|period| {
++        if period.batch != UploadBatch::Idle { return None; }
+         let mut dirty = period
+             .hs_dirs
+             .iter()
+@@ -499,6 +529,18 @@ fn pending_uploads(periods: &[TimePeriodContext]) -> impl Iterator<Item = Pendin
+     })
+ }
+ 
++/// Reserve each selected period before starting its asynchronous upload.
++fn claim_uploads(periods: &mut [TimePeriodContext]) -> Vec<PendingUpload> {
++    let jobs: Vec<_> = pending_uploads(periods).collect();
++    for job in &jobs {
++        let period = periods.iter_mut()
++            .find(|period| period.params.time_period() == job.params.time_period())
++            .expect("job came from these periods");
++        period.batch = UploadBatch::Running;
++    }
++    jobs
++}
++
+ impl TimePeriodContext {
+     /// Create a new `TimePeriodContext`.
+     ///
+@@ -527,6 +569,7 @@ impl TimePeriodContext {
+             hs_dirs,
+             last_successful: None,
+             upload_results,
++            batch: UploadBatch::Idle,
+         })
+     }
+ 
+@@ -538,6 +581,7 @@ impl TimePeriodContext {
+         old_hsdirs: impl Iterator<Item = &'r (RelayIds, DescriptorStatus)> + Clone,
+     ) -> Result<Vec<(RelayIds, DescriptorStatus)>, FatalError> {
+         let hs_dirs = netdir.hs_dirs_upload(blind_id, period)?;
++        let old_hsdirs: Vec<_> = old_hsdirs.collect();
+ 
+         Ok(hs_dirs
+             .map(|hs_dir| {
+@@ -554,7 +598,7 @@ impl TimePeriodContext {
+ 
+                 // Have we uploaded the descriptor to this relay before? If so, we don't need to
+                 // reupload it unless it was already dirty and due for a reupload.
+-                let status = match old_hsdirs.clone().find(|(id, _)| *id == relay_id) {
++                let status = match old_hsdirs.iter().copied().find(|(id, _)| *id == relay_id) {
+                     Some((_, status)) => *status,
+                     None => DescriptorStatus::Dirty,
+                 };
+@@ -575,6 +619,7 @@ impl TimePeriodContext {
+ 
+     /// Mark the descriptor dirty for all HSDirs of this time period.
+     fn mark_all_dirty(&mut self) {
++        self.batch.changed();
+         self.hs_dirs
+             .iter_mut()
+             .for_each(|(_relay_id, status)| *status = DescriptorStatus::Dirty);
+@@ -616,6 +661,15 @@ pub enum UploadError {
+ define_asref_dyn_std_error!(UploadError);
+ 
+ impl UploadError {
++    /// C Tor also rejects an otherwise valid descriptor when it already holds
++    /// an equal/newer revision. Retrying these identical bytes cannot help;
++    /// the outer publisher must build a fresh descriptor after its quiet delay.
++    fn needs_new_descriptor(&self) -> bool {
++        matches!(self, Self::Request(RequestFailedError {
++            error: RequestError::HttpStatus(400, _), ..
++        }))
++    }
++
+     /// Return true if this error is one that we should report as a suspicious event,
+     /// along with the dirserver, and description of the relevant document.
+     pub(crate) fn should_report_as_suspicious(&self) -> bool {
+@@ -831,7 +885,18 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                     return Ok(ShutdownStatus::Terminate);
+                 };
+ 
+-                self.handle_upload_results(upload_res);
++                let changed = match upload_res {
++                    UploadCompletion::Finished(result) => self.handle_upload_results(result),
++                    UploadCompletion::Interrupted(period) => {
++                        let mut inner = self.inner.lock().expect("poisoned lock");
++                        inner.time_periods.iter_mut()
++                            .find(|ctx| ctx.params.time_period() == period)
++                            .is_some_and(|ctx| ctx.batch.finish())
++                    }
++                };
++                if changed {
++                    self.update_publish_status_unless_waiting(PublishStatus::UploadScheduled).await?;
++                }
+                 self.upload_result_to_svc_status()?;
+             },
+             () = upload_rate_lim.wait_for_earliest(&self.imm.runtime).fuse() => {
+@@ -938,7 +1003,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ 
+     /// Handle a batch of upload outcomes,
+     /// possibly updating the status of the descriptor for the corresponding HSDirs.
+-    fn handle_upload_results(&self, results: TimePeriodUploadResult) {
++    fn handle_upload_results(&self, results: TimePeriodUploadResult) -> bool {
+         let mut inner = self.inner.lock().expect("poisoned lock");
+         let inner = &mut *inner;
+ 
+@@ -951,9 +1016,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         let Some(period) = period else {
+             // The uploads were for a time period that is no longer relevant, so we
+             // can ignore the result.
+-            return;
++            return false;
+         };
+ 
++        let changed = period.batch.finish();
+         let mut upload_results = vec![];
+         for upload_res in results.hsdir_result {
+             let relay = period
+@@ -986,7 +1052,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                     // complete (updating the status involves locking the inner mutex, and I wanted
+                     // to minimize the locking/unlocking overheads). I'm not sure handling the
+                     // updates in batches was the correct decision here.
+-                    *status = DescriptorStatus::Clean;
++                    if !changed { *status = DescriptorStatus::Clean; }
+                 }
+             }
+ 
+@@ -999,7 +1065,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             res.upload_res.as_ref().is_err_and(|err| {
+                 match err {
+                     DescUploadRetryError::Timeout(_) | DescUploadRetryError::MaxRetryCountExceeded(_) => true,
+-                    DescUploadRetryError::FatalError(_) | DescUploadRetryError::Bug(_) => false,
++                    DescUploadRetryError::FatalError(errors) => errors.sources().any(UploadError::needs_new_descriptor),
++                    DescUploadRetryError::Bug(_) => false,
+                 }
+             }) && period.hs_dirs.iter().any(|(id, status)| {
+                 id == &res.relay_ids && *status == DescriptorStatus::Dirty
+@@ -1039,6 +1106,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 "retrying failed descriptor destinations in {}",
+                 humantime::format_duration(duration));
+         }
++        changed
+     }
+ 
+     /// Maybe update our list of HsDirs.
+@@ -1115,13 +1183,19 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                     .iter()
+                     .find(|ctx| ctx.params.time_period() == period)
+                 {
+-                    TimePeriodContext::new(
++                    let mut next = TimePeriodContext::new(
+                         params.clone(),
+                         blind_id.into(),
+                         netdir,
+                         ctx.hs_dirs.iter(),
+                         ctx.upload_results.clone(),
+-                    )
++                    )?;
++                    next.batch = ctx.batch;
++                    next.last_successful = ctx.last_successful;
++                    if next.hs_dirs.iter().any(|(id, _)| !ctx.hs_dirs.iter().any(|(old, _)| old == id)) {
++                        next.batch.changed();
++                    }
++                    Ok(next)
+                 } else {
+                     // Passing an empty iterator here means all HsDirs in this TimePeriodContext
+                     // will be marked as dirty, meaning we will need to upload our descriptor to them.
+@@ -1267,12 +1341,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ 
+     /// Unconditionally update the `PublishStatus` of the reactor with `new_state`.
+     async fn update_publish_status(&mut self, new_state: PublishStatus) -> Result<(), Bug> {
+-        let onion_status = match new_state {
+-            PublishStatus::Idle => None,
+-            PublishStatus::UploadScheduled
+-            | PublishStatus::AwaitingIpts
+-            | PublishStatus::RateLimited(_) => Some(State::Bootstrapping),
+-        };
++        let onion_status = scheduling_status(new_state, self.imm.status_tx.state());
+ 
+         if let Some(onion_status) = onion_status {
+             self.imm.status_tx.send(onion_status, None);
+@@ -1478,9 +1547,9 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ 
+         let _ = inner.last_uploaded.insert(now);
+ 
+-        for pending in pending_uploads(&inner.time_periods) {
++        for pending in claim_uploads(&mut inner.time_periods) {
+             let (params, hs_dirs) = pending.into_parts();
+-            let upload_task_complete_tx = self.upload_task_complete_tx.clone();
++            let mut upload_task_complete_tx = self.upload_task_complete_tx.clone();
+             let time_period = params.time_period();
+             // This scope exists because rng is not Send, so it needs to fall out of scope before we
+             // await anything.
+@@ -1510,7 +1579,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 .imm
+                 .runtime
+                 .spawn(async move {
+-                    if let Err(e) = Self::upload_for_time_period(
++                    let result = Self::upload_for_time_period(
+                         hs_dirs,
+                         &netdir,
+                         config,
+@@ -1518,18 +1587,19 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                         Arc::clone(&imm),
+                         ipt_upload_view.clone(),
+                         authorized_clients.clone(),
+-                        upload_task_complete_tx,
+                         shutdown_rx,
+                     )
+-                    .await
+-                    {
+-                        error_report!(
+-                            e,
+-                            "descriptor upload failed for HS service {} and time period {:?}",
+-                            imm.nickname,
+-                            time_period
+-                        );
+-                    }
++                    .await;
++                    let completion = match result {
++                        Ok(completion) => completion,
++                        Err(e) => {
++                            error_report!(e, "descriptor upload failed for HS service {} and time period {:?}", imm.nickname, time_period);
++                            UploadCompletion::Interrupted(time_period)
++                        }
++                    };
++                    // Always release the period, including loss of introduction
++                    // points or an error. A queued update must not be stranded.
++                    let _ = upload_task_complete_tx.send(completion).await;
+                 })
+                 .map_err(|e| FatalError::from_spawn("upload_for_time_period task", e))?;
+         }
+@@ -1550,9 +1620,8 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         imm: Arc<Immutable<R, M>>,
+         ipt_upload_view: IptsPublisherUploadView,
+         authorized_clients: Option<Arc<RestrictedDiscoveryKeys>>,
+-        mut upload_task_complete_tx: mpsc::Sender<TimePeriodUploadResult>,
+         shutdown_rx: broadcast::Receiver<Void>,
+-    ) -> Result<(), FatalError> {
++    ) -> Result<UploadCompletion, FatalError> {
+         let time_period = params.time_period();
+         trace!(time_period=?time_period, "uploading descriptor to all HSDirs for this time period");
+ 
+@@ -1766,7 +1835,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                      "no introduction points; skipping upload"
+                 );
+ 
+-                return Ok(());
++                return Ok(UploadCompletion::Interrupted(time_period));
+             }
+             Err(PublishError::Shutdown) => {
+                 debug!(
+@@ -1774,7 +1843,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                      "the reactor has shut down; aborting upload"
+                 );
+ 
+-                return Ok(());
++                return Ok(UploadCompletion::Interrupted(time_period));
+             }
+         };
+ 
+@@ -1788,21 +1857,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             succeeded.len(), hsdir_count
+         );
+ 
+-        if upload_task_complete_tx
+-            .send(TimePeriodUploadResult {
+-                time_period,
+-                hsdir_result: upload_results,
+-            })
+-            .await
+-            .is_err()
+-        {
+-            return Err(internal!(
+-                "failed to notify reactor of upload completion (reactor shut down)"
+-            )
+-            .into());
+-        }
+-
+-        Ok(())
++        Ok(UploadCompletion::Finished(TimePeriodUploadResult {
++            time_period,
++            hsdir_result: upload_results,
++        }))
+     }
+ 
+     /// Upload a descriptor to the specified HSDir.
+@@ -2269,6 +2327,19 @@ fn upload_result_state(
+     (state, err)
+ }
+ 
++/// Scheduling work is not evidence that an existing endpoint stopped working.
++fn scheduling_status(next: PublishStatus, current: State) -> Option<State> {
++    match next {
++        PublishStatus::Idle => None,
++        PublishStatus::AwaitingIpts => Some(State::Bootstrapping),
++        PublishStatus::UploadScheduled | PublishStatus::RateLimited(_) => match current {
++            State::Running | State::DegradedReachable | State::Recovering
++                | State::DegradedUnreachable => None,
++            _ => Some(State::Bootstrapping),
++        },
++    }
++}
++
+ /// Whether the reactor should initiate an upload.
+ #[derive(Copy, Clone, Debug, Default, PartialEq)]
+ enum PublishStatus {
+@@ -2323,12 +2394,21 @@ impl<M: Mockable> BackoffSchedule for PublisherBackoffSchedule<M> {
+ impl RetriableError for UploadError {
+     fn should_retry(&self) -> bool {
+         match self {
+-            UploadError::Request(_) | UploadError::Circuit(_) | UploadError::Stream(_) => true,
++            UploadError::Request(_) => !self.needs_new_descriptor(),
++            UploadError::Circuit(_) | UploadError::Stream(_) => true,
+             UploadError::Bug(_) => false,
+         }
+     }
+ }
+ 
++/// Every launched task releases its period, even without any upload result.
++enum UploadCompletion {
++    /// All destinations produced their bounded outcomes.
++    Finished(TimePeriodUploadResult),
++    /// The task ended before results, for example after losing introduction points.
++    Interrupted(TimePeriod),
++}
++
+ /// The outcome of uploading a descriptor to the HSDirs from a particular time period.
+ #[derive(Debug, Clone)]
+ struct TimePeriodUploadResult {
+@@ -2398,6 +2478,7 @@ mod test {
+             hs_dirs: vec![],
+             last_successful: None,
+             upload_results,
++            batch: UploadBatch::Idle,
+         }
+     }
+ 
+@@ -2430,6 +2511,46 @@ mod test {
+         dir.unwrap_if_sufficient().unwrap()
+     }
+ 
++    #[test]
++    fn scheduling_a_refresh_does_not_make_a_working_endpoint_bootstrap_again() {
++        for state in [State::Running, State::DegradedReachable] {
++            assert!(scheduling_status(PublishStatus::UploadScheduled, state).is_none());
++            assert!(scheduling_status(PublishStatus::RateLimited(Instant::now()), state).is_none());
++        }
++        assert_eq!(scheduling_status(PublishStatus::AwaitingIpts, State::Running), Some(State::Bootstrapping));
++        assert_eq!(scheduling_status(PublishStatus::UploadScheduled, State::Shutdown), Some(State::Bootstrapping));
++    }
++
++    #[test]
++    fn a_rejected_descriptor_is_not_retried_unchanged() {
++        let rejection = UploadError::Request(RequestFailedError {
++            source: None, error: RequestError::HttpStatus(400, "Invalid HS descriptor. Rejected.".into()),
++        });
++        assert!(!rejection.should_retry(), "retrying identical rejected bytes cannot repair them");
++        assert!(rejection.needs_new_descriptor(), "the outer publisher must still recover");
++        let unavailable = UploadError::Request(RequestFailedError {
++            source: None, error: RequestError::HttpStatus(503, "Unavailable".into()),
++        });
++        assert!(unavailable.should_retry());
++    }
++
++    #[test]
++    fn slow_uploads_cannot_overlap_after_another_publication_notification() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        let mut periods = vec![create_time_period_ctx(&params[0], vec![])];
++        periods[0].hs_dirs = vec![(RelayIds::empty(), DescriptorStatus::Dirty)];
++        assert_eq!(claim_uploads(&mut periods).len(), 1);
++        // The first batch is still waiting on a relay. An intro-point or
++        // directory update must not start a newer batch beside its retries.
++        periods[0].mark_all_dirty();
++        assert!(claim_uploads(&mut periods).is_empty(), "two upload batches for one period");
++        assert!(periods[0].batch.finish(), "the intervening update was retained");
++        assert_eq!(claim_uploads(&mut periods).len(), 1);
++        assert!(claim_uploads(&mut periods).is_empty());
++        assert!(!periods[0].batch.finish(), "no phantom follow-up without an update");
++    }
++
+     #[test]
+     fn partial_upload_results_keep_other_reachable_directories() {
+         let netdir = construct_netdir();
+diff --git a/crates/tor-hsservice/src/status.rs b/crates/tor-hsservice/src/status.rs
+index fd7b322..92f8e34 100644
+--- a/crates/tor-hsservice/src/status.rs
++++ b/crates/tor-hsservice/src/status.rs
+@@ -371,6 +371,14 @@ macro_rules! impl_status_sender {
+ 
+ impl_status_sender!(IptMgrStatusSender, ipt_mgr);
+ impl_status_sender!(PublisherStatusSender, publisher);
++
++impl PublisherStatusSender {
++    /// The publisher's current state, independent of other components.
++    pub(crate) fn state(&self) -> State {
++        self.0.get().publisher.state
++    }
++}
++
+ #[cfg(feature = "hs-pow-full")]
+ impl_status_sender!(PowManagerStatusSender, pow_manager);
+ 

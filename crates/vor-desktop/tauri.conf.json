@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vor",
+  "version": "0.1.0",
+  "identifier": "org.vor.vault",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "create": false, "title": "Vor", "width": 980, "height": 700, "minWidth": 820, "minHeight": 640, "acceptFirstMouse": true, "contentProtected": true, "incognito": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-breakpad --disable-crash-reporter" }],
+    "security": { "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "deb", "msi", "nsis"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "category": "Utility",
+    "shortDescription": "your cosy password keeper",
+    "licenseFile": "../../LICENSE",
+    "macOS": { "hardenedRuntime": true, "entitlements": "macos/entitlements.plist" },
+    "windows": { "webviewInstallMode": { "type": "skip" } }
+  }
+}

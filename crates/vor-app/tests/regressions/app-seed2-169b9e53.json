@@ -1,0 +1,15 @@
+{
+  "world": "app",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "StatusStuck { device: 0 }",
+  "actions": [
+    {
+      "Remove": {
+        "device": 1,
+        "vault": 0
+      }
+    },
+    "Settle"
+  ]
+}

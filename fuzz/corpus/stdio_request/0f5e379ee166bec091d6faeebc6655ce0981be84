@@ -1,0 +1,17 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal14629152412843868"}
+{"kind":"resolve","key":"Work/Email","selected":"0101010101010101010101010101010101010k/Email1010101010101010101 horse"}
+{"kind":"set_value","key":"Work/Email","value":"sec1010101010101010101010101010k/Email1010101010101010101 horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"0000000000000000000000000000000000000000001010101"password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision"{"kind":"list"}
+{"kind":"open","password":"correctret","expected":[]}
+{"kind":"reveal","revision":"0000000000000000000000000000000000000000001010100"password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision"{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":

@@ -1,0 +1,13 @@
+{
+  "world": "copy_world",
+  "seed": 0,
+  "status": "fixed",
+  "violation": "AccessLost { slot: 4 }",
+  "actions": [
+    {
+      "admit_contributor": {
+        "slot": 4
+      }
+    }
+  ]
+}

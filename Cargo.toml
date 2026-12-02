@@ -1,0 +1,185 @@
+[workspace]
+resolver = "2"
+exclude = ["vendor/*", "fuzz"]
+members = [
+    "tools/invariant-audit",
+    "crates/vor-app",
+    "crates/vor-bundle",
+    "crates/vor-desktop",
+    "crates/vor-files",
+    "crates/vor-core",
+    "crates/vor-ids",
+    "crates/vor-fs",
+    "crates/vor-sim",
+    "crates/vor-vault",
+    "crates/vor-crypto",
+    "crates/vor-gossip",
+    "crates/vor-overlay",
+    "crates/vor-keys",
+    "crates/vor-authenticator",
+    "crates/vor-onion",
+    "crates/vor-test-fixtures",
+    "crates/vor-forensics",
+]
+
+[workspace.package]
+license = "AGPL-3.0-or-later"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+vor-app = { path = "crates/vor-app", default-features = false }
+vor-authenticator = { path = "crates/vor-authenticator" }
+vor-bundle = { path = "crates/vor-bundle" }
+vor-files = { path = "crates/vor-files" }
+borsh = { version = "1", features = ["derive"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
+thiserror = "2"
+proptest = "1"
+loom = "0.7"
+rusqlite = { version = "0.42", features = ["bundled-sqlcipher-vendored-openssl", "fallible_uint"] }
+tempfile = "3"
+openmls = "0.9"
+openmls_rust_crypto = { version = "0.6", default-features = false, features = ["fast-key-erasure"] }
+openmls_memory_storage = { version = "0.6", features = ["zeroize"] }
+openmls_traits = "0.6"
+openmls_basic_credential = { version = "0.6", default-features = false }
+tls_codec = "0.5"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+async-trait = "0.1"
+futures = "0.3"
+hex = "0.4"
+tracing = "0.1"
+safelog = "0.10"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "std", "tracing-log", "smallvec"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+# Argon2id hashes the password with BLAKE2b; this turns on its state wiping.
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+hkdf = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] }
+subtle = "2.6"
+zeroize = { version = "1", features = ["zeroize_derive"] }
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+snow = { version = "0.10", features = ["risky-raw-split", "zeroize", "hfs"] }
+# FIPS 203 ML-KEM-768 for the hybrid Noise handshake and download keys;
+# `alloc` keeps its decapsulation keys on the heap, so moves copy no secret;
+# `hazmat` exposes the deterministic encapsulation seeded handshakes replay.
+ml-kem = { version = "0.3.4", default-features = false, features = ["alloc", "zeroize", "hazmat"] }
+region = "4"
+rand = "0.10"
+ed25519-dalek = "3"
+# Exact pins: the in-memory keystore, supplied onion identities and restricted
+# discovery are Arti interfaces exempt from semver.
+arti-client = { version = "=0.48.0", default-features = false, features = ["tokio", "rustls", "onion-service-client", "onion-service-service", "vanguards", "bridge-client", "pt-client", "keymgr", "experimental-api", "ephemeral-keystore", "restricted-discovery", "onion-service-cli-extra", "hs-pow-full"] }
+tor-hsservice = { version = "=0.48.0", features = ["restricted-discovery"] }
+tor-cell = "=0.48.0"
+tor-hscrypto = "=0.48.0"
+tor-keymgr = { version = "=0.48.0", features = ["ephemeral-keystore"] }
+tor-llcrypto = "=0.48.0"
+tor-proto = "=0.48.0"
+tor-rtcompat = { version = "=0.48.0", features = ["tokio", "rustls"] }
+tor-guardmgr = { version = "=0.48.0", features = ["vanguards"] }
+tor-config = "=0.48.0"
+tor-persist = "=0.48.0"
+
+vor-core = { path = "crates/vor-core" }
+vor-ids = { path = "crates/vor-ids" }
+vor-fs = { path = "crates/vor-fs" }
+vor-sim = { path = "crates/vor-sim" }
+vor-vault = { path = "crates/vor-vault" }
+vor-crypto = { path = "crates/vor-crypto" }
+vor-gossip = { path = "crates/vor-gossip" }
+vor-overlay = { path = "crates/vor-overlay" }
+vor-keys = { path = "crates/vor-keys" }
+vor-onion = { path = "crates/vor-onion" }
+vor-test-fixtures = { path = "crates/vor-test-fixtures" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# `--cfg vor_loom` builds the exhaustive interleaving models (docs/SIMULATION.md).
+# Their cfg is Vor's own: under `--cfg loom` Tokio drops `tokio::net`, which
+# Arti needs.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vor_loom)"] }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[patch.crates-io]
+tao = { path = "vendor/tao" }
+retry-error = { path = "vendor/retry-error" }
+tor-hscrypto = { path = "vendor/tor-hscrypto" }
+tor-log-ratelim = { path = "vendor/tor-log-ratelim" }
+tor-checkable = { path = "vendor/tor-checkable" }
+tor-netdoc = { path = "vendor/tor-netdoc" }
+tor-keymgr = { path = "vendor/tor-keymgr" }
+tor-guardmgr = { path = "vendor/tor-guardmgr" }
+tor-dircommon = { path = "vendor/tor-dircommon" }
+tor-config = { path = "vendor/tor-config" }
+wry = { path = "vendor/wry" }
+tor-dirclient = { path = "vendor/tor-dirclient" }
+tor-hsclient = { path = "vendor/tor-hsclient" }
+tor-netdir = { path = "vendor/tor-netdir" }
+openmls = { path = "vendor/openmls" }
+openmls_traits = { path = "vendor/openmls_traits" }
+openmls_rust_crypto = { path = "vendor/openmls_rust_crypto" }
+openmls_basic_credential = { path = "vendor/openmls_basic_credential" }
+openmls_memory_storage = { path = "vendor/openmls_memory_storage" }
+hpke-rs = { path = "vendor/hpke-rs" }
+hpke-rs-crypto = { path = "vendor/hpke-rs-crypto" }
+hpke-rs-rust-crypto = { path = "vendor/hpke-rs-rust-crypto" }
+openssl-src = { path = "vendor/openssl-src" }
+keepass = { path = "vendor/keepass" }
+tauri-plugin-clipboard-manager = { path = "vendor/tauri-plugin-clipboard-manager" }
+arti-client = { path = "vendor/arti-client" }
+tor-circmgr = { path = "vendor/tor-circmgr" }
+tor-dirmgr = { path = "vendor/tor-dirmgr" }
+tor-persist = { path = "vendor/tor-persist" }
+tor-hsservice = { path = "vendor/tor-hsservice" }
+snow = { path = "vendor/snow" }
+
+# A panic in a release build ends the process at once: no half-applied
+# state survives behind a poisoned lock, and core dumps are already off.
+# Decoders cannot panic on untrusted bytes by build rule (the decoder
+# registry in tools/invariant-audit).
+[profile.release]
+panic = "abort"
+
+# Dependencies (cryptography, Argon2id, SQLCipher, Tor) run optimized in dev
+# and test builds; Vor's own crates keep debug builds with every check.
+# Unoptimized, one unlock takes seconds and one simulation seed 13 s, not 4 s.
+[profile.dev.package."*"]
+opt-level = 3
+# Dependencies carry no debug info in dev and test builds: a debugger steps
+# through Vor's own crates, and each build directory stays a fraction of the size.
+debug = false
+
+# The crates that encrypt and hash file contents instantiate AES-GCM, SHA-256
+# and zeroize generics in their own code, which an unoptimized build runs at
+# about 2 MB/s. They are optimized in dev and test builds too, with every
+# debug check kept.
+[profile.dev.package.vor-bundle]
+opt-level = 3
+[profile.dev.package.vor-files]
+opt-level = 3
+[profile.dev.package.vor-keys]
+opt-level = 3
+[profile.dev.package.vor-ids]
+opt-level = 3
+
+# The crates the simulations run through, and the simulation tests of
+# vor-vault themselves, build at opt-level 1 with every debug assertion and
+# overflow check kept: the longest simulation runs in about half the time,
+# for a few seconds more on each rebuild.
+[profile.dev.package.vor-core]
+opt-level = 1
+[profile.dev.package.vor-crypto]
+opt-level = 1
+[profile.dev.package.vor-vault]
+opt-level = 1
+[profile.dev.package.vor-sim]
+opt-level = 1
+[profile.dev.package.vor-test-fixtures]
+opt-level = 1

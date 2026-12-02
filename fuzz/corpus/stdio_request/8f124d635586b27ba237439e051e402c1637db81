@@ -1,0 +1,5 @@
+{"kind":"list"}
+bmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjle":"configure_payments"}
+{"kind":"set_bridges","bridges":{"endpoint":{"address":"192.0.2.1","identity":"nodeXXXXXXXXXXXXXXXXX.example","kind":"https","port":443},"password":"pw","username":"owney"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"o:ner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","progams":""}
+{"kind":"lock"}

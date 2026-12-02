@@ -1,0 +1,8 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email/,"value":"secret","expected":[]}
+{"kind":"re010101010101010101010101010101010101010101","expected":["0101_value","key":"Work/Email/,"value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101=10101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"0101010101010101010101xpected":["0101_value","key":"Work/Email/,"value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101=10101010101010101010101010131010101"}
+{"kind":"resolve",9c8587c372ef54cb961a442fe379cdff703e8f48d609\",\"seccba0ret

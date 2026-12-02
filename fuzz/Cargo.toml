@@ -1,0 +1,303 @@
+[package]
+name = "vor-fuzz"
+version = "0.0.0"
+license = "AGPL-3.0-or-later"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: the fuzz crate builds only under `cargo +nightly fuzz`
+# and never joins the main workspace build.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+aes-gcm = "0.11"
+async-trait = "0.1"
+borsh = { version = "1", features = ["derive"] }
+bytes = "1"
+hex = "0.4"
+http = "1"
+rand = "0.10"
+rand_chacha = "0.10"
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "io-util", "time", "test-util", "macros"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+zeroize = "1"
+
+vor-core = { path = "../crates/vor-core" }
+vor-ids = { path = "../crates/vor-ids" }
+vor-crypto = { path = "../crates/vor-crypto", features = ["test-utils"] }
+vor-keys = { path = "../crates/vor-keys", features = ["test-utils"] }
+vor-onion = { path = "../crates/vor-onion", features = ["tor"] }
+vor-sim = { path = "../crates/vor-sim" }
+vor-test-fixtures = { path = "../crates/vor-test-fixtures" }
+vor-vault = { path = "../crates/vor-vault" }
+vor-app = { path = "../crates/vor-app" }
+vor-bundle = { path = "../crates/vor-bundle" }
+vor-files = { path = "../crates/vor-files" }
+
+[patch.crates-io]
+tao = { path = "../vendor/tao" }
+retry-error = { path = "../vendor/retry-error" }
+tor-hscrypto = { path = "../vendor/tor-hscrypto" }
+tor-log-ratelim = { path = "../vendor/tor-log-ratelim" }
+tor-checkable = { path = "../vendor/tor-checkable" }
+tor-netdoc = { path = "../vendor/tor-netdoc" }
+tor-keymgr = { path = "../vendor/tor-keymgr" }
+tor-guardmgr = { path = "../vendor/tor-guardmgr" }
+tor-dircommon = { path = "../vendor/tor-dircommon" }
+tor-config = { path = "../vendor/tor-config" }
+tor-dirclient = { path = "../vendor/tor-dirclient" }
+tor-hsclient = { path = "../vendor/tor-hsclient" }
+openmls = { path = "../vendor/openmls" }
+openmls_traits = { path = "../vendor/openmls_traits" }
+openmls_rust_crypto = { path = "../vendor/openmls_rust_crypto" }
+openmls_basic_credential = { path = "../vendor/openmls_basic_credential" }
+openmls_memory_storage = { path = "../vendor/openmls_memory_storage" }
+hpke-rs = { path = "../vendor/hpke-rs" }
+hpke-rs-crypto = { path = "../vendor/hpke-rs-crypto" }
+hpke-rs-rust-crypto = { path = "../vendor/hpke-rs-rust-crypto" }
+openssl-src = { path = "../vendor/openssl-src" }
+keepass = { path = "../vendor/keepass" }
+arti-client = { path = "../vendor/arti-client" }
+tor-circmgr = { path = "../vendor/tor-circmgr" }
+tor-dirmgr = { path = "../vendor/tor-dirmgr" }
+tor-netdir = { path = "../vendor/tor-netdir" }
+tor-persist = { path = "../vendor/tor-persist" }
+tor-hsservice = { path = "../vendor/tor-hsservice" }
+snow = { path = "../vendor/snow" }
+
+[profile.release]
+debug = 1
+
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+[[bin]]
+name = "noise_handshake"
+path = "fuzz_targets/noise_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "noise_transport"
+path = "fuzz_targets/noise_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hello"
+path = "fuzz_targets/hello.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "membership_commit"
+path = "fuzz_targets/membership_commit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "membership_records"
+path = "fuzz_targets/membership_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "access_request"
+path = "fuzz_targets/access_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "access_grant"
+path = "fuzz_targets/access_grant.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invitation"
+path = "fuzz_targets/invitation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "entry_version"
+path = "fuzz_targets/entry_version.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_grant"
+path = "fuzz_targets/key_grant.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lag_notice"
+path = "fuzz_targets/lag_notice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prune_ask"
+path = "fuzz_targets/prune_ask.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peer_frame"
+path = "fuzz_targets/peer_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "framing"
+path = "fuzz_targets/framing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "addresses"
+path = "fuzz_targets/addresses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "descriptor"
+path = "fuzz_targets/descriptor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "holdings"
+path = "fuzz_targets/holdings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record_open"
+path = "fuzz_targets/record_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "download_request"
+path = "fuzz_targets/download_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "download_answer"
+path = "fuzz_targets/download_answer.rs"
+test = false
+doc = false
+bench = false
+
+
+
+
+[[bin]]
+name = "stdio_request"
+path = "fuzz_targets/stdio_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bridges"
+path = "fuzz_targets/bridges.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keepass"
+path = "fuzz_targets/keepass.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "backup"
+path = "fuzz_targets/backup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "welcome"
+path = "fuzz_targets/welcome.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "approvals"
+path = "fuzz_targets/approvals.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_header"
+path = "fuzz_targets/vault_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "desk_request"
+path = "fuzz_targets/desk_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "entry_value"
+path = "fuzz_targets/entry_value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prune_history"
+path = "fuzz_targets/prune_history.rs"
+test = false
+doc = false
+bench = false

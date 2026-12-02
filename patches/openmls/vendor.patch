@@ -1,0 +1,397 @@
+diff --git a/basic_credential/Cargo.toml b/basic_credential/Cargo.toml
+index 79043e93fd1e01e82e315a87cc7e53f96f6ba473..26d343dbd0824eb1886165454f0af1df9907ecce 100644
+--- a/basic_credential/Cargo.toml
++++ b/basic_credential/Cargo.toml
+@@ -29,7 +29,15 @@ repository = "https://github.com/openmls/openmls/tree/main/basic_credential"
+ 
+ [features]
+ clonable = []
+-draft-ietf-mls-pq-ciphersuites = ["openmls_traits/draft-ietf-mls-pq-ciphersuites"]
++default = ["nist-curves"]
++draft-ietf-mls-pq-ciphersuites = [
++    "openmls_traits/draft-ietf-mls-pq-ciphersuites",
++    "dep:ml-dsa",
++]
++nist-curves = [
++    "dep:p256",
++    "dep:p384",
++]
+ test-utils = []
+ 
+ [lib]
+@@ -42,15 +50,18 @@ features = ["rand_core"]
+ 
+ [dependencies.ml-dsa]
+ version = "0.1.0"
++optional = true
+ 
+ [dependencies.openmls_traits]
+ version = "0.6.0"
+ 
+ [dependencies.p256]
+ version = "0.13"
++optional = true
+ 
+ [dependencies.p384]
+ version = "0.13"
++optional = true
+ 
+ [dependencies.rand_core]
+ version = "0.6"
+diff --git a/basic_credential/Cargo.toml.orig b/basic_credential/Cargo.toml.orig
+index 6aeec5dc8c1736266ec43bec68f3c916926e5d8e..7681fa33dd7b2a77c01477967b567d77e754b255 100644
+--- a/basic_credential/Cargo.toml.orig
++++ b/basic_credential/Cargo.toml.orig
+@@ -17,17 +17,21 @@ serde = { workspace = true }
+ 
+ # Rust Crypto
+ ed25519-dalek = { version = "2.0", features = ["rand_core"] }
+-p256 = { version = "0.13" }
+-p384 = { version = "0.13" }
+-ml-dsa = "0.1.0"
++p256 = { version = "0.13", optional = true }
++p384 = { version = "0.13", optional = true }
++ml-dsa = { version = "0.1.0", optional = true }
+ rand_core = { version = "0.6", features = ["getrandom"] }
+ zeroize = "1.8.2"
+ 
+ [features]
++default = ["nist-curves"]
++# ECDSA over P-256 and P-384.
++nist-curves = ["dep:p256", "dep:p384"]
+ clonable = [] # Make the keys clonable
+ test-utils = [] # Only use for tests!
+ draft-ietf-mls-pq-ciphersuites = [
+     "openmls_traits/draft-ietf-mls-pq-ciphersuites",
++    "dep:ml-dsa",
+ ]
+ 
+ [dev-dependencies]
+diff --git a/basic_credential/LICENSE b/basic_credential/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2a3262d0b84159455c08a64dc086027f43824c
+--- /dev/null
++++ b/basic_credential/LICENSE
+@@ -0,0 +1,19 @@
++Copyright (c) 2020 OpenMLS Authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+\ No newline at end of file
+diff --git a/memory_storage/Cargo.toml b/memory_storage/Cargo.toml
+index 22587b2717a7c1ba9f10679fcb2cfc21c674fdda..def11e5108b962d52dbfe097a8e0d7017aa7e5c5 100644
+--- a/memory_storage/Cargo.toml
++++ b/memory_storage/Cargo.toml
+@@ -39,6 +39,7 @@ virtual-clients-draft = [
+     "extensions-draft",
+     "openmls_traits/virtual-clients-draft",
+ ]
++zeroize = ["dep:zeroize"]
+ 
+ [lib]
+ name = "openmls_memory_storage"
+@@ -77,4 +78,8 @@ version = "1.0"
+ [dependencies.thiserror]
+ version = "^2.0"
+ 
++[dependencies.zeroize]
++version = "1.9.0"
++optional = true
++
+ [dev-dependencies]
+diff --git a/memory_storage/Cargo.toml.orig b/memory_storage/Cargo.toml.orig
+index e0373b60b082060828ae66d9728b11bf105261bb..1303a1221bc70b346dd70215d1d9199c47adcddb 100644
+--- a/memory_storage/Cargo.toml.orig
++++ b/memory_storage/Cargo.toml.orig
+@@ -17,12 +17,15 @@ thiserror = { workspace = true }
+ serde_json = "1.0"
+ serde = { workspace = true, features = ["derive"] }
+ log = { version = "0.4" }
++zeroize = { version = "1.9.0", optional = true }
+ hex = { version = "0.4", features = ["serde"], optional = true }
+ base64 = { version = "0.22", optional = true }
+ 
+ [features]
+ test-utils = ["hex", "openmls_traits/test-utils"] # Enable test utilites
+ persistence = ["base64"]
++# Wipe stored values when they are overwritten, deleted or dropped.
++zeroize = ["dep:zeroize"]
+ extensions-draft = ["openmls_traits/extensions-draft"]
+ draft-ietf-mls-pq-ciphersuites = [
+     "openmls_traits/draft-ietf-mls-pq-ciphersuites",
+diff --git a/memory_storage/LICENSE b/memory_storage/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2a3262d0b84159455c08a64dc086027f43824c
+--- /dev/null
++++ b/memory_storage/LICENSE
+@@ -0,0 +1,19 @@
++Copyright (c) 2020 OpenMLS Authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+\ No newline at end of file
+diff --git a/openmls/Cargo.toml b/openmls/Cargo.toml
+index c085d96ae6663065dc114f9dd4ec16f789a9da1b..a7f84357435f9b5ec079a26e3e4929d4472d69ac 100644
+--- a/openmls/Cargo.toml
++++ b/openmls/Cargo.toml
+@@ -289,9 +289,6 @@ version = "0.6.0"
+ version = "0.10"
+ optional = true
+ 
+-[dependencies.rayon]
+-version = "^1.12.0"
+-
+ [dependencies.serde]
+ version = "^1.0"
+ features = ["derive"]
+@@ -372,3 +369,10 @@ version = "0.3.50"
+ 
+ [target.'cfg(target_arch = "wasm32")'.dev-dependencies.web-time]
+ version = "1.1"
++
++[dev-dependencies.rand_chacha]
++version = "0.3"
++
++[[test]]
++name = "provider_clock"
++path = "tests/provider_clock.rs"
+diff --git a/openmls/LICENSE b/openmls/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2a3262d0b84159455c08a64dc086027f43824c
+--- /dev/null
++++ b/openmls/LICENSE
+@@ -0,0 +1,19 @@
++Copyright (c) 2020 OpenMLS Authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+\ No newline at end of file
+diff --git a/openmls_rust_crypto/Cargo.toml b/openmls_rust_crypto/Cargo.toml
+index 28e4baf153b32228b0489b297e5b40ee1f583434..e04072dc7852104f7e24bf44b3dbc7e3262c940e 100644
+--- a/openmls_rust_crypto/Cargo.toml
++++ b/openmls_rust_crypto/Cargo.toml
+@@ -28,11 +28,23 @@ license = "MIT"
+ repository = "https://github.com/openmls/openmls/tree/main/openmls_rust_crypto"
+ 
+ [features]
+-draft-ietf-mls-pq-ciphersuites = ["openmls_traits/draft-ietf-mls-pq-ciphersuites"]
++default = ["nist-curves"]
++draft-ietf-mls-pq-ciphersuites = [
++    "openmls_traits/draft-ietf-mls-pq-ciphersuites",
++    "dep:ml-dsa",
++    "hpke-rs-rust-crypto/experimental",
++]
++fast-key-erasure = ["dep:zeroize", "hpke-rs-rust-crypto/fast-key-erasure"]
+ extensions-draft = [
+     "openmls_traits/extensions-draft",
+     "openmls_memory_storage/extensions-draft",
+ ]
++nist-curves = [
++    "dep:p256",
++    "dep:p384",
++    "hpke-rs-rust-crypto/p256",
++    "hpke-rs-rust-crypto/p384",
++]
+ targeted-messages-draft = ["openmls_traits/targeted-messages-draft"]
+ test-utils = ["openmls_memory_storage/test-utils"]
+ virtual-clients-draft = [
+@@ -85,10 +97,11 @@ version = "0.7"
+ 
+ [dependencies.hpke-rs-rust-crypto]
+ version = "0.7"
+-features = ["experimental"]
++default-features = false
+ 
+ [dependencies.ml-dsa]
+ version = "0.1.0"
++optional = true
+ 
+ [dependencies.openmls_memory_storage]
+ version = "0.6.0"
+@@ -98,9 +111,11 @@ version = "0.6.0"
+ 
+ [dependencies.p256]
+ version = "0.13"
++optional = true
+ 
+ [dependencies.p384]
+ version = "0.13"
++optional = true
+ 
+ [dependencies.rand_chacha]
+ version = "0.3"
+@@ -126,3 +141,15 @@ features = [
+     "serde",
+     "mls",
+ ]
++
++[dependencies.zeroize]
++version = "1.9.0"
++optional = true
++
++[[test]]
++name = "curve_features"
++path = "tests/curve_features.rs"
++
++[[test]]
++name = "entropy_provider"
++path = "tests/entropy_provider.rs"
+diff --git a/openmls_rust_crypto/Cargo.toml.orig b/openmls_rust_crypto/Cargo.toml.orig
+index 13475430378652979f5d51ace9766de54fb63fd6..1c50905ee5869e1b6cd1c0b9fa2284ebe29d2ae3 100644
+--- a/openmls_rust_crypto/Cargo.toml.orig
++++ b/openmls_rust_crypto/Cargo.toml.orig
+@@ -27,21 +27,33 @@ hmac = { version = "0.13" }
+ ed25519-dalek = { version = "2.0", features = ["rand_core"] }
+ rand_core = { version = "0.6", features = ["getrandom"] }
+ rand_core_0_10 = { package = "rand_core", version = "0.10" }
+-p256 = { version = "0.13" }
+-p384 = { version = "0.13" }
++p256 = { version = "0.13", optional = true }
++p384 = { version = "0.13", optional = true }
+ hkdf = { version = "0.13" }
+ rand_chacha = { version = "0.3" }
+ hpke-rs-crypto = { version = "0.7" }
+-hpke-rs-rust-crypto = { version = "0.7", features = ["experimental"] }
++hpke-rs-rust-crypto = { version = "0.7", default-features = false }
+ tls_codec = { workspace = true }
+-ml-dsa = "0.1.0"
++ml-dsa = { version = "0.1.0", optional = true }
+ thiserror = { workspace = true }
++zeroize = { version = "1.9.0", optional = true }
+ # FF1-AES128 backing for the virtual-clients-draft reuse-guard PRP.
+ fpe = { version = "0.6", optional = true }
+ aes = { version = "0.8", optional = true }
+ 
+ [features]
++default = ["nist-curves"]
++# ECDSA over P-256 and P-384 and DH-KEM(P-256), for the P-256 ciphersuite.
++nist-curves = [
++  "dep:p256",
++  "dep:p384",
++  "hpke-rs-rust-crypto/p256",
++  "hpke-rs-rust-crypto/p384",
++]
+ test-utils = ["openmls_memory_storage/test-utils"]
++# Re-key the random streams (this crate's and HPKE's) from their own
++# output after every draw. Requires the HPKE fast-key-erasure patch.
++fast-key-erasure = ["dep:zeroize", "hpke-rs-rust-crypto/fast-key-erasure"]
+ extensions-draft = [
+   "openmls_traits/extensions-draft",
+   "openmls_memory_storage/extensions-draft",
+@@ -49,6 +61,8 @@ extensions-draft = [
+ targeted-messages-draft = ["openmls_traits/targeted-messages-draft"]
+ draft-ietf-mls-pq-ciphersuites = [
+   "openmls_traits/draft-ietf-mls-pq-ciphersuites",
++  "dep:ml-dsa",
++  "hpke-rs-rust-crypto/experimental",
+ ]
+ virtual-clients-draft = [
+   "openmls_traits/virtual-clients-draft",
+diff --git a/openmls_rust_crypto/LICENSE b/openmls_rust_crypto/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2a3262d0b84159455c08a64dc086027f43824c
+--- /dev/null
++++ b/openmls_rust_crypto/LICENSE
+@@ -0,0 +1,19 @@
++Copyright (c) 2020 OpenMLS Authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+\ No newline at end of file
+diff --git a/traits/Cargo.toml b/traits/Cargo.toml
+index bb808b155fdff47cea262a53763a80a54ab63c5a..e527c2eec8926d23930775fed028523764dcbb32 100644
+--- a/traits/Cargo.toml
++++ b/traits/Cargo.toml
+@@ -51,3 +51,6 @@ features = [
+     "serde",
+     "mls",
+ ]
++
++[target.'cfg(target_arch = "wasm32")'.dependencies.web-time]
++version = "1"
+diff --git a/traits/LICENSE b/traits/LICENSE
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2a3262d0b84159455c08a64dc086027f43824c
+--- /dev/null
++++ b/traits/LICENSE
+@@ -0,0 +1,19 @@
++Copyright (c) 2020 OpenMLS Authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+\ No newline at end of file

@@ -1,0 +1,7 @@
+{"configuration":{"daemon":{"endp}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+d":"reveat"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","(value$:"secr^^^^^^^^^^^^^open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","(value$:"secret","expected":["}
+{"kind":"set_value","key":"Work/Email","(value$:"kind":"c

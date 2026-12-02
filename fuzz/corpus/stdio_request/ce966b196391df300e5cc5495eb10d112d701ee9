@@ -1,0 +1,11 @@
+{"kind":"list"}
+{"kind":"open","password":"correct horse"}
+{"kind":"set_value","key":"Work/Email","value":"secret","expected":[]}
+{"kind":"reveal","revision":"0101010101010101010101010101010101010101010101010101010101010101"}
+{"kind":"resolve","key":"Work/Email","selected":"0101010101010101010101010101010101010101010101010101010101010101","expected":["0101010101010101010101010101010101010101010101010101010101010101"]}
+{"invitation":"{\"type\":\"vor.invite.v2\",\"vault\":\"0707070707070707070707070707070707070707070707070707070707070707\",\"owner\":\"988342cba00a09c379c8587c372ef54cb961a442fe379cdff703e8f48d6f814e\",\"onion\":\"rkeohxlubhyzl7ks3mwtzos5olfgocn7dwkbeg7toseadnapn5optfad.onion\",\"noise\":\"3c4fd54e74ad6575df725d88ce63af0e2d62bdb7ad6723d165804a8e16e2ce34\",\"secret\":\"e8923b8011c9597f5a49423ef86419f30c0857523f7fdb7063527b42bd9681a9\",\"expires\":1700086400,\"signature\":\"e9f17dd36de06d62e94193baf4cc4fa183d7cb929ed9c74362910bcb6054403c399297a7cb56caa8e57c821651e609fbdddfb01446ce3fa6999f773c97851b02\"}","kind":"join","password":"pw"}
+{"kind":"share","payment":{"kind":"free"}}
+{"kind":"approve_payment","offer":"0707070707070707070707070707070707070707070707070707070707070707afef0a92d0e40afd8fe68b80ea3ebfc89fabc2b965f5ed6a3ff5b50f8296ecfdf62aa88587524020c92ffa9d1009ca1b483327198a0b7aa91065dd8e576fc0c2010101010101010101010101010101010101010101010101010101010101010164000000000000000a0000002ad468671c8362e2e425f48591d59db8e806927f45bb5f218f0966b5bde6dfe7079a9b39191746a586de7e553c7f6015f36c989657423ba179ce82aae94566806730e111bf0010ff536500000000972126e5e1926d157af3498acf19aa5a6e5961831cd4543aecd41a7b129d1b7750e0cfc8544ff83260afb3e7d880afccb407046617d640268c8405229790c509"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg7iuvmyd.onion","kind":"onion","port":18083},"password":"pw","username":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges","bridges":"","programs":""}
+{"kind":"lock"}

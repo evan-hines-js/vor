@@ -1,0 +1,58 @@
+[package]
+license.workspace = true
+name = "vor-fs"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+# The workspace lints, except that unsafe code is denied instead of
+# forbidden: the Windows and macOS modules call the platform directly and
+# allow it there.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[features]
+# Treat a folder as a removable drive's file system, for tests only.
+test-utils = []
+
+[dependencies]
+getrandom = { version = "0.3", features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs", "mm", "process"] }
+
+# The user's systemd manager, which moves this process into a scope that
+# never swaps.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = "0.9"
+# The process's own confinement: Landlock for files, seccomp-bpf for
+# system calls (sandbox).
+landlock = "0.4"
+seccompiler = "0.5"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The Windows walls probe calls the refused functions itself.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_UI_WindowsAndMessaging"] }

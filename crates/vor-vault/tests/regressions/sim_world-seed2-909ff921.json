@@ -1,0 +1,24 @@
+{
+  "world": "sim_world",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "Unbounded",
+  "actions": [
+    {
+      "admit": {
+        "slot": 3
+      }
+    },
+    {
+      "join": {
+        "slot": 3
+      }
+    },
+    {
+      "rewind_clock": {
+        "slot": 3,
+        "seconds": 1800
+      }
+    }
+  ]
+}

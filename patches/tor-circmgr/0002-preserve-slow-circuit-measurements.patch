@@ -1,0 +1,153 @@
+From 3cb3261a83ed6abc3c28ba7fc19204cf808dcb05 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Preserve slow circuit measurements after learned usage
+ timeout
+
+---
+ crates/tor-circmgr/src/build.rs           | 59 +++++++++++++++++++++++
+ crates/tor-circmgr/src/timeouts/pareto.rs | 37 +++++++++++++-
+ 2 files changed, 94 insertions(+), 2 deletions(-)
+
+diff --git a/crates/tor-circmgr/src/build.rs b/crates/tor-circmgr/src/build.rs
+index 3d03342..6d6b05e 100644
+--- a/crates/tor-circmgr/src/build.rs
++++ b/crates/tor-circmgr/src/build.rs
+@@ -853,6 +853,65 @@ mod test {
+         });
+     }
+ 
++    #[test]
++    fn learned_deadline_still_records_slow_circuits() {
++        // A fast warm-up must not censor the slower tail of later measurements.
++        // The caller still gets its learned usage timeout, while the detached
++        // measurement finishes and feeds the estimator.
++        tor_rtmock::MockRuntime::test_with_various(|rto| async move {
++            let mut estimator = crate::timeouts::pareto::ParetoTimeoutEstimator::default();
++            for millis in [300, 500, 542, 305, 543, 307, 212, 203, 617, 413]
++                .into_iter()
++                .cycle()
++                .take(100)
++            {
++                estimator.note_hop_completed(2, Duration::from_millis(millis), true);
++            }
++            let action = crate::timeouts::Action::BuildCircuit { length: 3 };
++            let (usage, abandon) = estimator.timeouts(&action);
++            let slow = Duration::from_secs(2);
++            assert!(usage < slow);
++            let estimator = Arc::new(Mutex::new(estimator));
++            #[allow(clippy::clone_on_copy)]
++            #[allow(deprecated)]
++            let rt = tor_rtmock::MockSleepRuntime::new(rto.clone());
++            let rt_clone = rt.clone();
++            let measured = estimator.clone();
++            let (send, receive) = oneshot::channel();
++            rt.block_advance("manually controlling advances");
++            let started = rt.now();
++            let result = rt
++                .wait_for(double_timeout(
++                    &rt,
++                    async move {
++                        let sleep = rt_clone.sleep(slow);
++                        rt_clone.allow_one_advance(slow);
++                        sleep.await;
++                        measured.lock().unwrap().note_hop_completed(2, slow, true);
++                        send.send(()).unwrap();
++                        Ok(())
++                    },
++                    usage,
++                    abandon,
++                ))
++                .await;
++            assert!(matches!(result, Err(Error::CircTimeout(_))));
++            assert!(
++                rt.now() - started < slow,
++                "keep the caller's learned usage deadline"
++            );
++            assert_eq!(
++                rt.wait_for(receive).await,
++                Ok(()),
++                "a timed-out circuit must still contribute its slower measurement"
++            );
++            assert!(
++                estimator.lock().unwrap().timeouts(&action).0 > usage,
++                "the observed tail must inform the next deadline"
++            );
++        });
++    }
++
+     /// Get a pair of timeouts that we've encoded as an Ed25519 identity.
+     ///
+     /// In our FakeCircuit code below, the first timeout is the amount of
+diff --git a/crates/tor-circmgr/src/timeouts/pareto.rs b/crates/tor-circmgr/src/timeouts/pareto.rs
+index 436fa6b..2b515e0 100644
+--- a/crates/tor-circmgr/src/timeouts/pareto.rs
++++ b/crates/tor-circmgr/src/timeouts/pareto.rs
+@@ -547,7 +547,13 @@ impl ParetoTimeoutEstimator {
+ 
+         let timeouts = (
+             Duration::from_secs_f64(timeout_threshold / 1000.0).max(self.p.min_timeout),
+-            Duration::from_secs_f64(abandon_threshold / 1000.0).max(self.p.min_timeout),
++            // Keep measuring the slow tail after the usage deadline. Closing
++            // these circuits early censors the samples and feeds ever shorter
++            // deadlines back into the estimator. Tor's learning-timeouts spec
++            // floors the measurement window at cbtinitialtimeout.
++            Duration::from_secs_f64(abandon_threshold / 1000.0)
++                .max(self.p.min_timeout)
++                .max(self.p.default_thresholds.1),
+         );
+         self.timeouts = Some(timeouts);
+ 
+@@ -559,6 +565,7 @@ impl super::TimeoutEstimator for ParetoTimeoutEstimator {
+     fn update_params(&mut self, p: &NetParameters) {
+         let parameters = p.into();
+         self.p = parameters;
++        self.timeouts.take();
+         let new_success_len = self.p.success_history_len;
+         self.history.set_success_history_len(new_success_len);
+     }
+@@ -945,7 +952,7 @@ mod test {
+ 
+         let t = est.timeouts(&b3());
+         assert_eq!(t.0.as_micros(), 493_169);
+-        assert_eq!(t.1.as_micros(), 724_841);
++        assert_eq!(t.1, Duration::from_secs(60));
+ 
+         let t2 = est.timeouts(&b3());
+         assert_eq!(t2, t);
+@@ -955,6 +962,32 @@ mod test {
+         assert_eq!(t2.1, t.1.mul_f64(10.0 / 6.0));
+     }
+ 
++    #[test]
++    fn measurement_floor_follows_consensus_without_lengthening_usage() {
++        let mut est = ParetoTimeoutEstimator::default();
++        for millis in [300, 500, 542, 305, 543, 307, 212, 203, 617, 413]
++            .into_iter()
++            .cycle()
++            .take(100)
++        {
++            est.note_hop_completed(2, Duration::from_millis(millis), true);
++        }
++        let (usage, close) = est.timeouts(&b3());
++        assert!(usage < Duration::from_secs(1));
++        assert_eq!(close, Duration::from_secs(60));
++        for seconds in [75, 30] {
++            let params = NetParameters::from_map(
++                &format!("cbtinitialtimeout={}", seconds * 1000)
++                    .parse()
++                    .unwrap(),
++            );
++            est.update_params(&params);
++            let updated = est.timeouts(&b3());
++            assert_eq!(updated.0, usage, "the caller's deadline does not change");
++            assert_eq!(updated.1, Duration::from_secs(seconds));
++        }
++    }
++
+     #[test]
+     fn pareto_estimate_clear() {
+         let mut est = ParetoTimeoutEstimator::default();
+-- 
+2.39.5 (Apple Git-154)
+

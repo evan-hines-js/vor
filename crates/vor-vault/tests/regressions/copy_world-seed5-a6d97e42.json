@@ -1,0 +1,20 @@
+{
+  "world": "copy_world",
+  "seed": 5,
+  "status": "fixed",
+  "violation": "Unprompted",
+  "actions": [
+    {
+      "admit_contributor": {
+        "slot": 4
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 0,
+        "target": 4
+      }
+    },
+    "approve"
+  ]
+}

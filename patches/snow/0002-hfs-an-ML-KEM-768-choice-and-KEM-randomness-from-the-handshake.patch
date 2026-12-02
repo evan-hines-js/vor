@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] hfs: an ML-KEM-768 choice and KEM randomness from the
+ handshake
+
+The hfs extension names only Kyber1024, which the default resolver
+backs with PQClean, so a caller cannot run a FIPS 203 KEM through
+CryptoResolver. A KEM also cannot use the handshake's randomness:
+Kem::generate returns nothing, so a failing Random cannot be reported,
+and Kem::encapsulate takes no Random at all, so encapsulation draws
+from wherever the KEM likes and a handshake cannot be replayed from its
+entropy.
+
+Add KemChoice::MlKem768, spelled "MLKEM768" in protocol names, for a
+resolver to supply; the default resolver supplies none. Kem::generate
+returns Result like Dh::generate, and Kem::encapsulate takes the
+handshake's Random. The PQClean Kyber1024 wrapper keeps its own
+randomness. The KEM shared-secret buffers are wiped after they are
+mixed, through the zeroize feature's Wipe.
+
+The added test runs Noise_IKpsk0+hfs_25519+MLKEM768_ChaChaPoly_BLAKE2s
+under a stand-in KEM and checks that the same handshake randomness
+replays the same session. Written against the vendored sources and not
+yet run in an upstream checkout.
+---
+ src/handshakestate.rs    |  30 ++++++---
+ src/params/mod.rs        |  16 +++++
+ src/resolvers/default.rs |   6 +-
+ src/types.rs             |  13 ++--
+ tests/general.rs         | 133 +++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 185 insertions(+), 13 deletions(-)
+
+diff --git a/src/handshakestate.rs b/src/handshakestate.rs
+index a5a4ad26..77df2a73 100644
+--- a/src/handshakestate.rs
++++ b/src/handshakestate.rs
+@@ -280,7 +280,7 @@ impl HandshakeState {
+                         return Err(Error::Input);
+                     }
+ 
+-                    kem.generate(&mut *self.rng);
++                    kem.generate(&mut *self.rng)?;
+                     byte_index += self
+                         .symmetricstate
+                         .encrypt_and_mix_hash(kem.pubkey(), &mut message[byte_index..])?;
+@@ -298,15 +298,25 @@ impl HandshakeState {
+                     let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
+                     let ciphertext = &mut ciphertext_buf[..kem.ciphertext_len()];
+                     let pubkey = &self.kem_re.as_ref().unwrap()[..kem.pub_len()];
+-                    if kem.encapsulate(pubkey, kem_output, ciphertext).is_err() {
+-                        return Err(Error::Kem);
++                    if let Err(error) =
++                        kem.encapsulate(pubkey, &mut *self.rng, kem_output, ciphertext)
++                    {
++                        kem_output_buf.zeroize();
++                        return Err(match error {
++                            Error::Rng => Error::Rng,
++                            _ => Error::Kem,
++                        });
+                     }
+ 
+-                    byte_index += self.symmetricstate.encrypt_and_mix_hash(
++                    let written = self.symmetricstate.encrypt_and_mix_hash(
+                         &ciphertext[..kem.ciphertext_len()],
+                         &mut message[byte_index..],
+-                    )?;
+-                    self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);
++                    );
++                    if written.is_ok() {
++                        self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);
++                    }
++                    kem_output_buf.zeroize();
++                    byte_index += written?;
+                 },
+             }
+         }
+@@ -435,8 +445,12 @@ impl HandshakeState {
+                     self.symmetricstate.decrypt_and_mix_hash(&ptr[..read_len], ciphertext)?;
+                     let mut kem_output_buf = [0; MAXKEMSSLEN];
+                     let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
+-                    kem.decapsulate(ciphertext, kem_output)?;
+-                    self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);
++                    let decapsulated = kem.decapsulate(ciphertext, kem_output);
++                    if decapsulated.is_ok() {
++                        self.symmetricstate.mix_key(&kem_output[..kem.shared_secret_len()]);
++                    }
++                    kem_output_buf.zeroize();
++                    decapsulated?;
+                     ptr = &ptr[read_len..];
+                 },
+             }
+diff --git a/src/params/mod.rs b/src/params/mod.rs
+index 3a941a56..c2f1ddb8 100644
+--- a/src/params/mod.rs
++++ b/src/params/mod.rs
+@@ -128,6 +128,8 @@ impl FromStr for HashChoice {
+ pub enum KemChoice {
+     /// The 1024-bit Kyber variant.
+     Kyber1024,
++    /// ML-KEM-768 (FIPS 203), supplied by a caller's `CryptoResolver`.
++    MlKem768,
+ }
+ 
+ #[cfg(feature = "hfs")]
+@@ -138,6 +140,7 @@ impl FromStr for KemChoice {
+         use self::KemChoice::*;
+         match s {
+             "Kyber1024" => Ok(Kyber1024),
++            "MLKEM768" => Ok(MlKem768),
+             _ => Err(PatternProblem::UnsupportedKemType.into()),
+         }
+     }
+@@ -313,6 +316,19 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    #[cfg(feature = "hfs")]
++    fn test_psk_hfs_mlkem768() {
++        let p: NoiseParams =
++            "Noise_IKpsk0+hfs_25519+MLKEM768_ChaChaPoly_BLAKE2s".parse().unwrap();
++        assert_eq!(
++            p.handshake.modifiers.list[..],
++            [HandshakeModifier::Psk(0), HandshakeModifier::Hfs]
++        );
++        assert_eq!(p.dh, DHChoice::Curve25519);
++        assert_eq!(p.kem, Some(KemChoice::MlKem768));
++    }
++
+     #[test]
+     fn test_multi_psk_mod() {
+         use self::HandshakeModifier::*;
+diff --git a/src/resolvers/default.rs b/src/resolvers/default.rs
+index d693ab92..2c517f2d 100644
+--- a/src/resolvers/default.rs
++++ b/src/resolvers/default.rs
+@@ -119,6 +119,7 @@ impl CryptoResolver for DefaultResolver {
+     fn resolve_kem(&self, choice: &KemChoice) -> Option<Box<dyn Kem>> {
+         match *choice {
+             KemChoice::Kyber1024 => Some(Box::new(Kyber1024::default())),
++            KemChoice::MlKem768 => None,
+         }
+     }
+ }
+@@ -610,11 +611,12 @@ impl Kem for Kyber1024 {
+         kyber1024::shared_secret_bytes()
+     }
+ 
+-    fn generate(&mut self, _rng: &mut dyn Random) {
++    fn generate(&mut self, _rng: &mut dyn Random) -> Result<(), Error> {
+         // PQClean uses their own random generator
+         let (pk, sk) = kyber1024::keypair();
+         self.pubkey = pk;
+         self.privkey = sk;
++        Ok(())
+     }
+ 
+     fn pubkey(&self) -> &[u8] {
+@@ -624,9 +626,11 @@ impl Kem for Kyber1024 {
+     fn encapsulate(
+         &self,
+         pubkey: &[u8],
++        _rng: &mut dyn Random,
+         shared_secret_out: &mut [u8],
+         ciphertext_out: &mut [u8],
+     ) -> Result<(usize, usize), Error> {
++        // PQClean uses their own random generator
+         let public_key = kyber1024::PublicKey::from_bytes(pubkey).map_err(|_| Error::Kem)?;
+         let (shared_secret, ciphertext) = kyber1024::encapsulate(&public_key);
+         shared_secret_out.copy_from_slice(shared_secret.as_bytes());
+diff --git a/src/types.rs b/src/types.rs
+index 57015ab7..82c98e39 100644
+--- a/src/types.rs
++++ b/src/types.rs
+@@ -195,20 +195,25 @@ pub trait Kem: Send + Sync {
+     /// Shared secret length in bytes that this Kem encapsulates.
+     fn shared_secret_len(&self) -> usize;
+ 
+-    /// Generate a new private key.
+-    fn generate(&mut self, rng: &mut dyn Random);
++    /// Generate a new private key from `rng`.
++    ///
++    /// # Errors
++    /// Returns `Error::Rng` if `rng` fails.
++    fn generate(&mut self, rng: &mut dyn Random) -> Result<(), Error>;
+ 
+     /// Get the public key
+     fn pubkey(&self) -> &[u8];
+ 
+-    /// Generate a shared secret and encapsulate it using this Kem.
++    /// Generate a shared secret from `rng` and encapsulate it using this Kem.
+     ///
+     /// # Errors
+-    /// Returns `Error::Kem` if the public key is invalid.
++    /// Returns `Error::Kem` if the public key is invalid, or `Error::Rng` if
++    /// `rng` fails.
+     #[must_use = "returned value includes needed length values for output slices"]
+     fn encapsulate(
+         &self,
+         pubkey: &[u8],
++        rng: &mut dyn Random,
+         shared_secret_out: &mut [u8],
+         ciphertext_out: &mut [u8],
+     ) -> Result<(usize, usize), Error>;
+diff --git a/tests/general.rs b/tests/general.rs
+index 32d651ec..ba29edab 100644
+--- a/tests/general.rs
++++ b/tests/general.rs
+@@ -955,3 +955,136 @@ fn test_stateful_nonce_increment_behavior() -> TestResult {
+     assert!(h_r.read_message(&buffer_msg[..len], &mut buffer_out).is_err());
+     Ok(())
+ }
++
++/// A stand-in KEM that exercises the hfs plumbing: its keys and shared
++/// secrets come from the handshake's `Random`. It is not secure.
++#[cfg(feature = "hfs")]
++#[derive(Default)]
++struct XorKem {
++    key: [u8; 32],
++}
++
++#[cfg(feature = "hfs")]
++impl Kem for XorKem {
++    fn name(&self) -> &'static str {
++        "MLKEM768"
++    }
++
++    fn pub_len(&self) -> usize {
++        32
++    }
++
++    fn ciphertext_len(&self) -> usize {
++        32
++    }
++
++    fn shared_secret_len(&self) -> usize {
++        32
++    }
++
++    fn generate(&mut self, rng: &mut dyn Random) -> Result<(), Error> {
++        rng.try_fill_bytes(&mut self.key)
++    }
++
++    fn pubkey(&self) -> &[u8] {
++        &self.key
++    }
++
++    fn encapsulate(
++        &self,
++        pubkey: &[u8],
++        rng: &mut dyn Random,
++        shared_secret_out: &mut [u8],
++        ciphertext_out: &mut [u8],
++    ) -> Result<(usize, usize), Error> {
++        rng.try_fill_bytes(&mut shared_secret_out[..32])?;
++        for i in 0..32 {
++            ciphertext_out[i] = shared_secret_out[i] ^ pubkey[i];
++        }
++        Ok((32, 32))
++    }
++
++    fn decapsulate(&self, ciphertext: &[u8], shared_secret_out: &mut [u8]) -> Result<usize, Error> {
++        for i in 0..32 {
++            shared_secret_out[i] = ciphertext[i] ^ self.key[i];
++        }
++        Ok(32)
++    }
++}
++
++#[cfg(feature = "hfs")]
++struct KemTestResolver(TestResolver);
++
++#[cfg(feature = "hfs")]
++impl CryptoResolver for KemTestResolver {
++    fn resolve_rng(&self) -> Option<Box<dyn Random>> {
++        self.0.resolve_rng()
++    }
++
++    fn resolve_dh(&self, choice: &DHChoice) -> Option<Box<dyn Dh>> {
++        self.0.resolve_dh(choice)
++    }
++
++    fn resolve_hash(&self, choice: &HashChoice) -> Option<Box<dyn Hash>> {
++        self.0.resolve_hash(choice)
++    }
++
++    fn resolve_cipher(&self, choice: &CipherChoice) -> Option<Box<dyn Cipher>> {
++        self.0.resolve_cipher(choice)
++    }
++
++    fn resolve_kem(&self, choice: &KemChoice) -> Option<Box<dyn Kem>> {
++        (*choice == KemChoice::MlKem768).then(|| Box::<XorKem>::default() as Box<dyn Kem>)
++    }
++}
++
++/// One IK handshake with a pre-shared key and hybrid forward secrecy under
++/// a caller's KEM, returning the first transport message.
++#[cfg(feature = "hfs")]
++fn ik_psk0_hfs_session(seed: u8) -> Result<Vec<u8>, Box<dyn core::error::Error>> {
++    let params: NoiseParams = "Noise_IKpsk0+hfs_25519+MLKEM768_ChaChaPoly_BLAKE2s".parse()?;
++    let responder_key = get_inc_key(1);
++    let responder_public = x25519::x25519(responder_key, x25519::X25519_BASEPOINT_BYTES);
++    let psk = get_inc_key(9);
++    let mut h_i =
++        Builder::with_resolver(params.clone(), Box::new(KemTestResolver(TestResolver::new(seed))))
++            .local_private_key(&get_inc_key(0))?
++            .remote_public_key(&responder_public)?
++            .psk(0, &psk)?
++            .build_initiator()?;
++    let mut h_r = Builder::with_resolver(
++        params,
++        Box::new(KemTestResolver(TestResolver::new(seed.wrapping_add(100)))),
++    )
++    .local_private_key(&responder_key)?
++    .build_responder()?;
++    h_r.set_psk(0, &psk)?;
++
++    let mut message = [0_u8; 1024];
++    let mut payload = [0_u8; 1024];
++    let len = h_i.write_message(b"abc", &mut message)?;
++    let read = h_r.read_message(&message[..len], &mut payload)?;
++    assert_eq!(&payload[..read], b"abc");
++    let len = h_r.write_message(b"defg", &mut message)?;
++    let read = h_i.read_message(&message[..len], &mut payload)?;
++    assert_eq!(&payload[..read], b"defg");
++    assert_eq!(h_i.get_handshake_hash(), h_r.get_handshake_hash());
++
++    let mut h_i = h_i.into_transport_mode()?;
++    let mut h_r = h_r.into_transport_mode()?;
++    let len = h_i.write_message(b"hack the planet", &mut message)?;
++    let read = h_r.read_message(&message[..len], &mut payload)?;
++    assert_eq!(&payload[..read], b"hack the planet");
++    Ok(message[..len].to_vec())
++}
++
++/// The handshake completes under a caller's KEM, and the KEM draws its keys
++/// and encapsulations from the handshake's randomness: the same entropy
++/// replays the same session, and other entropy gives another.
++#[test]
++#[cfg(feature = "hfs")]
++fn test_IKpsk0hfs_caller_kem_session() -> TestResult {
++    assert_eq!(ik_psk0_hfs_session(3)?, ik_psk0_hfs_session(3)?);
++    assert_ne!(ik_psk0_hfs_session(3)?, ik_psk0_hfs_session(4)?);
++    Ok(())
++}
+-- 
+2.50.1

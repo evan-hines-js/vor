@@ -1,0 +1,12 @@
+{
+  "world": "memory",
+  "seed": 3,
+  "status": "fixed",
+  "violation": "Leak { canary: GeneratedPassword, phase: Locked }",
+  "actions": [
+    "Create",
+    "Generate",
+    "AddEntry",
+    "Lock"
+  ]
+}

@@ -1,0 +1,82 @@
+From 982bdb584f65c89e2ee51d228e01961720f84ddf Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Fri, 13 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Encrypt update paths in a fixed order
+
+Update-path HPKE seals each draw from the single provider RNG. With rayon
+the thread schedule decided which ciphertext received which random draw,
+so equal-seed providers produced different commits and welcomes once a
+copath resolution held more than one node. Encrypt and derive in order and
+drop the rayon dependency (remove `rayon` from openmls/Cargo.toml) and
+the wasm32 gates that only selected it.
+---
+ openmls/src/treesync/node/parent_node.rs | 10 +---------
+ openmls/src/treesync/treekem.rs          |  9 ++-------
+ 2 files changed, 3 insertions(+), 16 deletions(-)
+
+diff --git a/openmls/src/treesync/node/parent_node.rs b/openmls/src/treesync/node/parent_node.rs
+index daa344019..99e18fa8a 100644
+--- a/openmls/src/treesync/node/parent_node.rs
++++ b/openmls/src/treesync/node/parent_node.rs
+@@ -3,8 +3,6 @@
+ //! [`UpdatePathNode`] instances.
+ use openmls_traits::crypto::OpenMlsCrypto;
+ use openmls_traits::types::{Ciphersuite, HpkeCiphertext};
+-#[cfg(not(target_arch = "wasm32"))]
+-use rayon::prelude::*;
+ use serde::{Deserialize, Serialize};
+ use thiserror::*;
+ use tls_codec::{TlsDeserialize, TlsDeserializeBytes, TlsSerialize, TlsSize, VLBytes};
+@@ -67,10 +65,8 @@ impl PlainUpdatePathNode {
+         public_keys: &[EncryptionKey],
+         group_context: &[u8],
+     ) -> Result<UpdatePathNode, LibraryError> {
+-        #[cfg(target_arch = "wasm32")]
++        // In order: each seal draws from the provider RNG.
+         let public_keys = public_keys.iter();
+-        #[cfg(not(target_arch = "wasm32"))]
+-        let public_keys = public_keys.par_iter();
+ 
+         public_keys
+             .map(|pk| {
+@@ -136,10 +132,6 @@ impl ParentNode {
+         );
+ 
+         // Iterate over the path secrets and derive a key pair
+-
+-        #[cfg(not(target_arch = "wasm32"))]
+-        let path_secrets = path_secrets.into_par_iter();
+-        #[cfg(target_arch = "wasm32")]
+         let path_secrets = path_secrets.into_iter();
+ 
+         let (path_with_keypairs, update_path_nodes): PathDerivationResults = path_secrets
+diff --git a/openmls/src/treesync/treekem.rs b/openmls/src/treesync/treekem.rs
+index 0a47825cd..b8dd3a9fd 100644
+--- a/openmls/src/treesync/treekem.rs
++++ b/openmls/src/treesync/treekem.rs
+@@ -10,8 +10,6 @@ use openmls_traits::{
+     crypto::OpenMlsCrypto,
+     types::{Ciphersuite, HpkeCiphertext},
+ };
+-#[cfg(not(target_arch = "wasm32"))]
+-use rayon::prelude::*;
+ use serde::{Deserialize, Serialize};
+ use tls_codec::{TlsDeserialize, TlsDeserializeBytes, TlsSerialize, TlsSize};
+ 
+@@ -69,11 +67,8 @@ impl TreeSyncDiff<'_> {
+         // There should be as many copath resolutions.
+         debug_assert_eq!(copath_resolutions.len(), path.len());
+ 
+-        // Encrypt the secrets
+-
+-        #[cfg(not(target_arch = "wasm32"))]
+-        let resolved_path = path.par_iter().zip(copath_resolutions.par_iter());
+-        #[cfg(target_arch = "wasm32")]
++        // Encrypt the secrets in order: every HPKE seal draws from the one
++        // provider RNG, so a fixed order keeps seeded output reproducible.
+         let resolved_path = path.iter().zip(copath_resolutions.iter());
+ 
+         resolved_path
+-- 
+2.39.5 (Apple Git-154)
+

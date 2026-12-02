@@ -1,0 +1,34 @@
+From 364e72f425cffebd16bb5e352695840f84ab1cdb Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use the adaptive deadline throughout descriptor downloads
+
+---
+ crates/tor-hsclient/src/connect.rs | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/crates/tor-hsclient/src/connect.rs b/crates/tor-hsclient/src/connect.rs
+index d25f7e6..2e157ae 100644
+--- a/crates/tor-hsclient/src/connect.rs
++++ b/crates/tor-hsclient/src/connect.rs
+@@ -799,8 +799,15 @@ impl<'c, R: Runtime, M: MocksForConnect<R>> Context<'c, R, M> {
+             .await?
+             .map_err(DescriptorErrorDetail::Circuit)?;
+ 
+-        let request_future =
+-            tor_dirclient::send_request(self.runtime, &request, &mut stream, source);
++        // Keep the HTTP phases within the same adaptive circuit deadline below,
++        // instead of imposing the direct-directory ten-second limit as well.
++        let request_future = tor_dirclient::send_request_with_response_timeout(
++            self.runtime,
++            &request,
++            &mut stream,
++            source,
++            timeout_roundtrip,
++        );
+         let response = self
+             .runtime
+             .timeout(timeout_roundtrip, request_future)
+-- 
+2.39.5 (Apple Git-154)
+

@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Track publisher shutdown before reusing an identity
+
+Expose completion only after the publisher and its uploads release their
+shared lifetime. Stop the reactor even while waiting for a directory.
+---
+ crates/tor-hsservice/src/lib.rs             | 40 ++++++++++++++++++---
+ crates/tor-hsservice/src/publish.rs         |  5 +--
+ crates/tor-hsservice/src/publish/reactor.rs | 29 +++++++++++----
+ 3 files changed, 60 insertions(+), 14 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/lib.rs b/crates/tor-hsservice/src/lib.rs
+index 5c935e2..4534db7 100644
+--- a/crates/tor-hsservice/src/lib.rs
++++ b/crates/tor-hsservice/src/lib.rs
+@@ -153,8 +153,25 @@ pub struct RunningOnionService {
+     keymgr: Arc<KeyMgr>,
+ }
+ 
++/// Observes completion of a service's descriptor publisher and all its uploads.
++/// Holding this handle does not keep the service or publisher alive.
++#[derive(Clone, Debug, Default)]
++pub struct PublicationShutdown {
++    /// Shared by the publisher reactor and its in-flight upload tasks.
++    lifetime: std::sync::Weak<()>,
++}
++
++impl PublicationShutdown {
++    /// Whether no task can publish another descriptor for this service instance.
++    pub fn is_finished(&self) -> bool {
++        self.lifetime.strong_count() == 0
++    }
++}
++
+ /// Implementation details for an onion service.
+ struct SvcInner {
++    /// Completion of the publisher launched for this service.
++    publication: PublicationShutdown,
+     /// Configuration information about this service.
+     config_tx: postage::watch::Sender<Arc<OnionServiceConfig>>,
+ 
+@@ -202,16 +219,16 @@ struct ForLaunch<R: Runtime> {
+ /// parameterize OnionService on `<R>`.
+ trait Launchable: Send + Sync {
+     /// Launch
+-    fn launch(self: Box<Self>) -> Result<(), StartupError>;
++    fn launch(self: Box<Self>) -> Result<PublicationShutdown, StartupError>;
+ }
+ 
+ impl<R: Runtime> Launchable for ForLaunch<R> {
+-    fn launch(self: Box<Self>) -> Result<(), StartupError> {
++    fn launch(self: Box<Self>) -> Result<PublicationShutdown, StartupError> {
+         self.ipt_mgr.launch_background_tasks(self.ipt_mgr_view)?;
+-        self.publisher.launch()?;
++        let publication = self.publisher.launch()?;
+         self.pow_manager.launch()?;
+ 
+-        Ok(())
++        Ok(publication)
+     }
+ }
+ 
+@@ -390,6 +407,7 @@ impl OnionService {
+             nickname,
+             keymgr,
+             inner: Mutex::new(SvcInner {
++                publication: PublicationShutdown::default(),
+                 config_tx,
+                 _shutdown_tx: shutdown_tx,
+                 status_tx,
+@@ -473,6 +491,16 @@ impl OnionServiceBuilder {
+ }
+ 
+ impl RunningOnionService {
++    /// Observe when this instance has stopped publishing, including uploads
++    /// still shutting down after the service handle is dropped.
++    pub fn publication_shutdown(&self) -> PublicationShutdown {
++        self.inner
++            .lock()
++            .expect("poisoned lock")
++            .publication
++            .clone()
++    }
++
+     /// Change the configuration of this onion service.
+     ///
+     /// (Not everything can be changed here. At the very least we'll need to say
+@@ -536,7 +564,9 @@ impl RunningOnionService {
+         };
+ 
+         match launch.launch() {
+-            Ok(()) => {}
++            Ok(publication) => {
++                self.inner.lock().expect("poisoned lock").publication = publication;
++            }
+             Err(e) => {
+                 return Err(e);
+             }
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index f5c44d7..9b6747d 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -107,7 +107,7 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+     }
+ 
+     /// Launch the publisher reactor.
+-    pub(crate) fn launch(self) -> Result<(), StartupError> {
++    pub(crate) fn launch(self) -> Result<crate::PublicationShutdown, StartupError> {
+         let Publisher {
+             runtime,
+             nickname,
+@@ -140,6 +140,7 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+             bad_hsdescs_dir,
+         );
+ 
++        let publication = reactor.publication_shutdown();
+         runtime
+             .spawn(async move {
+                 match reactor.run().await {
+@@ -152,7 +153,7 @@ impl<R: Runtime, M: Mockable> Publisher<R, M> {
+                 cause: e.into(),
+             })?;
+ 
+-        Ok(())
++        Ok(publication)
+     }
+ }
+ 
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index d24d756..1d6e8b3 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -196,6 +196,8 @@ pub(super) struct Reactor<R: Runtime, M: Mockable> {
+ /// The immutable, shared state of the descriptor publisher reactor.
+ #[derive(Clone)]
+ struct Immutable<R: Runtime, M: Mockable> {
++    /// Lives until the reactor and every upload task have stopped.
++    publication: Arc<()>,
+     /// The runtime.
+     runtime: R,
+     /// Mockable state.
+@@ -615,6 +617,7 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         let (key_dirs_tx, key_dirs_rx) = file_watcher::channel();
+ 
+         let imm = Immutable {
++            publication: Arc::new(()),
+             runtime,
+             mockable,
+             nickname,
+@@ -652,13 +655,25 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+         }
+     }
+ 
+-    /// Start the reactor.
+-    ///
+-    /// Under normal circumstances, this function runs indefinitely.
+-    ///
+-    /// Note: this also spawns the "reminder task" that we use to reschedule uploads whenever an
+-    /// upload fails or is rate-limited.
+-    pub(super) async fn run(mut self) -> Result<(), FatalError> {
++    /// Observe completion of the reactor and every upload sharing its state.
++    pub(super) fn publication_shutdown(&self) -> crate::PublicationShutdown {
++        crate::PublicationShutdown {
++            lifetime: Arc::downgrade(&self.imm.publication),
++        }
++    }
++
++    /// End even while awaiting the first directory or a replacement consensus.
++    pub(super) async fn run(self) -> Result<(), FatalError> {
++        let mut config = self.config_rx.clone();
++        let stopped = async move { while config.next().await.is_some() {} };
++        select_biased! {
++            () = stopped.fuse() => Ok(()),
++            result = self.run_until_stopped().fuse() => result,
++        }
++    }
++
++    /// Drive publication until an input closes or the service stops.
++    async fn run_until_stopped(mut self) -> Result<(), FatalError> {
+         debug!(nickname=%self.imm.nickname, "starting descriptor publisher reactor");
+ 
+         {

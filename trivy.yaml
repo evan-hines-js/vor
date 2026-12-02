@@ -1,0 +1,33 @@
+# Keep local scans and the reusable CI/release gate on the same policy.
+# The vulnerability database is downloaded on every run (`db.skip-update` is
+# unset); `scan.offline` only stops Trivy from querying package registries
+# to identify dependencies, which the lockfiles already pin.
+format: sarif
+output: trivy-results.sarif
+exit-code: 1
+timeout: 10m
+severity:
+  - HIGH
+  - CRITICAL
+scan:
+  disable-telemetry: true
+  offline: true
+  scanners:
+    - vuln
+    - secret
+    - misconfig
+  skip-dirs:
+    - .git
+    - .codegraph
+    - "**/target"
+    - "**/node_modules"
+    - .cache
+    - fuzz/work
+    - fuzz/artifacts
+  skip-files:
+    - trivy-results.sarif
+  skip-version-check: true
+pkg:
+  include-dev-deps: true
+vulnerability:
+  ignore-unfixed: false

@@ -1,0 +1,15 @@
+{
+  "world": "memory",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "Leak { canary: TotpSecret, phase: CodeRead }",
+  "actions": [
+    "Create",
+    "AddEntry",
+    {
+      "Totp": {
+        "entry": 242
+      }
+    }
+  ]
+}

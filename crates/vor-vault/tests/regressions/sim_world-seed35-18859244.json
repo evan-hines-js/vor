@@ -1,0 +1,37 @@
+{
+  "world": "sim_world",
+  "seed": 35,
+  "status": "fixed",
+  "violation": "Unreachable { slot: 0, from: 4 }",
+  "actions": [
+    {
+      "admit": {
+        "slot": 4
+      }
+    },
+    {
+      "fault": {
+        "slot": 4,
+        "point": "invitation_insert",
+        "abort": true,
+        "op": {
+          "connect": {
+            "member": 4
+          }
+        }
+      }
+    },
+    {
+      "admit": {
+        "slot": 3
+      }
+    },
+    {
+      "request_removal": {
+        "requester": 1,
+        "target": 0
+      }
+    },
+    "heal"
+  ]
+}

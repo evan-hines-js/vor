@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use Jiff for duration diagnostics
+
+Use maintained Jiff formatting for duration diagnostics.
+Migrate timestamp fixtures without changing validity or rate-limiting logic.
+
+---
+diff --git a/crates/tor-checkable/src/lib.rs b/crates/tor-checkable/src/lib.rs
+--- a/crates/tor-checkable/src/lib.rs
++++ b/crates/tor-checkable/src/lib.rs
+@@ -64,10 +64,10 @@
+ #[non_exhaustive]
+ pub enum TimeValidityError {
+     /// The object is not yet valid
+-    #[error("Object will not be valid for {}", humantime::format_duration(*.0))]
++    #[error("Object will not be valid for {}", jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.0))]
+     NotYetValid(Duration),
+     /// The object is expired
+-    #[error("Object has been expired for {}", humantime::format_duration(*.0))]
++    #[error("Object has been expired for {}", jiff::fmt::friendly::SpanPrinter::new().unsigned_duration_to_string(.0))]
+     Expired(Duration),
+     /// The object isn't timely, and we don't know why, or won't say.
+     #[error("Object is not currently valid")]
+@@ -225,3 +225,39 @@
+         Ok(self.dangerously_assume_wellsigned())
+     }
+ }
++
++#[cfg(test)]
++mod duration_diagnostic_tests {
++    use super::TimeValidityError;
++    use std::time::Duration;
++
++    #[test]
++    fn validity_diagnostics_preserve_the_full_duration_range() {
++        for duration in [
++            Duration::ZERO,
++            Duration::from_nanos(1),
++            Duration::from_secs(61),
++            Duration::MAX,
++        ] {
++            for (error, prefix) in [
++                (
++                    TimeValidityError::NotYetValid(duration),
++                    "Object will not be valid for ",
++                ),
++                (
++                    TimeValidityError::Expired(duration),
++                    "Object has been expired for ",
++                ),
++            ] {
++                let text = error.to_string();
++                let elapsed = text.strip_prefix(prefix).unwrap();
++                assert_eq!(
++                    jiff::fmt::friendly::SpanParser::new()
++                        .parse_unsigned_duration(elapsed)
++                        .unwrap(),
++                    duration
++                );
++            }
++        }
++    }
++}
+diff --git a/crates/tor-checkable/src/timed.rs b/crates/tor-checkable/src/timed.rs
+--- a/crates/tor-checkable/src/timed.rs
++++ b/crates/tor-checkable/src/timed.rs
+@@ -243,7 +243,6 @@
+     /// # Example
+     ///
+     /// ```
+-    /// use humantime::parse_rfc3339;
+     /// use tor_checkable::{TimeBound as _, TimeRangeBound};
+     ///
+     /// // Fake document.  A real document would involve signature verification too.
+@@ -251,7 +250,7 @@
+     /// struct FakeDoc { data: Data, sig: TimeRangeBound<()>, }
+     /// impl FakeDoc {
+     ///     fn parse(_dummy: &str) -> TimeRangeBound<Self> {
+-    ///         let t = |s| parse_rfc3339(s).unwrap();
++    ///         let t = |s: &str| s.parse::<jiff::Timestamp>().map(std::time::SystemTime::from).unwrap();
+     ///         let sig = TimeRangeBound::new((), ..=t("2001-01-01T00:00:01Z"));
+     ///         let doc = FakeDoc { data: Data {}, sig };
+     ///         TimeRangeBound::new(doc, ..=t("2000-01-01T00:00:01Z"))
+@@ -270,7 +269,7 @@
+     ///
+     /// assert_eq!(
+     ///     parse_verify("dummy").unwrap().bounds().end(),
+-    ///     Some(parse_rfc3339("2000-01-01T00:00:01Z").unwrap()),
++    ///     Some("2000-01-01T00:00:01Z".parse::<jiff::Timestamp>().map(std::time::SystemTime::from).unwrap()),
+     /// );
+     /// ```
+     pub fn build_intersect<Error, Logic>(logic: Logic) -> Result<Self, Error>
+@@ -461,7 +460,6 @@
+     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
+     use super::*;
+     use crate::{TimeBound, TimeValidityError};
+-    use humantime::parse_rfc3339;
+     use tor_basic_utils::rangebounds::RangeBoundsExt as _;
+     use web_time_compat::{Duration, SystemTime, SystemTimeExt};
+
+@@ -469,11 +467,26 @@
+     fn test_bounds() {
+         #![allow(clippy::unwrap_used)]
+         let one_day = Duration::new(86400, 0);
+-        let mixminion_v0_0_1 = parse_rfc3339("2003-01-07T00:00:00Z").unwrap();
+-        let tor_v0_0_2pre13 = parse_rfc3339("2003-10-19T00:00:00Z").unwrap();
+-        let cussed_nougat = parse_rfc3339("2008-08-02T00:00:00Z").unwrap();
+-        let tor_v0_4_4_5 = parse_rfc3339("2020-09-15T00:00:00Z").unwrap();
+-        let today = parse_rfc3339("2020-09-22T00:00:00Z").unwrap();
++        let mixminion_v0_0_1 = "2003-01-07T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
++        let tor_v0_0_2pre13 = "2003-10-19T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
++        let cussed_nougat = "2008-08-02T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
++        let tor_v0_4_4_5 = "2020-09-15T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
++        let today = "2020-09-22T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+
+         let tr = TimeRangeBound::new((), ..tor_v0_4_4_5);
+         assert_eq!(tr.start, None);
+@@ -523,13 +536,25 @@
+     #[test]
+     fn test_checking() {
+         // West and East Germany reunified
+-        let de = humantime::parse_rfc3339("1990-10-03T00:00:00Z").unwrap();
++        let de = "1990-10-03T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+         // Czechoslovakia separates into Czech Republic (Bohemia) & Slovakia
+-        let cz_sk = humantime::parse_rfc3339("1993-01-01T00:00:00Z").unwrap();
++        let cz_sk = "1993-01-01T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+         // European Union created
+-        let eu = humantime::parse_rfc3339("1993-11-01T00:00:00Z").unwrap();
++        let eu = "1993-11-01T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+         // South Africa holds first free and fair elections
+-        let za = humantime::parse_rfc3339("1994-04-27T00:00:00Z").unwrap();
++        let za = "1994-04-27T00:00:00Z"
++            .parse::<jiff::Timestamp>()
++            .map(std::time::SystemTime::from)
++            .unwrap();
+
+         // check_valid_at
+         let tr = TimeRangeBound::new("Hello world", cz_sk..eu);
+@@ -621,7 +646,10 @@
+                 [None],
+                 (0..=10)
+                     .map(|days| {
+-                        parse_rfc3339("2000-01-01T00:00:01Z").unwrap()
++                        "2000-01-01T00:00:01Z"
++                            .parse::<jiff::Timestamp>()
++                            .map(std::time::SystemTime::from)
++                            .unwrap()
+                             + Duration::from_secs(days * 86400)
+                     })
+                     .map(Some),
+diff --git a/crates/tor-checkable/Cargo.toml b/crates/tor-checkable/Cargo.toml
+--- a/crates/tor-checkable/Cargo.toml
++++ b/crates/tor-checkable/Cargo.toml
+@@ -18,7 +18,7 @@
+ __is_experimental = []
+
+ [dependencies]
+-humantime = "2"
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ itertools = "0.15.0"
+ signature = "3"
+ thiserror = "2"
+@@ -29,5 +29,4 @@
+ all-features = true
+
+ [dev-dependencies]
+-humantime = "2"
+ tor-basic-utils = { version = "0.48.0", path = "../tor-basic-utils" }

@@ -1,0 +1,40 @@
+[package]
+license.workspace = true
+name = "vor-gossip"
+version = "0.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures.workspace = true
+async-trait = { workspace = true }
+vor-core = { workspace = true }
+vor-ids = { workspace = true }
+vor-crypto = { workspace = true }
+vor-keys = { workspace = true }
+vor-onion = { workspace = true }
+vor-overlay.workspace = true
+vor-vault = { workspace = true }
+borsh = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+vor-crypto = { workspace = true, features = ["test-utils"] }
+rand = { workspace = true }
+rand_chacha = "0.10"
+vor-sim.workspace = true
+openmls_rust_crypto.workspace = true
+rusqlite = { workspace = true }
+vor-test-fixtures = { workspace = true }
+vor-onion = { workspace = true, features = ["sim"] }
+vor-keys = { workspace = true, features = ["test-utils"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }
+tracing-subscriber = { workspace = true }

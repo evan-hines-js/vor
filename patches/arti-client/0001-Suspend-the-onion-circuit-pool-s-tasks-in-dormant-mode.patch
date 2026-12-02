@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Wed, 11 Nov 2026 00:00:00 +0000
+Subject: [PATCH] arti-client: suspend the onion circuit pool's tasks in
+ dormant mode
+
+TorClient::create_inner launched the HsCircPool background tasks but
+discarded their TaskHandles, so tasks_monitor_dormant never cancelled
+them. With DormantMode::Soft the pool kept building preemptive onion
+circuits. Add the handles to periodic_task_handles, like the circuit,
+directory and channel managers' tasks, so dormancy suspends the pool
+and waking fires it again.
+---
+ crates/arti-client/src/client.rs | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -1267,9 +1267,13 @@
+         #[cfg(any(feature = "onion-service-client", feature = "onion-service-service"))]
+         let hs_circ_pool = {
+             let circpool = Arc::new(tor_circmgr::hspool::HsCircPool::new(&circmgr));
+-            circpool
+-                .launch_background_tasks(&runtime, &dirmgr.clone().upcast_arc())
+-                .map_err(ErrorDetail::CircMgrSetup)?;
++            // Hand the pool's periodic tasks to the dormancy monitor, so that
++            // dormant mode stops the pool from building preemptive circuits.
++            periodic_task_handles.extend(
++                circpool
++                    .launch_background_tasks(&runtime, &dirmgr.clone().upcast_arc())
++                    .map_err(ErrorDetail::CircMgrSetup)?,
++            );
+             circpool
+         };
+ 
+-- 
+2.39.5 (Apple Git-154)
+

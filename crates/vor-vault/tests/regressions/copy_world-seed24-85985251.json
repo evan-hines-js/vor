@@ -1,0 +1,27 @@
+{
+  "world": "copy_world",
+  "seed": 24,
+  "status": "fixed",
+  "violation": "CopySilent { slot: 3 }",
+  "actions": [
+    {
+      "clone": {
+        "slot": 3
+      }
+    },
+    {
+      "byzantine": {
+        "slot": 2,
+        "to": 3,
+        "attack": {
+          "phantom": {
+            "key": 1,
+            "count": 9,
+            "twin": 3
+          }
+        }
+      }
+    },
+    "heal"
+  ]
+}

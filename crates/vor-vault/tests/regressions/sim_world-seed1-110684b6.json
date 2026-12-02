@@ -1,0 +1,20 @@
+{
+  "world": "sim_world",
+  "seed": 1,
+  "status": "fixed",
+  "violation": "CopySilent { slot: 5 }",
+  "actions": [
+    {
+      "advance_clock": {
+        "slot": 2,
+        "seconds": 86400
+      }
+    },
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    "heal"
+  ]
+}

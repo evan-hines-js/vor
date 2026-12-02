@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Add an optional fast-key-erasure RustCrypto stream
+
+RustCrypto keeps one ChaCha20 stream for the life of the provider, so a
+read of the process's memory at any later time recovers its key and
+regenerates every byte it ever produced: signature keys, HPKE seeds and
+whatever else the application drew.
+
+The new fast-key-erasure feature, off by default, makes every draw end
+by re-keying the stream from its own next 32 bytes (fast key erasure),
+so the state left behind reveals nothing already handed out. Draws,
+signature key generation included, go through one guard that re-keys
+when it is dropped. A supplied stream still replays exactly: equal
+seeds give equal output, so seeded deterministic tests keep working.
+The feature turns on the same erasure in hpke-rs-rust-crypto's PRNG.
+Without the feature the output is unchanged.
+---
+ openmls_rust_crypto/Cargo.toml                | 4 +++
+ openmls_rust_crypto/src/provider.rs           | 63 +++++++++++++++++++++++++++++++++++++------------
+ openmls_rust_crypto/tests/entropy_provider.rs | 29 +++++++++++++++++++++++
+ 3 files changed, 80 insertions(+), 16 deletions(-)
+
+diff --git a/openmls_rust_crypto/Cargo.toml b/openmls_rust_crypto/Cargo.toml
+--- a/openmls_rust_crypto/Cargo.toml
++++ b/openmls_rust_crypto/Cargo.toml
+@@ -36,6 +36,7 @@
+ tls_codec = { workspace = true }
+ ml-dsa = { version = "0.1.0", optional = true }
+ thiserror = { workspace = true }
++zeroize = { version = "1.9.0", optional = true }
+ # FF1-AES128 backing for the virtual-clients-draft reuse-guard PRP.
+ fpe = { version = "0.6", optional = true }
+ aes = { version = "0.8", optional = true }
+@@ -50,6 +51,9 @@
+   "hpke-rs-rust-crypto/p384",
+ ]
+ test-utils = ["openmls_memory_storage/test-utils"]
++# Re-key the random streams (this crate's and HPKE's) from their own
++# output after every draw. Requires the HPKE fast-key-erasure patch.
++fast-key-erasure = ["dep:zeroize", "hpke-rs-rust-crypto/fast-key-erasure"]
+ extensions-draft = [
+   "openmls_traits/extensions-draft",
+   "openmls_memory_storage/extensions-draft",
+diff --git a/openmls_rust_crypto/src/provider.rs b/openmls_rust_crypto/src/provider.rs
+--- a/openmls_rust_crypto/src/provider.rs
++++ b/openmls_rust_crypto/src/provider.rs
+@@ -1,4 +1,5 @@
+-use std::sync::RwLock;
++use std::ops::{Deref, DerefMut};
++use std::sync::{RwLock, RwLockWriteGuard};
+ 
+ use aes_gcm::{
+     aead::{Aead, Payload},
+@@ -62,17 +63,53 @@
+ 
+     /// Fill `dest` straight from the stream, with no intermediate copy.
+     pub fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), RandError> {
++        self.draw()?
++            .try_fill_bytes(dest)
++            .map_err(|_| RandError::NotEnoughRandomness)
++    }
++
++    fn draw(&self) -> Result<Draw<'_>, RandError> {
+         self.rng
+             .write()
+-            .map_err(|_| RandError::LockPoisoned)?
+-            .try_fill_bytes(dest)
+-            .map_err(|_| RandError::NotEnoughRandomness)
++            .map(Draw)
++            .map_err(|_| RandError::LockPoisoned)
+     }
+ 
+     fn hpke_prng(&self) -> Result<HpkeRustCryptoPrng, CryptoError> {
+         self.random_array()
+             .map(HpkeRustCryptoPrng::from_seed)
+             .map_err(|_| CryptoError::InsufficientRandomness)
++    }
++}
++
++/// Exclusive use of the stream for one draw. With the `fast-key-erasure`
++/// feature, when the draw ends the stream replaces its key with its own next
++/// 32 bytes of output, so its state never reveals what it already gave out.
++/// The output stays a pure function of the seed.
++struct Draw<'a>(RwLockWriteGuard<'a, rand_chacha::ChaCha20Rng>);
++
++impl Deref for Draw<'_> {
++    type Target = rand_chacha::ChaCha20Rng;
++
++    fn deref(&self) -> &Self::Target {
++        &self.0
++    }
++}
++
++impl DerefMut for Draw<'_> {
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        &mut self.0
++    }
++}
++
++impl Drop for Draw<'_> {
++    fn drop(&mut self) {
++        #[cfg(feature = "fast-key-erasure")]
++        {
++            let mut key = zeroize::Zeroizing::new([0u8; 32]);
++            self.0.fill_bytes(&mut key[..]);
++            *self.0 = rand_chacha::ChaCha20Rng::from_seed(*key);
++        }
+     }
+ }
+ 
+@@ -308,8 +345,7 @@
+             #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP256R1_SHA256 => {
+                 let mut rng = self
+-                    .rng
+-                    .write()
++                    .draw()
+                     .map_err(|_| CryptoError::InsufficientRandomness)?;
+                 let k = SigningKey::random(&mut *rng);
+                 let pk = k.verifying_key().to_encoded_point(false).as_bytes().into();
+@@ -318,8 +354,7 @@
+             }
+             SignatureScheme::ED25519 => {
+                 let mut rng = self
+-                    .rng
+-                    .write()
++                    .draw()
+                     .map_err(|_| CryptoError::InsufficientRandomness)?;
+                 let sk = ed25519_dalek::SigningKey::generate(&mut *rng);
+                 let pk = sk.verifying_key().to_bytes().into();
+@@ -328,8 +363,7 @@
+             #[cfg(feature = "nist-curves")]
+             SignatureScheme::ECDSA_SECP384R1_SHA384 => {
+                 let mut rng = self
+-                    .rng
+-                    .write()
++                    .draw()
+                     .map_err(|_| CryptoError::InsufficientRandomness)?;
+                 let k = p384::ecdsa::SigningKey::random(&mut *rng);
+                 let pk = k.verifying_key().to_encoded_point(false).as_bytes().into();
+@@ -341,8 +375,7 @@
+                 use ml_dsa::{Generate, Keypair};
+                 let sk = {
+                     let mut rng = self
+-                        .rng
+-                        .write()
++                        .draw()
+                         .map_err(|_| CryptoError::InsufficientRandomness)?;
+                     ml_dsa::SigningKey::<ml_dsa::MlDsa44>::generate_from_rng(&mut RandCore0_10(
+                         &mut *rng,
+@@ -358,8 +391,7 @@
+                 use ml_dsa::{Generate, Keypair};
+                 let sk = {
+                     let mut rng = self
+-                        .rng
+-                        .write()
++                        .draw()
+                         .map_err(|_| CryptoError::InsufficientRandomness)?;
+                     ml_dsa::SigningKey::<ml_dsa::MlDsa65>::generate_from_rng(&mut RandCore0_10(
+                         &mut *rng,
+@@ -375,8 +407,7 @@
+                 use ml_dsa::{Generate, Keypair};
+                 let sk = {
+                     let mut rng = self
+-                        .rng
+-                        .write()
++                        .draw()
+                         .map_err(|_| CryptoError::InsufficientRandomness)?;
+                     ml_dsa::SigningKey::<ml_dsa::MlDsa87>::generate_from_rng(&mut RandCore0_10(
+                         &mut *rng,
+diff --git a/openmls_rust_crypto/tests/entropy_provider.rs b/openmls_rust_crypto/tests/entropy_provider.rs
+--- a/openmls_rust_crypto/tests/entropy_provider.rs
++++ b/openmls_rust_crypto/tests/entropy_provider.rs
+@@ -77,3 +77,32 @@
+     filling.fill_bytes(&mut buffer).unwrap();
+     assert_eq!(buffer.to_vec(), drawing.random_vec(45).unwrap());
+ }
++
++/// Every draw ends by re-keying the stream from its own next 32 bytes, so
++/// the state left behind cannot regenerate any byte already handed out.
++#[cfg(feature = "fast-key-erasure")]
++#[test]
++fn each_draw_rekeys_the_stream_from_its_own_output() {
++    use rand_core::RngCore;
++    fn draw(model: &mut ChaCha20Rng, len: usize) -> Vec<u8> {
++        let mut out = vec![0; len];
++        model.fill_bytes(&mut out);
++        let mut key = [0; 32];
++        model.fill_bytes(&mut key);
++        *model = ChaCha20Rng::from_seed(key);
++        out
++    }
++    let crypto = RustCrypto::with_rng(ChaCha20Rng::from_seed([7; 32]));
++    let mut model = ChaCha20Rng::from_seed([7; 32]);
++    assert_eq!(
++        crypto.random_array::<16>().unwrap().to_vec(),
++        draw(&mut model, 16)
++    );
++    assert_eq!(crypto.random_vec(40).unwrap(), draw(&mut model, 40));
++    let mut filled = [0; 7];
++    crypto.fill_bytes(&mut filled).unwrap();
++    assert_eq!(filled.to_vec(), draw(&mut model, 7));
++    let (secret, _) = crypto.signature_key_gen(SignatureScheme::ED25519).unwrap();
++    assert_eq!(secret, draw(&mut model, 32));
++    assert_eq!(crypto.random_vec(5).unwrap(), draw(&mut model, 5));
++}
+-- 
+2.50.1
+

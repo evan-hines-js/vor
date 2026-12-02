@@ -1,0 +1,5 @@
+{"configuration":{"daemon":{"endpoint":{"adind":"join","password":"pw"}
+{"kind":"share","payment070707070707070707070707070707afef054ef6bd1e7e2918a0f"}
+{"configuration":{"daemon":{"endpoint":{"address":"192.0.2.1","identity":"node.example","kind":"https","port":443},"password":"pw","username":"owner"},"wallet":{"endpoint":{"address":"5vesrrri2hbmn2xjam4jawmvmeuvsjz2lrr7snrwyfdbjlehg1iuvmyd.onion","kind":"onion","port":18083},"password":"pw","u1sername":"owner"}},"kind":"configure_payments"}
+{"kind":"set_bridges"5optfad.onion\",\"nomvmeuvsjz2lrr7snrwyfdbjlehg1iuvmyd.onion","kind":"onion","posername":"owner"}},"kind":"configure_payment
+`2092\",\"secret\":\"e8923b8011c9597f5a49423ef8641

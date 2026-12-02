@@ -1,0 +1,16 @@
+# A private obfs4 bridge for the Kind gate. It publishes no descriptor and is
+# reached only at its in-cluster Service address. With PublishServerDescriptor 0
+# and AssumeReachable 1, upstream Tor accepts the pod's private address.
+BridgeRelay 1
+PublishServerDescriptor 0
+AssumeReachable 1
+ExitPolicy reject *:*
+ORPort 127.0.0.1:auto
+ExtORPort auto
+ServerTransportPlugin obfs4 exec /usr/local/bin/lyrebird
+ServerTransportListenAddr obfs4 0.0.0.0:9443
+SocksPort 0
+DataDirectory /var/lib/tor
+Nickname VorChaosBridge
+ShutdownWaitLength 0
+Log notice stdout

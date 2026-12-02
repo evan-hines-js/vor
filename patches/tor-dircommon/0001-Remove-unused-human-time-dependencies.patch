@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Remove unused human time dependencies
+
+Remove unused Humantime and humantime-serde dependencies. Shared duration
+configuration is provided by tor-config; no directory code changes.
+
+---
+diff --git a/crates/tor-dircommon/Cargo.toml b/crates/tor-dircommon/Cargo.toml
+--- a/crates/tor-dircommon/Cargo.toml
++++ b/crates/tor-dircommon/Cargo.toml
+@@ -39,8 +39,6 @@
+ derive-deftly = { version = "~1.14.0", features = ["full", "beta"] }
+ getset = "0.1.7"
+ http = { version = "1.5.0", optional = true }
+-humantime = "2"
+-humantime-serde = "1.1.1"
+ serde = { version = "1.0.229", features = ["derive"] }
+ thiserror = { version = "2", optional = true }
+ tor-basic-utils = { path = "../tor-basic-utils", version = "0.48.0" }

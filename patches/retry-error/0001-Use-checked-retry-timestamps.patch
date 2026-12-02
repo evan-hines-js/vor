@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 22 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Use checked retry timestamps
+
+Centralize checked Jiff timestamp formatting with native SystemTime fallback.
+Check retry end-time addition and preserve original errors on overflow.
+
+---
+diff --git a/crates/retry-error/src/lib.rs b/crates/retry-error/src/lib.rs
+--- a/crates/retry-error/src/lib.rs
++++ b/crates/retry-error/src/lib.rs
+@@ -339,7 +339,7 @@
+                         write!(
+                             f,
+                             " at {} ({})",
+-                            humantime::format_rfc3339(first_at),
++                            FormatTimestamp(first_at),
+                             FormatTimeAgo(timestamp.elapsed())
+                         )?;
+                     }
+@@ -361,10 +361,17 @@
+                     {
+                         let duration = last_ts.saturating_duration_since(*first_ts);
+
+-                        write!(f, " (from {} ", humantime::format_rfc3339(first_at))?;
++                        write!(f, " (from {} ", FormatTimestamp(first_at))?;
+
+                         if duration.as_secs() > 0 {
+-                            write!(f, "to {}", humantime::format_rfc3339(first_at + duration))?;
++                            match first_at.checked_add(duration) {
++                                Some(last_at) => write!(f, "to {}", FormatTimestamp(last_at))?,
++                                None => write!(
++                                    f,
++                                    "to an unrepresentable time (+{})",
++                                    FormatDuration(duration)
++                                )?,
++                            }
+                         }
+
+                         write!(f, ", {})", FormatTimeAgo(last_ts.elapsed()))?;
+@@ -393,10 +400,22 @@
+     }
+ }
+
++/// Format a wall-clock timestamp without restricting SystemTime's range.
++struct FormatTimestamp(SystemTime);
++
++impl Display for FormatTimestamp {
++    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
++        match jiff::Timestamp::try_from(self.0) {
++            Ok(timestamp) => write!(f, "{timestamp}"),
++            Err(_) => write!(f, "{:?}", self.0),
++        }
++    }
++}
++
+ /// A wrapper for formatting a [`Duration`] in a human-readable way.
+ /// Produces output like "2m 30s", "5h 12m", "45s", "500ms".
+ ///
+-/// We use this instead of `humantime::format_duration` because humantime tends to produce overly verbose output.
++/// Keep retry summaries compact rather than printing every duration component.
+ struct FormatDuration(Duration);
+
+ impl Display for FormatDuration {
+@@ -802,4 +821,62 @@
+             ref x => panic!("Expected range 1..3, got {:?}", x),
+         }
+     }
+-}
++
++    #[test]
++    fn timestamp_diagnostics_preserve_errors_outside_calendar_range() {
++        assert_eq!(
++            FormatTimestamp(SystemTime::UNIX_EPOCH).to_string(),
++            "1970-01-01T00:00:00Z"
++        );
++        let far = SystemTime::UNIX_EPOCH + Duration::from_secs(253_402_300_800);
++        assert!(jiff::Timestamp::try_from(far).is_err());
++        let now = Instant::now();
++        let mut errors: RetryError<anyhow::Error> = RetryError::in_attempt_to("connect");
++        errors.push_timed(anyhow::anyhow!("first failure"), now, Some(far));
++        let single = format!("{errors:#}");
++        assert!(single.contains(&format!("{far:?}")));
++        assert!(single.contains("first failure"));
++        errors.push_timed(
++            anyhow::anyhow!("second failure"),
++            now + Duration::from_secs(1),
++            None,
++        );
++        let multiple = format!("{errors:#}");
++        assert!(multiple.contains(&format!("{far:?}")));
++        assert!(multiple.contains("first failure"));
++        assert!(multiple.contains("second failure"));
++    }
++
++    #[test]
++    fn retry_summary_handles_wall_clock_addition_overflow() {
++        // Find the platform's last representable whole second.
++        let (mut low, mut high) = (0_u64, u64::MAX);
++        while low < high {
++            let mid = low + (high - low) / 2 + 1;
++            if SystemTime::UNIX_EPOCH
++                .checked_add(Duration::from_secs(mid))
++                .is_some()
++            {
++                low = mid;
++            } else {
++                high = mid - 1;
++            }
++        }
++        let last = SystemTime::UNIX_EPOCH
++            .checked_add(Duration::from_secs(low))
++            .unwrap();
++        assert!(last.checked_add(Duration::from_secs(1)).is_none());
++        let now = Instant::now();
++        let mut errors: RetryError<anyhow::Error> = RetryError::in_attempt_to("connect");
++        errors.push_timed(anyhow::anyhow!("first failure"), now, Some(last));
++        errors.push_timed(
++            anyhow::anyhow!("second failure"),
++            now + Duration::from_secs(1),
++            None,
++        );
++        let text = format!("{errors:#}");
++        assert!(text.contains("to an unrepresentable time (+1s)"));
++        assert!(text.contains("first failure"));
++        assert!(text.contains("second failure"));
++    }
++}
+diff --git a/crates/retry-error/Cargo.toml b/crates/retry-error/Cargo.toml
+--- a/crates/retry-error/Cargo.toml
++++ b/crates/retry-error/Cargo.toml
+@@ -18,7 +18,7 @@
+ thiserror = "2"
+
+ [dependencies]
+-humantime = "2"
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+
+ [features]
+ full = []

@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Require publication to a directory current clients query
+
+The upload spread includes backup directories outside the current fetch
+spread. Success only at these backups does not make the descriptor available
+to current clients. Track the current fetch ring using NetDir's selection
+and count only its successful uploads toward current reachability. Recompute
+that selection with each directory update. Keep secondary-period status
+separate. Test the real store/fetch spreads and recovery from backup-only
+publication, without changing network selection or retry timing.
+---
+ crates/tor-hsservice/src/publish/reactor.rs | 85 ++++++++++++++++++++-
+ 1 file changed, 83 insertions(+), 2 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index ba5012b..b3aa55f 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -458,6 +458,8 @@ struct TimePeriodContext {
+     // store `Relay<'_>`s in the reactor, we'd need a way of atomically swapping out both the
+     // `NetDir` and the cached relays, and to convince Rust what we're doing is sound)
+     hs_dirs: Vec<(RelayIds, DescriptorStatus)>,
++    /// Which destinations current clients can use to discover this period.
++    client_ring: ClientRing,
+     /// The revision counter of the last successful upload, if any.
+     last_successful: Option<RevisionCounter>,
+     /// The outcome of the last upload, if any.
+@@ -466,6 +468,25 @@ struct TimePeriodContext {
+     batch: UploadBatch,
+ }
+ 
++/// The current fetch ring is narrower than the upload ring. Backup-only
++/// publication cannot establish reachability for clients using this consensus.
++enum ClientRing {
++    /// Destinations current clients query, excluding upload-only backups.
++    Current(Vec<RelayIds>),
++    /// Another period, retained for clients with an older or newer directory.
++    Secondary,
++}
++
++impl ClientRing {
++    /// Whether this accepted upload counts toward this period's reachability.
++    fn can_discover(&self, relay: &RelayIds) -> bool {
++        match self {
++            Self::Current(readers) => readers.contains(relay),
++            Self::Secondary => true,
++        }
++    }
++}
++
+ /// One batch per period. Changes during a batch survive its older completion.
+ #[derive(Clone, Debug, Default)]
+ enum UploadBatch {
+@@ -576,6 +597,19 @@ impl TimePeriodContext {
+     ) -> Result<Self, FatalError> {
+         let period = params.time_period();
+         let hs_dirs = Self::compute_hsdirs(period, blind_id, netdir, old_hsdirs)?;
++        let client_ring = if period == netdir.hs_time_period() {
++            ClientRing::Current(netdir
++                .hs_dirs_download(blind_id, period, &mut rand::rng())?
++                .into_iter()
++                .map(|relay| RelayIds::builder()
++                    .ed_identity(*relay.id())
++                    .rsa_identity(*relay.rsa_id())
++                    .build()
++                    .expect("a relay supplies both identities"))
++                .collect())
++        } else {
++            ClientRing::Secondary
++        };
+         let upload_results = old_upload_results
+             .into_iter()
+             .filter(|res|
+@@ -588,6 +622,7 @@ impl TimePeriodContext {
+         Ok(Self {
+             params,
+             hs_dirs,
++            client_ring,
+             last_successful: None,
+             upload_results,
+             batch: UploadBatch::Idle,
+@@ -2286,8 +2321,8 @@ fn upload_result_state(
+ 
+     let succeeded_current_tp = current_period_res
+         .iter()
+-        .flat_map(|res| &res.upload_results)
+-        .filter(|res| res.upload_res.is_ok())
++        .flat_map(|ctx| ctx.upload_results.iter().filter(|res|
++            res.upload_res.is_ok() && ctx.client_ring.can_discover(&res.relay_ids)))
+         .collect_vec();
+ 
+     let secondary_tp_res = time_periods
+@@ -2519,6 +2554,11 @@ mod test {
+         TimePeriodContext {
+             params: params.clone(),
+             hs_dirs: vec![],
++            client_ring: if params.time_period() == construct_netdir().hs_time_period() {
++                ClientRing::Current(vec![RelayIds::empty()])
++            } else {
++                ClientRing::Secondary
++            },
+             last_successful: None,
+             upload_results,
+             batch: UploadBatch::Idle,
+@@ -2629,6 +2669,11 @@ mod test {
+         let mut contexts: Vec<_> = params.iter()
+             .map(|params| create_time_period_ctx(params, vec![status(1, true)]))
+             .collect();
++        for context in &mut contexts {
++            if let ClientRing::Current(readers) = &mut context.client_ring {
++                *readers = vec![status(1, true).relay_ids, status(2, true).relay_ids];
++            }
++        }
+         assert_eq!(upload_result_state(&netdir, &contexts).0, State::Running);
+         // A new directory failing does not erase other directories' successes.
+         contexts[0].set_upload_results(vec![status(2, false)]);
+@@ -2742,6 +2787,42 @@ mod test {
+         assert!(jobs[0].1.contains(&healthy));
+     }
+ 
++    #[test]
++    fn upload_only_backups_do_not_make_the_current_ring_reachable() {
++        let netdir = Arc::new(construct_netdir());
++        let blind_id = HsBlindId::from([42; 32]);
++        let readers = netdir
++            .hs_dirs_download(blind_id, netdir.hs_time_period(), &mut rand::rng())
++            .unwrap()
++            .into_iter()
++            .map(|relay| RelayIds::builder()
++                .ed_identity(*relay.id())
++                .rsa_identity(*relay.rsa_id())
++                .build().unwrap())
++            .collect_vec();
++        let mut contexts = netdir.hs_all_time_periods().iter().map(|params| {
++            let mut context = TimePeriodContext::new(
++                params.clone(), blind_id, &netdir, iter::empty(), vec![],
++            ).unwrap();
++            context.upload_results = context.hs_dirs.iter().map(|(ids, _)| {
++                let mut result = create_upload_status(Ok(()));
++                result.relay_ids = ids.clone();
++                if params.time_period() == netdir.hs_time_period() && readers.contains(ids) {
++                    result.upload_res = Err(DescUploadRetryError::Bug(internal!("unavailable directory")));
++                }
++                result
++            }).collect();
++            context
++        }).collect_vec();
++        let primary = contexts.iter().find(|ctx| ctx.params.time_period() == netdir.hs_time_period()).unwrap();
++        assert!(primary.upload_results.iter().any(|res| res.upload_res.is_ok()), "the store spread must include a backup outside the fetch spread");
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::DegradedUnreachable);
++        // One successful upload to a directory current clients query restores reachability.
++        let primary = contexts.iter_mut().find(|ctx| ctx.params.time_period() == netdir.hs_time_period()).unwrap();
++        primary.upload_results.iter_mut().find(|res| readers.contains(&res.relay_ids)).unwrap().upload_res = Ok(());
++        assert_eq!(upload_result_state(&netdir, &contexts).0, State::DegradedReachable);
++    }
++
+     #[test]
+     fn upload_result_status_bootstrapping() {
+         let netdir = construct_netdir();

@@ -1,0 +1,28 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -221,15 +221,17 @@
+             .arg("no-zlib")
+             .arg("no-zlib-dynamic")
+             // Avoid multilib-postfix for build targets that specify it
+-            .arg("--libdir=lib");
++            .arg("--libdir=lib")
++            // Vor: libcrypto reads no configuration file, so nothing outside
++            // the program (openssl.cnf in OPENSSLDIR, or OPENSSL_CONF) can
++            // change its algorithms or load providers into it.
++            .arg("no-autoload-config");
+ 
+-        if cfg!(feature = "no-dso") {
+-            // engine requires DSO support
+-            if cfg!(feature = "force-engine") {
+-                println!("Feature 'force-engine' requires DSO, ignoring 'no-dso' feature.");
+-            } else {
+-                configure.arg("no-dso");
+-            }
++        // Vor: no dynamic loading, so no engine or provider module from disk
++        // ever runs inside the program.
++        // Engines require DSO support, so force-engine keeps it.
++        if cfg!(not(feature = "force-engine")) {
++            configure.arg("no-dso");
+         }
+ 
+         if cfg!(not(feature = "legacy")) {

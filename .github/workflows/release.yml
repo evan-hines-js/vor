@@ -1,0 +1,484 @@
+name: Release builds
+
+# Free signing only. A tag `v*` builds every platform inside the protected
+# `release` environment (required reviewers), attests each artifact with
+# GitHub build provenance (Sigstore), and, once every Trivy scan passes,
+# opens a draft GitHub Release holding every artifact, the source and
+# dependency archives, the release manifest, one combined SHA256SUMS, and
+# the tag's message as its notes. rebuild.yml then rebuilds the draft
+# independently and attaches REBUILD-SHA256SUMS. The maintainer signs
+# SHA256SUMS offline with minisign and ssh-keygen, the rebuilder signs
+# REBUILD-SHA256SUMS with its own keys, and the draft is published only when
+# both lists agree (docs/SUPPLY_CHAIN.md, Release signing). A manual run builds the same
+# artifacts outside that environment, without attestations or a release, to
+# check the pipeline.
+#
+# Default signatures, needing no secrets:
+#   macOS    ad-hoc signature with the hardened runtime and the committed
+#            entitlements, checked by scripts/check-macos-bundle.sh
+#   Windows  none until SignPath Foundation approves the project
+#   Linux    none; packages rely on the attestation and the checksums
+#
+# Optional signing paths, each off until its repository variable is set, and
+# then required on every tag build (a missing setting fails the build):
+#   vars.WINDOWS_SIGNING = signpath   SignPath Foundation Authenticode
+#     vars.SIGNPATH_ORGANIZATION_ID              SignPath organization ID
+#     vars.SIGNPATH_PROJECT_SLUG                 SignPath project slug
+#     vars.SIGNPATH_POLICY_SLUG                  signing policy slug, e.g. release-signing
+#     vars.SIGNPATH_EXECUTABLES_CONFIGURATION    artifact configuration for the .exe zip
+#     vars.SIGNPATH_INSTALLERS_CONFIGURATION     artifact configuration for the .msi/.exe installer zip
+#     secrets.SIGNPATH_API_TOKEN                 CI user API token (release environment)
+#   vars.MACOS_SIGNING = developer-id  Developer ID signing and notarization
+#     secrets.MACOS_CERTIFICATE_P12_BASE64       Developer ID Application certificate and key, .p12, base64
+#     secrets.MACOS_CERTIFICATE_PASSWORD         password of that .p12
+#     secrets.MACOS_SIGNING_IDENTITY             "Developer ID Application: NAME (TEAMID)"
+#     secrets.APPLE_API_ISSUER_ID                App Store Connect API issuer ID
+#     secrets.APPLE_API_KEY_ID                   App Store Connect API key ID
+#     secrets.APPLE_API_KEY_P8_BASE64            App Store Connect API private key, .p8, base64
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+  SIGNPATH: ${{ startsWith(github.ref, 'refs/tags/v') && vars.WINDOWS_SIGNING == 'signpath' }}
+  DEVELOPER_ID: ${{ startsWith(github.ref, 'refs/tags/v') && vars.MACOS_SIGNING == 'developer-id' }}
+
+jobs:
+  source-gate:
+    name: Trivy source gate
+    uses: ./.github/workflows/security.yml
+
+  reproducible:
+    name: Reproducible builds
+    uses: ./.github/workflows/reproducible.yml
+
+  deep-sims:
+    name: Deep simulations
+    uses: ./.github/workflows/deep-sims.yml
+
+  # A release is built only from a commit whose whole CI run passed: tests,
+  # lints, simulations, loom, fuzz replay, browser walkthroughs, every
+  # desktop bundle and the supply-chain gates. CI also runs on the tag push
+  # itself, so this waits for a run of the commit to finish.
+  ci-green:
+    name: CI passed on this commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Wait for a finished CI run of ${{ github.sha }} and require success
+        run: |
+          runs() {
+            gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+              --jq '.workflow_runs[] | "\(.status) \(.conclusion) \(.html_url)"'
+          }
+          while :; do
+            found=$(runs)
+            if printf '%s\n' "$found" | grep -q '^completed success '; then
+              printf '%s\n' "$found" | grep '^completed success ' | head -n 1
+              exit 0
+            fi
+            if [ -n "$found" ] && ! printf '%s\n' "$found" | grep -vq '^completed '; then
+              printf 'Every CI run of this commit finished without passing:\n%s\n' "$found"
+              exit 1
+            fi
+            sleep 60
+          done
+
+  build:
+    name: vor-${{ matrix.platform }}-${{ matrix.arch }}
+    needs: [ci-green, source-gate, reproducible, deep-sims]
+    # Tag builds, and only tag builds, run in the protected environment that
+    # holds the signing settings.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos, arch: aarch64 }
+          - { os: macos-15-intel, platform: macos, arch: x86_64 }
+          - { os: windows-2022, platform: windows, arch: x86_64 }
+          - { os: ubuntu-24.04, platform: linux, arch: x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Output directory
+        run: echo "OUT=$RUNNER_TEMP/dist/vor-${{ matrix.platform }}-${{ matrix.arch }}" >> "$GITHUB_ENV"
+      - name: Require the settings of every enabled signing path
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_POLICY_SLUG: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          SIGNPATH_EXECUTABLES_CONFIGURATION: ${{ vars.SIGNPATH_EXECUTABLES_CONFIGURATION }}
+          SIGNPATH_INSTALLERS_CONFIGURATION: ${{ vars.SIGNPATH_INSTALLERS_CONFIGURATION }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          required=
+          if [ "$RUNNER_OS" = Windows ] && [ "$SIGNPATH" = true ]; then
+            required="SIGNPATH_ORGANIZATION_ID SIGNPATH_PROJECT_SLUG SIGNPATH_POLICY_SLUG SIGNPATH_EXECUTABLES_CONFIGURATION SIGNPATH_INSTALLERS_CONFIGURATION SIGNPATH_API_TOKEN"
+          fi
+          if [ "$RUNNER_OS" = macOS ] && [ "$DEVELOPER_ID" = true ]; then
+            required="MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD MACOS_SIGNING_IDENTITY APPLE_API_ISSUER_ID APPLE_API_KEY_ID APPLE_API_KEY_P8_BASE64"
+          fi
+          missing=
+          for name in $required; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Signing is enabled but the release environment lacks:$missing"
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libudev-dev pkg-config
+      # SQLCipher's OpenSSL needs a native Perl, and NASM for its AES-NI code.
+      - name: Perl and NASM for OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Pinned tool versions
+        run: grep -v '^#' scripts/tool-versions.env >> "$GITHUB_ENV"
+      - name: Tauri CLI and cargo-auditable
+        run: cargo install --locked tauri-cli@"$TAURI_CLI_VERSION" cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+
+      # Everything lands outside the checkout: release-macos.sh refuses a
+      # working tree with untracked files.
+      - name: vor-headless, built from the committed tree with the reproducible inputs
+        run: |
+          mkdir -p "$OUT"
+          scripts/reproducible-build.sh build "$RUNNER_TEMP/headless" vor-app vor-headless
+          for bin in "$RUNNER_TEMP"/headless/vor-headless*; do
+            name=$(basename "$bin")
+            stem=${name%.exe}
+            cp "$bin" "$OUT/$stem-${{ matrix.platform }}-${{ matrix.arch }}${name#"$stem"}"
+          done
+
+      # macOS: ad-hoc and hardened by default; Developer ID when enabled.
+      - name: Developer ID keychain (macOS)
+        if: runner.os == 'macOS' && env.DEVELOPER_ID == 'true'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          keychain="$RUNNER_TEMP/vor-signing.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          read -r -a existing <<< "$(security list-keychains -d user | tr -d '"')"
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
+      - name: Vor.app with the hardened runtime, signed and checked (macOS)
+        if: runner.os == 'macOS'
+        env:
+          VOR_SIGNING_IDENTITY: ${{ env.DEVELOPER_ID == 'true' && secrets.MACOS_SIGNING_IDENTITY || '-' }}
+          VOR_NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          VOR_NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          if [ "$DEVELOPER_ID" = true ]; then export VOR_NOTARY_KEY="$RUNNER_TEMP/notary-key.p8"; fi
+          scripts/release-macos.sh "$RUNNER_TEMP/macos"
+          cp "$RUNNER_TEMP"/macos/*.zip "$RUNNER_TEMP"/macos/vor-desktop-macos-* "$OUT/"
+      - name: Remove the Developer ID keychain (macOS)
+        if: always() && runner.os == 'macOS' && env.DEVELOPER_ID == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/vor-signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/certificate.p12"
+
+      # The installers bundle this same reproducible executable.
+      - name: vor-desktop, built from the committed tree with the reproducible inputs (Windows, Linux)
+        if: runner.os != 'macOS'
+        run: |
+          scripts/reproducible-build.sh build "$RUNNER_TEMP/desktop" vor-desktop vor-desktop
+          exe=
+          [ "$RUNNER_OS" != Windows ] || exe=.exe
+          mkdir -p target/release
+          cp "$RUNNER_TEMP/desktop/vor-desktop$exe" "target/release/vor-desktop$exe"
+
+      # Windows with SignPath: executables are signed before bundling, so the
+      # installers carry the signed copy, and the installers after.
+      - name: Executables to sign (Windows, SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/unsigned-executables"
+          cp target/release/vor-desktop.exe "$OUT/vor-headless-windows-x86_64.exe" "$RUNNER_TEMP/unsigned-executables/"
+      - id: unsigned-executables
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-executables-windows-x86_64
+          path: ${{ runner.temp }}/unsigned-executables
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign the executables (Windows, SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_EXECUTABLES_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned-executables.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-executables
+      - name: Use the signed executables (Windows, SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        run: |
+          cp "$RUNNER_TEMP/signed-executables/vor-desktop.exe" target/release/vor-desktop.exe
+          cp "$RUNNER_TEMP/signed-executables/vor-headless-windows-x86_64.exe" "$OUT/"
+
+      - name: Installers (Windows MSI and NSIS, Linux deb)
+        if: runner.os != 'macOS'
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+          export SOURCE_DATE_EPOCH
+          if [ "$RUNNER_OS" = Windows ]; then bundles=msi,nsis; else bundles=deb; fi
+          (cd crates/vor-desktop && cargo tauri bundle --bundles "$bundles" --no-sign)
+          exe=
+          [ "$RUNNER_OS" != Windows ] || exe=.exe
+          cp "target/release/vor-desktop$exe" "$OUT/vor-desktop-${{ matrix.platform }}-${{ matrix.arch }}$exe"
+          mkdir -p "$RUNNER_TEMP/installers"
+          find target/release/bundle -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' \) \
+            -exec cp {} "$RUNNER_TEMP/installers/" \;
+      - id: unsigned-installers
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-installers-windows-x86_64
+          path: ${{ runner.temp }}/installers
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign the installers (Windows, SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLERS_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/signed-installers
+      - name: Collect the installers
+        if: runner.os != 'macOS'
+        run: |
+          if [ "$SIGNPATH" = true ] && [ "$RUNNER_OS" = Windows ]; then
+            cp "$RUNNER_TEMP"/signed-installers/* "$OUT/"
+          else
+            cp "$RUNNER_TEMP"/installers/* "$OUT/"
+          fi
+      - name: Verify every Authenticode signature (Windows, SignPath)
+        if: runner.os == 'Windows' && env.SIGNPATH == 'true'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          Get-ChildItem $env:OUT -File | Where-Object { $_.Extension -in '.exe', '.msi' } | ForEach-Object {
+            & $signtool.FullName verify /pa /tw /v $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Unsigned or invalid: $($_.Name)" }
+          }
+
+      - name: Checksums
+        run: |
+          cd "$OUT"
+          shasum -a 256 -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Build provenance attestation
+        if: env.TAG == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ env.OUT }}/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vor-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+          retention-days: 30
+
+  scan:
+    name: Trivy scan of vor-${{ matrix.artifact }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: [macos-aarch64, macos-x86_64, windows-x86_64, linux-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vor-${{ matrix.artifact }}
+          path: artifact
+      # Trivy does not open bundles; unpack them so it sees what they install.
+      - name: Unpack the bundles
+        run: |
+          mkdir -p unpacked
+          for zip in artifact/*.zip; do [ -e "$zip" ] && unzip -q "$zip" -d "unpacked/$(basename "$zip")"; done
+          for deb in artifact/*.deb; do [ -e "$deb" ] && dpkg-deb -x "$deb" "unpacked/$(basename "$deb")"; done
+          for msi in artifact/*.msi; do
+            [ -e "$msi" ] || continue
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends msitools
+            mkdir -p "unpacked/$(basename "$msi")"
+            msiextract -C "unpacked/$(basename "$msi")" "$msi"
+          done
+          cp -R artifact unpacked/artifact
+      - name: Scan the built executables and bundles
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          version: v0.72.0
+          scan-type: fs
+          scan-ref: unpacked
+          trivy-config: trivy.yaml
+          scanners: vuln,secret
+          output: trivy-${{ matrix.artifact }}.sarif
+      - name: Preserve the scan report, including failed scans
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trivy-vor-${{ matrix.artifact }}
+          path: trivy-${{ matrix.artifact }}.sarif
+          if-no-files-found: error
+          retention-days: 30
+
+  draft:
+    name: Draft GitHub Release
+    needs: [build, scan]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: vor-*
+          path: ${{ runner.temp }}/artifacts
+      # One flat directory: every file name is distinct across platforms, and
+      # each platform's checksums join one SHA256SUMS.
+      - name: Collect the artifacts and combine the checksums
+        run: |
+          dist="$RUNNER_TEMP/release"
+          mkdir -p "$dist"
+          for dir in "$RUNNER_TEMP"/artifacts/vor-*/; do
+            (cd "$dir" && shasum -a 256 -c SHA256SUMS)
+            cat "$dir/SHA256SUMS" >> "$dist/SHA256SUMS"
+            for file in "$dir"*; do
+              name=$(basename "$file")
+              [ "$name" != SHA256SUMS ] || continue
+              if [ -e "$dist/$name" ]; then
+                echo "::error::Two platforms produced $name"
+                exit 1
+              fi
+              cp "$file" "$dist/"
+            done
+          done
+          (cd "$dist" && shasum -a 256 -c SHA256SUMS)
+          cat "$dist/SHA256SUMS"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      # The source and its crates.io dependencies, for offline rebuilds; both
+      # reproducible (scripts/release-sources.sh).
+      - name: Source and dependency archives
+        run: |
+          scripts/release-sources.sh "$RELEASE_TAG" "$RUNNER_TEMP/sources"
+          for file in "$RUNNER_TEMP"/sources/*.tar.gz; do
+            cp "$file" "$RUNNER_TEMP/release/"
+            (cd "$RUNNER_TEMP/sources" && shasum -a 256 "$(basename "$file")") >> "$RUNNER_TEMP/release/SHA256SUMS"
+          done
+      # What each file is and how a rebuild confirms it, listed in SHA256SUMS
+      # itself, so the one signature covers it.
+      - name: Release manifest
+        run: python3 -I scripts/release-manifest.py "$RELEASE_TAG" "$(git rev-parse HEAD)" "$RUNNER_TEMP/release"
+      # Every desktop app and executable for every platform, or no release.
+      - name: Every platform's apps are in the release
+        run: |
+          cd "$RUNNER_TEMP/release"
+          missing=0
+          for pattern in \
+            'Vor-*-macos-arm64*.zip' 'vor-desktop-macos-arm64*' \
+            'Vor-*-macos-x86_64*.zip' 'vor-desktop-macos-x86_64*' \
+            '*.msi' '*-setup.exe' \
+            '*.deb' \
+            'vor-desktop-windows-x86_64.exe' 'vor-desktop-linux-x86_64' \
+            'vor-headless-macos-aarch64' 'vor-headless-macos-x86_64' \
+            'vor-headless-windows-x86_64.exe' 'vor-headless-linux-x86_64' \
+            'vor-*-src.tar.gz' 'vor-*-vendor.tar.gz' 'vor-*-manifest.json'; do
+            set -- $pattern
+            if [ -e "$1" ]; then
+              echo "found $*"
+            else
+              echo "::error::No release file matches $pattern"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      # The notes are the annotated tag's message, without its signature.
+      - name: Release notes from the tag
+        run: |
+          read -r type sha <<< "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.type + " " + .object.sha')"
+          if [ "$type" != tag ]; then
+            echo "::error::$RELEASE_TAG is a lightweight tag; release tags are annotated and signed"
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message |
+            sed '/^-----BEGIN \(PGP\|SSH\) SIGNATURE-----$/,$d' > "$RUNNER_TEMP/notes.md"
+          # The checksum list's own hash travels in the notes too, so it can be
+          # compared through a channel other than the downloaded file.
+          printf '\nSHA-256 of SHA256SUMS: %s\n' "$(shasum -a 256 "$RUNNER_TEMP/release/SHA256SUMS" | cut -d' ' -f1)" >> "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Draft the release
+        run: |
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "Vor $RELEASE_TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md"

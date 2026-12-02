@@ -1,0 +1,19 @@
+Subject: [PATCH] Declare the macOS availability cfg to rustc
+
+Register the custom configuration emitted by this build script so rustc
+can check its uses without unexpected_cfgs warnings. This does not change
+when the configuration is enabled or suppress any lint.
+
+Licensed under Wry's MIT OR Apache-2.0 license.
+
+diff --git a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -7,6 +7,7 @@
+ mod util;
+ 
+ fn main() {
++  println!("cargo:rustc-check-cfg=cfg(macos_12_unavailable)");
+   let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+   if target_os == "macos" || target_os == "ios" {
+     println!("cargo:rustc-link-lib=framework=WebKit");

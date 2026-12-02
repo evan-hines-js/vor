@@ -1,0 +1,35 @@
+{
+  "world": "sim_world",
+  "seed": 39,
+  "status": "fixed",
+  "violation": "Unreachable { slot: 0, from: 3 }",
+  "actions": [
+    {
+      "admit": {
+        "slot": 3
+      }
+    },
+    {
+      "admit_contributor": {
+        "slot": 4
+      }
+    },
+    {
+      "restart": {
+        "slot": 0
+      }
+    },
+    {
+      "byzantine": {
+        "slot": 1,
+        "to": 0,
+        "attack": {
+          "stale_epoch": {
+            "key": 2
+          }
+        }
+      }
+    },
+    "heal"
+  ]
+}

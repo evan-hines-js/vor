@@ -1,0 +1,11 @@
+{
+  "world": "memory",
+  "seed": 2,
+  "status": "fixed",
+  "violation": "Leak { canary: CustomField, phase: Locked }",
+  "actions": [
+    "Create",
+    "AddEntry",
+    "Lock"
+  ]
+}

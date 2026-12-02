@@ -1,0 +1,193 @@
+From be322e9ea726bd83d3e937882d012bd0bd005b71 Mon Sep 17 00:00:00 2001
+From: Vor <dev@vor.invalid>
+Date: Sun, 15 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Update onion directory rings as descriptors arrive
+
+---
+ crates/tor-netdir/src/hsdir_ring.rs |   8 ++
+ crates/tor-netdir/src/lib.rs        | 115 ++++++++++++++++++++++++++--
+ 2 files changed, 116 insertions(+), 7 deletions(-)
+
+diff --git a/crates/tor-netdir/src/hsdir_ring.rs b/crates/tor-netdir/src/hsdir_ring.rs
+index 2378ada..e729857 100644
+--- a/crates/tor-netdir/src/hsdir_ring.rs
++++ b/crates/tor-netdir/src/hsdir_ring.rs
+@@ -206,6 +206,14 @@ impl HsDirRing {
+         }
+     }
+ 
++    /// Insert a newly received relay descriptor into this sorted ring.
++    /// The caller only invokes this for a descriptor absent from the directory,
++    /// so the consensus index cannot already occur in the ring.
++    pub(crate) fn insert_relay(&mut self, identity: &Ed25519Identity, rsidx: RouterStatusIdx) {
++        let index = relay_hsdir_index(identity, &self.params);
++        self.ring.insert(self.find_pos(index), (index, rsidx));
++    }
++
+     /// Return the parameters used for this ring
+     pub(crate) fn params(&self) -> &HsDirParams {
+         &self.params
+diff --git a/crates/tor-netdir/src/lib.rs b/crates/tor-netdir/src/lib.rs
+index 72004f6..1f77e3d 100644
+--- a/crates/tor-netdir/src/lib.rs
++++ b/crates/tor-netdir/src/lib.rs
+@@ -990,7 +990,7 @@ impl PartialNetDir {
+     #[allow(clippy::needless_pass_by_value)] // prev might, or might not, be stored
+     pub fn fill_from_previous_netdir(&mut self, prev: Arc<NetDir>) {
+         for md in prev.mds.iter().flatten() {
+-            self.netdir.add_arc_microdesc(md.clone());
++            let _ = self.netdir.add_arc_microdesc(md.clone());
+         }
+ 
+         #[cfg(feature = "hs-common")]
+@@ -1037,7 +1037,7 @@ impl MdReceiver for PartialNetDir {
+         self.netdir.missing_microdescs()
+     }
+     fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool {
+-        self.netdir.add_microdesc(md)
++        self.netdir.add_arc_microdesc(Arc::new(md)).is_some()
+     }
+     fn n_missing(&self) -> usize {
+         self.netdir.n_missing()
+@@ -1052,8 +1052,8 @@ impl NetDir {
+ 
+     /// Add `md` to this NetDir.
+     ///
+-    /// Return true if we wanted it, and false otherwise.
+-    fn add_arc_microdesc(&mut self, md: Arc<MicrodescAndHash>) -> bool {
++    /// Return its consensus index if we wanted it.
++    fn add_arc_microdesc(&mut self, md: Arc<MicrodescAndHash>) -> Option<RouterStatusIdx> {
+         if let Some(rsidx) = self.rsidx_by_missing.remove(md.digest()) {
+             assert_eq!(self.c_relays()[rsidx].md_digest(), md.digest());
+ 
+@@ -1070,11 +1070,11 @@ impl NetDir {
+                 self.rsidx_by_missing.shrink_to_fit();
+             }
+ 
+-            return true;
++            return Some(rsidx);
+         }
+ 
+         // Either we already had it, or we never wanted it at all.
+-        false
++        None
+     }
+ 
+     /// Construct a (possibly invalid) Relay object from a routerstatus and its
+@@ -2109,7 +2109,29 @@ impl MdReceiver for NetDir {
+         Box::new(self.rsidx_by_missing.keys())
+     }
+     fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool {
+-        self.add_arc_microdesc(Arc::new(md))
++        let Some(rsidx) = self.add_arc_microdesc(Arc::new(md)) else {
++            return false;
++        };
++        #[cfg(feature = "hs-common")]
++        {
++            let unchecked = self.relay_from_rs_and_rsidx(&self.c_relays()[rsidx], rsidx);
++            if unchecked.is_hsdir_for_ring() {
++                if let Some(relay) = unchecked.into_relay() {
++                    let identity = *relay.md.ed25519_id();
++                    // Published directories can still receive descriptors. Keep every
++                    // ring current, without changing snapshots held by other tasks.
++                    let rings = Arc::make_mut(&mut self.hsdir_rings);
++                    rings.current.insert_relay(&identity, rsidx);
++                    #[cfg(feature = "hs-service")]
++                    for ring in &mut rings.secondary {
++                        ring.insert_relay(&identity, rsidx);
++                    }
++                }
++            }
++        }
++        #[cfg(not(feature = "hs-common"))]
++        let _ = rsidx;
++        true
+     }
+     fn n_missing(&self) -> usize {
+         self.rsidx_by_missing.len()
+@@ -3128,3 +3150,82 @@ mod test {
+         }
+     }
+ }
++
++#[cfg(all(test, feature = "hs-service"))]
++mod late_directory_tests {
++    use crate as tor_netdir;
++    use std::collections::BTreeSet;
++    use tor_netdir::{MdReceiver, PartialNetDir};
++
++    #[test]
++    fn late_microdescriptors_join_the_onion_directory_ring() {
++        let (consensus, descriptors) = tor_netdir::testnet::construct_custom_network(
++            |_, _, bld| {
++                bld.shared_rand_cur(7, [1; 32].into(), None)
++                    .shared_rand_prev(7, [2; 32].into(), None);
++            },
++            None,
++        )
++        .unwrap();
++        let mut complete = PartialNetDir::new(consensus.clone(), None);
++        let mut arriving = PartialNetDir::new(consensus, None);
++        for descriptor in &descriptors {
++            assert!(complete.add_microdesc(descriptor.clone()));
++        }
++        for descriptor in descriptors.iter().skip(2) {
++            assert!(arriving.add_microdesc(descriptor.clone()));
++        }
++        let complete = complete.unwrap_if_sufficient().unwrap();
++        let mut arriving = arriving.unwrap_if_sufficient().unwrap();
++        assert_eq!(arriving.n_missing(), 2);
++        let snapshot = arriving.clone();
++        let selections = |directory: &tor_netdir::NetDir| {
++            directory
++                .hs_all_time_periods()
++                .into_iter()
++                .flat_map(|params| {
++                    (0..64).map(move |identity| {
++                        directory
++                            .hs_dirs_upload(
++                                tor_hscrypto::pk::HsBlindId::from([identity; 32]),
++                                params.time_period(),
++                            )
++                            .unwrap()
++                            .map(|relay| relay.rsa_id().to_string())
++                            .collect::<BTreeSet<_>>()
++                    })
++                })
++                .collect::<Vec<_>>()
++        };
++        let original_selections = selections(&snapshot);
++        for descriptor in descriptors.iter().take(2) {
++            assert!(arriving.add_microdesc(descriptor.clone()));
++        }
++        assert_eq!(arriving.n_missing(), 0);
++        assert!(!arriving.add_microdesc(descriptors[0].clone()));
++        for params in complete.hs_all_time_periods() {
++            let period = params.time_period();
++            for identity in 0..64 {
++                let blinded = tor_hscrypto::pk::HsBlindId::from([identity; 32]);
++                let directories = |netdir: &tor_netdir::NetDir| {
++                    netdir
++                        .hs_dirs_upload(blinded, period)
++                        .unwrap()
++                        .map(|relay| relay.rsa_id().to_string())
++                        .collect::<BTreeSet<_>>()
++                };
++                assert_eq!(
++                    directories(&arriving),
++                    directories(&complete),
++                    "fully populated directories must agree regardless of arrival order"
++                );
++            }
++        }
++        assert_eq!(selections(&snapshot), original_selections);
++        assert_eq!(
++            snapshot.n_missing(),
++            2,
++            "existing readers retain their old snapshot"
++        );
++    }
++}
+-- 
+2.39.5 (Apple Git-154)
+

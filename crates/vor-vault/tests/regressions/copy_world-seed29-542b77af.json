@@ -1,0 +1,40 @@
+{
+  "world": "copy_world",
+  "seed": 29,
+  "status": "fixed",
+  "violation": "BeyondFloor { slot: 2 }",
+  "actions": [
+    {
+      "clone": {
+        "slot": 3
+      }
+    },
+    {
+      "clone": {
+        "slot": 0
+      }
+    },
+    {
+      "clone": {
+        "slot": 1
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 226,
+        "op": {
+          "request_removal": {
+            "target": 3
+          }
+        }
+      }
+    },
+    {
+      "as_copy": {
+        "copy": 91,
+        "op": "approve"
+      }
+    },
+    "heal"
+  ]
+}

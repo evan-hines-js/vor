@@ -1,0 +1,7 @@
+[build]
+# Seed Tokio's scheduler RNG in replayable simulations, including watch wake order.
+# `aes_armv8` and `polyval_armv8` select the ARMv8 AES and PMULL instructions
+# for AES-GCM on 64-bit ARM, such as Apple silicon, detected at run time;
+# without them file records encrypt in software at a tenth of the speed.
+# Release builds set the same two in scripts/reproducible-env.sh.
+rustflags = ["--cfg", "tokio_unstable", "--cfg", "aes_armv8", "--cfg", "polyval_armv8"]

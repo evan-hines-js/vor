@@ -1,0 +1,19 @@
+# cargo-mutants config for the Vor workspace.
+#
+# Default timeout is 5× baseline; with property tests in the suite, real
+# mutations usually fail within a fraction of baseline, so a 2× multiplier
+# (with a 60s floor) catches hangs faster while still tolerating macOS
+# linker overhead × N test binaries. 30s was too tight: under some
+# mutations cargo-mutants needs to relink and re-run ~9 test binaries
+# sequentially, which clears 30s on cold caches even when each binary's
+# tests run in milliseconds.
+timeout_multiplier = 2.0
+minimum_test_timeout = 60.0
+
+# Mutations of error-display strings have no behavioral contract and the
+# tests deliberately match on enum *variants* via `matches!`, not on
+# Display output. Skip them — they're noise, not coverage gaps.
+exclude_re = [
+    "impl .*Display for",
+    "<impl Debug",
+]

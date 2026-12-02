@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evan Hines <evan.hines.js@gmail.com>
+Date: Sat, 14 Nov 2026 00:00:00 +0000
+Subject: [PATCH] Schedule dirty descriptor rings independently of clean
+ periods
+
+A reupload timer dirties only its own ring, but the upload loop
+stopped at the first clean period, so a clean earlier ring could
+starve a later dirty one. Collect one upload job per period that
+has dirty destinations, independently of the others; a clean ring
+produces none. The regressions check that a clean period cannot
+starve a later dirty ring and that only dirty destinations get
+jobs.
+---
+ crates/tor-hsservice/src/publish/reactor.rs | 129 ++++++++++++++++----
+ 1 file changed, 106 insertions(+), 23 deletions(-)
+
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 1d6e8b3..2fee7f9 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -462,6 +462,41 @@ struct TimePeriodContext {
+     upload_results: Vec<HsDirUploadStatus>,
+ }
+ 
++/// One period with at least one dirty descriptor destination. A clean ring
++/// produces no job; it cannot terminate scheduling for another period.
++struct PendingUpload {
++    /// Parameters for this ring.
++    params: HsDirParams,
++    /// The first destination, proving this upload is not empty.
++    first: RelayIds,
++    /// Any remaining dirty destinations.
++    remaining: Vec<RelayIds>,
++}
++
++impl PendingUpload {
++    /// The complete nonempty destination list and its period parameters.
++    fn into_parts(self) -> (HsDirParams, Vec<RelayIds>) {
++        let targets = iter::once(self.first).chain(self.remaining).collect();
++        (self.params, targets)
++    }
++}
++
++/// Every dirty ring, independently of whether an earlier ring is clean.
++fn pending_uploads(periods: &[TimePeriodContext]) -> impl Iterator<Item = PendingUpload> + '_ {
++    periods.iter().filter_map(|period| {
++        let mut dirty = period
++            .hs_dirs
++            .iter()
++            .filter(|(_, status)| *status == DescriptorStatus::Dirty)
++            .map(|(relay, _)| relay.clone());
++        Some(PendingUpload {
++            params: period.params.clone(),
++            first: dirty.next()?,
++            remaining: dirty.collect(),
++        })
++    })
++}
++
+ impl TimePeriodContext {
+     /// Create a new `TimePeriodContext`.
+     ///
+@@ -1392,29 +1427,10 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+ 
+         let _ = inner.last_uploaded.insert(now);
+ 
+-        for period_ctx in inner.time_periods.iter_mut() {
++        for pending in pending_uploads(&inner.time_periods) {
++            let (params, hs_dirs) = pending.into_parts();
+             let upload_task_complete_tx = self.upload_task_complete_tx.clone();
+-
+-            // Figure out which HsDirs we need to upload the descriptor to (some of them might already
+-            // have our latest descriptor, so we filter them out).
+-            let hs_dirs = period_ctx
+-                .hs_dirs
+-                .iter()
+-                .filter_map(|(relay_id, status)| {
+-                    if *status == DescriptorStatus::Dirty {
+-                        Some(relay_id.clone())
+-                    } else {
+-                        None
+-                    }
+-                })
+-                .collect::<Vec<_>>();
+-
+-            if hs_dirs.is_empty() {
+-                trace!("the descriptor is clean for all HSDirs. Nothing to do");
+-                return Ok(());
+-            }
+-
+-            let time_period = period_ctx.params.time_period();
++            let time_period = params.time_period();
+             // This scope exists because rng is not Send, so it needs to fall out of scope before we
+             // await anything.
+             let netdir = Arc::clone(
+@@ -1433,7 +1449,6 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 "spawning upload task"
+             );
+ 
+-            let params = period_ctx.params.clone();
+             let shutdown_rx = self.shutdown_tx.subscribe();
+ 
+             // Spawn a task to upload the descriptor to all HsDirs of this time period.
+@@ -2364,6 +2379,74 @@ mod test {
+         dir.unwrap_if_sufficient().unwrap()
+     }
+ 
++    /// A reupload timer dirties only its own ring. If a preceding ring is
++    /// already clean, that must not suppress this ring's upload job.
++    #[test]
++    fn a_clean_period_cannot_starve_a_later_dirty_ring() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        assert!(params.len() >= 2);
++        let mut periods: Vec<_> = params
++            .iter()
++            .map(|params| create_time_period_ctx(params, vec![]))
++            .collect();
++        for period in &mut periods {
++            period.hs_dirs = vec![(RelayIds::empty(), DescriptorStatus::Clean)];
++        }
++        periods[1].mark_all_dirty();
++        let jobs: Vec<_> = pending_uploads(&periods)
++            .map(PendingUpload::into_parts)
++            .collect();
++        assert_eq!(
++            jobs.len(),
++            1,
++            "later ring must be scheduled even with a clean first ring"
++        );
++        assert_eq!(jobs[0].0.time_period(), periods[1].params.time_period());
++        assert_eq!(jobs[0].1.len(), 1);
++
++        // Reversing period enumeration must not change which ring uploads.
++        periods.reverse();
++        let reversed: Vec<_> = pending_uploads(&periods)
++            .map(PendingUpload::into_parts)
++            .collect();
++        assert_eq!(reversed.len(), 1);
++        assert_eq!(reversed[0].0.time_period(), jobs[0].0.time_period());
++
++        // The same applies to an earlier ring with no destinations at all.
++        periods.reverse();
++        periods[0].hs_dirs.clear();
++        let after_empty: Vec<_> = pending_uploads(&periods)
++            .map(PendingUpload::into_parts)
++            .collect();
++        assert_eq!(after_empty.len(), 1);
++        assert_eq!(after_empty[0].0.time_period(), jobs[0].0.time_period());
++    }
++
++    #[test]
++    fn only_dirty_destinations_get_upload_jobs_and_clean_periods_get_none() {
++        let netdir = construct_netdir();
++        let params = netdir.hs_all_time_periods();
++        let mut period = create_time_period_ctx(&params[0], vec![]);
++        period.hs_dirs = vec![
++            (RelayIds::empty(), DescriptorStatus::Clean),
++            (RelayIds::empty(), DescriptorStatus::Dirty),
++            (RelayIds::empty(), DescriptorStatus::Clean),
++            (RelayIds::empty(), DescriptorStatus::Dirty),
++        ];
++        let mut periods = vec![period];
++        let jobs: Vec<_> = pending_uploads(&periods)
++            .map(PendingUpload::into_parts)
++            .collect();
++        assert_eq!(jobs.len(), 1);
++        assert_eq!(jobs[0].1.len(), 2);
++        periods[0]
++            .hs_dirs
++            .iter_mut()
++            .for_each(|(_, status)| *status = DescriptorStatus::Clean);
++        assert_eq!(pending_uploads(&periods).count(), 0);
++    }
++
+     #[test]
+     fn upload_result_status_bootstrapping() {
+         let netdir = construct_netdir();
