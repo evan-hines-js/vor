@@ -3,10 +3,9 @@
 // program and its arguments, tested on a built-in sample, and then used for
 // every file shared with the vault's members.
 import { test, expect } from '@playwright/test';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { backend } from './backend.mjs';
+import { clients } from './backend.mjs';
 import { contractEngine } from './contract-engine.mjs';
 import { launch, createVault, vaultPage, newEntryIn, saveCopy, detail } from './ui.mjs';
 
@@ -93,25 +92,20 @@ test('with cleaning on, a file chosen for a shared vault says it is cleaned firs
 
 test('with a real client, a shared file goes as the cleaner gave it back', async ({browser}) => {
   test.setTimeout(120000);
-  const home = await mkdtemp(join(tmpdir(), 'vor-cleaner-'));
-  const outside = await mkdtemp(join(tmpdir(), 'vor-cleaner-files-'));
-  const cleaner = join(outside, 'upper');
-  await writeFile(cleaner, "#!/bin/sh\nexec tr '[:lower:]' '[:upper:]'\n");
-  await chmod(cleaner, 0o755);
-  const source = join(outside, 'photo.jpg');
-  await writeFile(source, 'a photo taken at home, lat 59.33 lon 18.06');
-  const engine = backend(home), context = await browser.newContext();
+  const run = await clients(browser, ['cleaner']);
+  const source = join(run.homes[0], 'photo.jpg');
   try {
-    const page = await launch(context, engine, {pickFile: async command => command === 'choose_file' ? source : outside});
+    await writeFile(source, 'a photo taken at home, lat 59.33 lon 18.06');
+    const page = await launch(run.contexts[0], run.engines[0], {pickFile: async command => command === 'choose_file' ? source : run.session});
     await createVault(page, 'cleaner vault password');
     await openCleaner(page);
     await dialog(page).getByRole('switch', {name: 'Clean files before sharing'}).check();
-    await dialog(page).getByLabel('Cleaner program').fill(cleaner);
-    await dialog(page).getByLabel('Arguments, one per line').fill('');
+    await dialog(page).getByLabel('Cleaner program').fill('/usr/bin/perl');
+    await dialog(page).getByLabel('Arguments, one per line').fill('-pe\ntr/a-z/A-Z/');
     await dialog(page).getByRole('button', {name: 'Test cleaner', exact: true}).click();
     await expect(dialog(page).locator('#cleaner-test')).toHaveText('It works: the cleaner removed the sample photo’s hidden details.');
     await dialog(page).getByRole('button', {name: 'Save', exact: true}).click();
-    await expect(cleanerRow(page)).toHaveText('On. upper cleans each file before it’s shared.');
+    await expect(cleanerRow(page)).toHaveText('On. perl cleans each file before it’s shared.');
     const form = await newEntryIn(page, 'Trip/Photo', 'File');
     await form.getByLabel('Title', {exact: true}).fill('Photo');
     await expect(form.locator('.attachment-cleaning')).toHaveText('Vor cleans this file’s hidden details before sharing it.');
@@ -121,8 +115,6 @@ test('with a real client, a shared file goes as the cleaner gave it back', async
     const saved = await saveCopy(page);
     expect(await readFile(saved, 'utf8')).toBe('A PHOTO TAKEN AT HOME, LAT 59.33 LON 18.06');
   } finally {
-    await context.close(); await engine.stop();
-    await rm(home, {recursive: true, force: true});
-    await rm(outside, {recursive: true, force: true});
+    await run.close();
   }
 });

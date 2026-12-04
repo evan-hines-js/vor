@@ -24,7 +24,9 @@ MINGW* | MSYS* | CYGWIN*) exe=.exe ;;
 *) exe= ;;
 esac
 
-sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
 
 # Build PACKAGE/BIN from an exported tree at $1 and copy the binary to $2.
 build_tree() {
@@ -46,7 +48,7 @@ build)
     export_tree "$repo" "$work/src"
     build_tree "$work/src" "$out" "$package" "$bin"
     rm -rf "$work"
-    (cd "$out" && shasum -a 256 "$bin$exe" > SHA256SUMS)
+    (cd "$out" && sha256 "$bin$exe" > SHA256SUMS)
     cat "$out/SHA256SUMS"
     ;;
 verify)
@@ -59,7 +61,9 @@ verify)
         rm -rf "$work/$side"
     done
     a="$work/out-first/$bin$exe" b="$work/out-second-build-at-a-longer-path/$bin$exe"
-    ha=$(sha256 "$a") hb=$(sha256 "$b")
+    ha=$(sha256 "$a")
+    hb=$(sha256 "$b")
+    ha=${ha%% *} hb=${hb%% *}
     echo "first:  $ha"
     echo "second: $hb"
     if [ "$ha" = "$hb" ]; then

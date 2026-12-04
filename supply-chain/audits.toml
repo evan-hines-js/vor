@@ -246,6 +246,19 @@ assisted delta source review, not a full-crate audit or proof of application/pla
 test success. The existing baseline exemption is retained.
 """
 
+[[audits.pin-project-lite]]
+who = "Codex (AI-assisted source review)"
+criteria = "safe-to-deploy"
+delta = "0.2.18 -> 0.2.19"
+notes = """
+Reviewed the published library and manifest delta. The projection macros reject
+project_replace with PinnedDrop, check that the destructor receiver matches the
+projected type without coercion, and check attributed destructors with a generated
+marker. The generated destructor still pins its own receiver and invokes the user's
+drop body once. The build-context dependency is test-only. The crate adds no
+runtime dependency or build script.
+"""
+
 [[audits.plist]]
 who = "Codex (AI-assisted source review)"
 criteria = "safe-to-deploy"

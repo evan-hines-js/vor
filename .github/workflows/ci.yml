@@ -14,6 +14,10 @@ env:
 
 jobs:
   rust:
+    env:
+      # The workspace links a separate executable for each integration test.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     name: Rust tests and lints (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -47,8 +51,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: rust-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: rust-${{ matrix.os }}-
+          key: rust-no-debuginfo-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-no-debuginfo-${{ matrix.os }}-
       - name: Formatting
         run: cargo fmt --all -- --check && (cd fuzz && cargo fmt --all -- --check)
       - name: Lints
@@ -64,14 +68,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Tests, including the deterministic simulations and the desktop shell
-        run: cargo test --locked --workspace --all-features --exclude vor-forensics
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
+          cargo test --locked --workspace --all-features --exclude vor-forensics
       # The Linux and Windows walls probes run in the tests above; macOS
       # applies its walls only to a signed copy, which this probe makes.
       - name: Vor's walls, signed with the app's entitlements (macOS)
         if: runner.os == 'macOS'
         run: cargo test --locked -p vor-fs --test sandbox_macos -- --ignored
       - name: Private-only build boundary
+        shell: bash
         run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
           cargo check --locked -p vor-desktop --no-default-features --features security-keys
           cargo clippy --locked -p vor-app --no-default-features --all-targets -- -D warnings
           cargo test --locked -p vor-app --no-default-features --all-targets
@@ -169,10 +178,11 @@ jobs:
       - name: The package installs the app (Linux)
         if: runner.os == 'Linux'
         run: |
-          deb=$(find "$BUNDLES" -name '*.deb' | head -n 1)
-          test -n "$deb"
-          contents=$(dpkg-deb --contents "$deb")
-          printf '%s\n' "$contents" | grep -E '\./usr/bin/[^/]+$'
+          deb=("$BUNDLES"/*.deb)
+          dpkg-deb --extract "${deb[0]}" "$RUNNER_TEMP/installed"
+          app="$RUNNER_TEMP/installed/usr/bin/vor-desktop"
+          test -x "$app"
+          cmp target/release/vor-desktop "$app"
       - name: Every installer this platform ships was built
         run: |
           case "$RUNNER_OS" in
@@ -247,7 +257,13 @@ jobs:
       - name: Dependencies
         run: npm ci --ignore-scripts && npx playwright install --with-deps chromium
       - name: Walkthroughs
-        run: npm run test:uat
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Pin all eight vaults' keys while keeping the browser and clients unprivileged.
+            sudo prlimit --pid "$$" --memlock=268435456:268435456
+          fi
+          npm run test:uat
       # The memory spec reads the renderer processes' memory, which needs
       # root with CAP_SYS_PTRACE.
       - name: Webview memory, as root (Linux)

@@ -7,8 +7,8 @@ import { createInterface } from 'node:readline';
 
 // `network: 'held'` keeps every unlocked session connecting until `connect()`.
 // `securityKey` names the software security key plugged in for the run.
-export function backend(home, topology, {network, securityKey} = {}) {
-  const child = spawn(process.env.VOR_UAT_BIN ?? resolve('target/debug/vor-uat'), [], { env: { ...process.env, VOR_UAT_HOME: home, VOR_UAT_TRANSPORT: topology ? JSON.stringify({...topology, network: network ?? 'ready'}) : undefined, VOR_UAT_SECURITY_KEY: securityKey }, stdio: ['pipe', 'pipe', 'pipe'] });
+export function backend(home, topology, {network, securityKey, session = topology?.registry} = {}) {
+  const child = spawn(process.env.VOR_UAT_BIN ?? resolve('target/debug/vor-uat'), [], { env: { ...process.env, XDG_RUNTIME_DIR: session ?? process.env.XDG_RUNTIME_DIR, VOR_UAT_HOME: home, VOR_UAT_TRANSPORT: topology ? JSON.stringify({...topology, network: network ?? 'ready'}) : undefined, VOR_UAT_SECURITY_KEY: securityKey }, stdio: ['pipe', 'pipe', 'pipe'] });
   // Diagnostics are always drained so a full pipe never stalls the engine;
   // `VOR_UAT_LOG_DIR` keeps them, one file per test home.
   if (process.env.VOR_UAT_LOG_DIR) child.stderr.pipe(createWriteStream(join(process.env.VOR_UAT_LOG_DIR, `${basename(home)}.log`), {flags: 'a'}));
@@ -35,7 +35,7 @@ export function backend(home, topology, {network, securityKey} = {}) {
     });
   };
   return {
-    connect() { child.kill('SIGUSR1'); },
+    connect() { return send('connect'); },
     invoke(request) { return send({request}); },
     page(command) { return send({page: command}); },
     person(action) { return send({person: action}); },
@@ -50,8 +50,8 @@ export function backend(home, topology, {network, securityKey} = {}) {
 
 // Every backend of one test shares a loopback registry: each hosted service
 // appears there under its address, as a published descriptor would.
-export async function topology(count) {
-  const registry = await mkdtemp(join(tmpdir(), 'vor-loopback-'));
+export async function topology(count, directory = tmpdir()) {
+  const registry = await mkdtemp(join(directory, 'vor-loopback-'));
   return Array.from({length: count}, () => ({registry}));
 }
 
@@ -63,14 +63,17 @@ export async function topology(count) {
 // registry, so no spec leaves a home behind.
 export async function clients(browser, names, options = {}) {
   const homes = await Promise.all(names.map(name => mkdtemp(join(tmpdir(), `vor-${name}-`))));
-  const routes = names.length > 1 ? await topology(names.length) : [undefined];
-  const engines = homes.map((home, i) => backend(home, routes[i], options));
+  // The confined clients share one private session directory for loopback
+  // registrations and the files their pickers exchange.
+  const session = await mkdtemp(join(tmpdir(), 'vor-session-'));
+  const routes = names.length > 1 ? await topology(names.length, session) : [undefined];
+  const engines = homes.map((home, i) => backend(home, routes[i], {...options, session}));
   const contexts = await Promise.all(homes.map(() => browser.newContext()));
   return {
-    homes, routes, engines, contexts,
+    homes, routes, engines, contexts, session,
     async restart(i, restarted = {}) {
       await engines[i].stop();
-      engines[i] = backend(homes[i], routes[i], restarted);
+      engines[i] = backend(homes[i], routes[i], {...restarted, session});
       return engines[i];
     },
     async close() {
@@ -79,7 +82,7 @@ export async function clients(browser, names, options = {}) {
       const closed = await Promise.allSettled(contexts.map(context => context.close()));
       await Promise.all(engines.map(engine => engine.stop()));
       await Promise.all(homes.map(home => rm(home, {recursive: true, force: true})));
-      if (routes[0]) await rm(routes[0].registry, {recursive: true, force: true});
+      await rm(session, {recursive: true, force: true});
       const errors = closed.filter(result => result.status === 'rejected').map(result => result.reason);
       if (errors.length) throw new AggregateError(errors, 'Could not close every browser context');
     },

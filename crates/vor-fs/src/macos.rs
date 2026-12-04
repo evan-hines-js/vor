@@ -54,7 +54,14 @@ const SINT32: isize = 3;
 const POWER_SOURCES: [&CStr; 3] = [c"AC Power", c"Battery Power", c"UPS Power"];
 
 pub(crate) fn this_computer(protection: Option<SwapProtection>) -> ThisComputer {
-    let file_vault = file_vault();
+    report(protection, file_vault(), hibernation())
+}
+
+fn report(
+    protection: Option<SwapProtection>,
+    file_vault: Option<bool>,
+    hibernation: Option<bool>,
+) -> ThisComputer {
     let summary = if file_vault == Some(true) {
         Summary::Encrypted
     } else {
@@ -65,7 +72,7 @@ pub(crate) fn this_computer(protection: Option<SwapProtection>) -> ThisComputer 
         vec![
             Finding::Protection(protection),
             Finding::FileVault(file_vault),
-            Finding::Hibernation(hibernation()),
+            Finding::Hibernation(hibernation),
         ],
     )
 }
@@ -201,16 +208,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_check_reads_file_vault_and_hibernation_from_this_mac() {
-        let computer = this_computer(None);
-        let findings = computer.findings();
-        assert!(
-            matches!(findings[1], Finding::FileVault(Some(_))),
-            "{findings:?}"
-        );
-        assert!(
-            matches!(findings[2], Finding::Hibernation(Some(_))),
-            "{findings:?}"
-        );
+    fn reports_file_vault_and_hibernation_even_when_the_mac_has_no_reading() {
+        for (file_vault, summary) in [
+            (Some(true), Summary::Encrypted),
+            (Some(false), Summary::Exposed),
+            (None, Summary::Exposed),
+        ] {
+            for hibernation in [None, Some(false), Some(true)] {
+                let computer = report(None, file_vault, hibernation);
+                assert_eq!(computer.summary(), summary);
+                assert_eq!(
+                    computer.findings(),
+                    &[
+                        Finding::Protection(None),
+                        Finding::FileVault(file_vault),
+                        Finding::Hibernation(hibernation),
+                    ]
+                );
+            }
+        }
     }
 }

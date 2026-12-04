@@ -422,6 +422,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4
 }
 .welcome .card { background: transparent; border: 0; padding: 4px 8px; }
 .welcome .card h1 { font-size: 1.5rem; }
+#connect h1 { white-space: normal; text-wrap: balance; }
 .welcome .card h1, #connect-hint, #early-note, #password-note { text-align: center; }
 .welcome .actions { justify-content: center; margin-top: 16px; }
 .welcome .actions button { min-height: max(40px, var(--control)); padding: 0 18px; font-size: 0.9375rem; }
@@ -896,6 +897,7 @@ button.setting-open::after { content: ""; position: absolute; right: 16px; top: 
   .card.version { padding: 2px 14px; }
   .version-row { grid-template-columns: minmax(4.5rem, auto) minmax(0, 1fr) auto; }
   .version-who { display: none; }
+  #computer-dialog .actions > button { min-width: 0; max-width: 100%; white-space: normal; }
   .here-there { grid-template-columns: minmax(0, 1fr); }
   .stepper { flex-direction: column; }
   .choice { flex-wrap: wrap; }

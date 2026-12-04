@@ -65,7 +65,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [features]
 default = ["networked"]
 networked = ["vor-onion/tor", "dep:vor-gossip", "dep:vor-overlay"]
-uat = ["networked", "vor-authenticator/software", "vor-onion/loopback", "tokio/fs", "tokio/signal"]
+uat = ["networked", "vor-authenticator/software", "vor-onion/loopback", "tokio/fs"]
 
 [[bin]]
 name = "vor-uat"

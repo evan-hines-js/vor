@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
 import { mkdtemp, rename, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { clients } from './backend.mjs';
 import { contractEngine, contractViolation } from './contract-engine.mjs';
@@ -11,7 +10,7 @@ const requestOf = command => JSON.parse(Buffer.from(command.request).toString('u
 
 test('private backup restores from a moved file into a fresh home and clears password on lock', async ({browser}) => {
   const run = await clients(browser, ['backup-source', 'backup-restored']);
-  const output = await mkdtemp(join(tmpdir(), 'vor-backup-uat-'));
+  const output = await mkdtemp(join(run.session, 'vor-backup-uat-'));
   const password = 'private backup password';
   try {
     const page = await launch(run.contexts[0], run.engines[0], {pickFile: async () => output});
@@ -43,7 +42,7 @@ test('private backup restores from a moved file into a fresh home and clears pas
 
 test('a protected backup requires its factor on restore and on the next unlock', async ({browser}) => {
   const run = await clients(browser, ['keyed-source', 'keyed-restored'], {securityKey: 'backup-key'});
-  const output = await mkdtemp(join(tmpdir(), 'vor-keyed-backup-'));
+  const output = await mkdtemp(join(run.session, 'vor-keyed-backup-'));
   const password = 'protected backup password';
   try {
     const page = await launch(run.contexts[0], run.engines[0], {pickFile: async () => output});

@@ -33,7 +33,7 @@ struct Topology {
     registry: PathBuf,
     network: NetworkStart,
 }
-/// `Held` keeps every unlocked session connecting until the test sends SIGUSR1.
+/// `Held` keeps every unlocked session connecting until the test sends a connect frame.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum NetworkStart {
@@ -41,17 +41,11 @@ enum NetworkStart {
     Held,
 }
 
-/// One loopback network for the whole process.
-struct Loopback {
-    network: Arc<vor_onion::Loopback>,
-    released: tokio::sync::watch::Receiver<bool>,
-    _release: Arc<tokio::sync::watch::Sender<bool>>,
-}
-
-/// The loopback launcher. Without a topology the host has no network at all:
-/// startup stays at its first step and files are shared offline.
+/// Without a topology the host has no network at all: startup stays at its
+/// first step and files are shared offline.
 struct Launcher {
-    loopback: Option<Loopback>,
+    network: Option<Arc<vor_onion::Loopback>>,
+    released: tokio::sync::watch::Receiver<bool>,
 }
 
 #[async_trait]
@@ -64,47 +58,22 @@ impl NetworkLauncher for Launcher {
         steps: &StepReporter,
     ) -> Result<Launched, NetworkFailure> {
         steps.send_replace(ConnectingStep::entering(tor));
-        let Some(loopback) = &self.loopback else {
+        let Some(network) = &self.network else {
             return std::future::pending().await;
         };
-        let mut released = loopback.released.clone();
+        let mut released = self.released.clone();
         if released.wait_for(|released| *released).await.is_err() {
             return std::future::pending().await;
         }
         Ok(Launched {
-            dial: loopback.network.clone(),
-            host: loopback.network.clone(),
+            dial: network.clone(),
+            host: network.clone(),
             relays: tokio::sync::watch::channel(vor_onion::RelayChoices::default()).1,
         })
     }
 
     /// Loopback sockets hold no key and send nothing between starts.
     fn rest(&self, _: &Path) {}
-}
-
-fn loopback(
-    runtime: &tokio::runtime::Runtime,
-    topology: Topology,
-) -> Result<Loopback, Box<dyn std::error::Error>> {
-    let network = vor_onion::Loopback::new(topology.registry);
-    let (release, released) = tokio::sync::watch::channel(true);
-    let release = Arc::new(release);
-    if let NetworkStart::Held = topology.network {
-        release.send_replace(false);
-        let mut signal =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
-        let release = release.clone();
-        runtime.spawn(async move {
-            if signal.recv().await.is_some() {
-                release.send_replace(true);
-            }
-        });
-    }
-    Ok(Loopback {
-        network,
-        released,
-        _release: release,
-    })
 }
 
 /// The software security key plugged in for this run: `VOR_UAT_SECURITY_KEY`
@@ -131,6 +100,7 @@ fn security_keys() -> Result<Arc<SoftwareKeys>, Box<dyn std::error::Error>> {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Frame {
+    Connect,
     Request(serde_json::Value),
     Page(Page),
     Person(Person),
@@ -227,6 +197,7 @@ struct ShownValue {
 
 /// A frame, decoded.
 enum Decoded {
+    Connect,
     Request(Request),
     Page(Page),
     Person(Person),
@@ -234,6 +205,7 @@ enum Decoded {
 
 fn decode(frame: &[u8]) -> Result<Decoded, String> {
     match serde_json::from_slice::<Frame>(frame).map_err(|_| "Invalid frame".to_owned())? {
+        Frame::Connect => Ok(Decoded::Connect),
         Frame::Request(request) => {
             vor_app::stdio::request(&Zeroizing::new(request.to_string().into_bytes()))
                 .map(Decoded::Request)
@@ -247,6 +219,7 @@ fn decode(frame: &[u8]) -> Result<Decoded, String> {
 /// command makes inside the app included, clears the desk and takes Vor's
 /// copy off the clipboard.
 struct Uat {
+    release: tokio::sync::watch::Sender<bool>,
     host: NativeHost,
     desk: Desk<Scripted>,
     /// What Vor last copied, while the clipboard holds it.
@@ -316,6 +289,10 @@ impl Uat {
         let run = |request: Request| self.run(request);
         let refused = |error: DeskError| error.to_string();
         match decoded {
+            Decoded::Connect => {
+                self.release.send_replace(true);
+                Ok(Answer::Done)
+            }
             Decoded::Request(request) => self
                 .run(request)
                 .map(|reply| Answer::Reply(Box::new(reply))),
@@ -406,12 +383,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Runtime::new()?;
     // Loopback adapters register their sockets with this runtime.
     let _context = runtime.enter();
-    let loopback = match std::env::var("VOR_UAT_TRANSPORT") {
-        Ok(encoded) => Some(loopback(&runtime, serde_json::from_str(&encoded)?)?),
+    let topology: Option<Topology> = match std::env::var("VOR_UAT_TRANSPORT") {
+        Ok(encoded) => Some(serde_json::from_str(&encoded)?),
         Err(std::env::VarError::NotPresent) => None,
         Err(error) => return Err(error.into()),
     };
-    let launcher = Launcher { loopback };
+    let ready = topology
+        .as_ref()
+        .is_some_and(|t| matches!(t.network, NetworkStart::Ready));
+    let (release, released) = tokio::sync::watch::channel(ready);
+    let launcher = Launcher {
+        network: topology.map(|t| vor_onion::Loopback::new(t.registry)),
+        released,
+    };
     let host = NativeHost::new(
         home,
         runtime.handle().clone(),
@@ -420,6 +404,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_authenticator(security_keys()?)?;
     let uat = Uat {
+        release,
         host,
         desk: Desk::new(Scripted::default()),
         clipboard: Mutex::new(None),

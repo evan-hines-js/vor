@@ -138,6 +138,7 @@ each with its reason in `deny.toml`:
 
 | Advisory | Crate | Why Vor is not exposed | Removal path |
 | --- | --- | --- | --- |
+| RUSTSEC-2026-0620 | curve25519-dalek 4.1.3 | The pinned stable compiler excludes the affected AVX-512 implementation. The nightly fuzz harness selects the serial backend. Both lockfiles use patched 5.1.0 for dalek 5. | Upgrade the remaining dalek 4 consumers. |
 | RUSTSEC-2023-0071 | rsa 0.9 | arti uses RSA for Tor's legacy relay identity verification and keystore parsing. Vor performs no RSA private-key operation. | rsa 0.10 in arti. |
 | RUSTSEC-2024-0429 | glib 0.18 | Linux GTK stack under Tauri; Vor never iterates GVariant strings. | Tauri moving to gtk-rs 0.20. |
 | RUSTSEC-2024-0436 / -0370 / 2026-0173 | paste, proc-macro-error, proc-macro-error2 | Unmaintained build-time proc macros (arti, Tauri glib-macros, arti getset). | Upstream replacements. |

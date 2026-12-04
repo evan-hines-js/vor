@@ -3,7 +3,8 @@
 // shows codes, the summary says plainly what was renamed and skipped, and the
 // typed password never reaches the page.
 import { test, expect } from '@playwright/test';
-import { resolve } from 'node:path';
+import { copyFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { clients } from './backend.mjs';
 import { contractViolation } from './contract-engine.mjs';
 import { launch, createHome, nativeLock, treeKey, detail, more, types, reads, looks } from './ui.mjs';
@@ -29,7 +30,9 @@ test('real client: a KeePass database moves in as folders, entries, a file and w
     person: action => engine.person(action),
   };
   try {
-    const page = await launch(context, checked, {pickFile: async command => command === 'choose_file' ? DATABASE : null});
+    const database = join(run.homes[0], 'vault.kdbx');
+    await copyFile(DATABASE, database);
+    const page = await launch(context, checked, {pickFile: async command => command === 'choose_file' ? database : null});
     await createHome(page, 'a cheerful test password');
     await more(page, 'Import from KeePass');
     const dialog = page.getByRole('dialog', {name:'moving in from KeePass'});
@@ -87,8 +90,8 @@ test('real client: a KeePass database moves in as folders, entries, a file and w
 
     const imports = sent.filter(request => request.kind === 'import_keepass');
     expect(imports).toEqual([
-      {kind:'import_keepass', vault: 'private', database: DATABASE, password: {entered: expect.any(String)}},
-      {kind:'import_keepass', vault: 'private', database: DATABASE, password: {entered: expect.any(String)}},
+      {kind:'import_keepass', vault: 'private', database, password: {entered: expect.any(String)}},
+      {kind:'import_keepass', vault: 'private', database, password: {entered: expect.any(String)}},
     ]);
     expect((await looks(page)).filter(label => label === 'KeePass password')).toHaveLength(2);
     for (const secret of [PASSWORD, 'not the password']) expect(JSON.stringify(sent)).not.toContain(secret);

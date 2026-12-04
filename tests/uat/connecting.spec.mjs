@@ -35,7 +35,7 @@ test('Sync pressed while the network is still connecting waits, then pulls by it
     // dials at once; inside the window of the join's last pull the owner
     // may refuse that dial. The owner is the only other member, so that
     // Sync then ends unreached, and the person presses Sync again.
-    memberEngine.connect();
+    await memberEngine.connect();
     await expect(member.locator('#network')).toHaveText('online ✧');
     await expect.poll(async () => {
       const directory = await memberEngine.invoke({kind:'list'});
