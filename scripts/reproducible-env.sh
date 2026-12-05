@@ -3,6 +3,10 @@
 # loads the pinned tool versions and defines functions.
 . "$repo/scripts/tool-versions.env"
 
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
 # Export the committed HEAD tree of repository $1 (never the working copy)
 # into $2.
 export_tree() {
@@ -41,6 +45,9 @@ reproducible_env() {
         # Native tools see drive-letter paths, even when invoked by Git Bash.
         # Keep the C compilation and the PDB reference deterministic too.
         export CARGO_TARGET_DIR="$(cygpath -aw "$env_src/target")"
+        # Git Bash otherwise expands /Brepro into its installation directory
+        # before the native cargo process receives these variables.
+        export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}CFLAGS;CXXFLAGS;CARGO_ENCODED_RUSTFLAGS"
         export CFLAGS="/Brepro" CXXFLAGS="/Brepro"
         # Cargo's unit-separated flags preserve spaces in Windows user paths.
         CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037' --cfg aes_armv8 --cfg polyval_armv8 \

@@ -196,7 +196,7 @@ impl HistoryChange<'_> {
     pub(crate) fn current_rows(&self) -> Result<Vec<CurrentRow>, StoreError> {
         self.keyring.ok_or(missing_key())?;
         let mut statement = self.tx.prepare(
-            "SELECT name, revision, author, present, history_kept FROM entries
+            "SELECT name, revision, author, present, history_kept FROM entries INDEXED BY entries_current
              WHERE entry = ?1 AND current = 1 ORDER BY revision",
         )?;
         statement.raw_bind_parameter(1, self.entry.as_bytes().as_slice())?;
@@ -1153,8 +1153,11 @@ pub(super) fn read_current(
     keyring: &Keyring,
     entry: EntryId,
 ) -> Result<Vec<EntryVersion>, StoreError> {
+    // The primary key already orders revisions, but using it would visit the
+    // whole history. Sort just the current revisions from their partial index.
     let mut statement = conn.prepare(&format!(
-        "{ENTRY_COLUMNS} FROM entries WHERE entry = ?1 AND current = 1 ORDER BY revision"
+        "{ENTRY_COLUMNS} FROM entries INDEXED BY entries_current
+         WHERE entry = ?1 AND current = 1 ORDER BY revision"
     ))?;
     statement.raw_bind_parameter(1, entry.as_bytes().as_slice())?;
     statement

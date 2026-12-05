@@ -31,6 +31,7 @@ tag=${1:?usage: rebuild-release.sh TAG RELEASE_DIR OUT_DIR}
 release=${2:?usage: rebuild-release.sh TAG RELEASE_DIR OUT_DIR}
 out=${3:?usage: rebuild-release.sh TAG RELEASE_DIR OUT_DIR}
 repo=$(git rev-parse --show-toplevel)
+. "$repo/scripts/reproducible-env.sh"
 release=$(cd "$release" && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -60,8 +61,8 @@ unconfirmed="$out/REBUILD-NOT-CONFIRMED.$part"
 : > "$unconfirmed"
 
 # Only files SHA256SUMS lists, each matching it, take part.
-(cd "$release" && shasum -a 256 -c --ignore-missing SHA256SUMS) || fail "a release file does not match SHA256SUMS"
-listed() { sed -n "s/^[0-9a-f]\{64\}  \*\{0,1\}//p" "$release/SHA256SUMS"; }
+(cd "$release" && sha256 -c --ignore-missing SHA256SUMS) || fail "a release file does not match SHA256SUMS"
+listed() { sed -n 's/^[0-9a-f]\{64\} [ *]//p' "$release/SHA256SUMS"; }
 line_of() { awk -v name="$1" '{ file = $2; sub(/^\*/, "", file) } file == name' "$release/SHA256SUMS"; }
 confirm() { line_of "$1" >> "$confirmed"; echo "confirmed: $1"; }
 leave() { printf '%s: %s\n' "$1" "$2" >> "$unconfirmed"; echo "not confirmed: $1: $2"; }

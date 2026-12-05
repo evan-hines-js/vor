@@ -487,13 +487,12 @@ fn a_version_ahead_of_its_parent_hides_nothing() {
     }
 }
 
-/// A long history is written and received in time linear in its length:
-/// each saved or arriving version reads only what its key's decision needs.
+/// Both peers retain every version and agree on the final head. The store's
+/// query-plan tests measure the work per edit as the history grows.
 #[test]
-fn a_long_history_is_written_and_received_without_rereading_it() {
+fn a_long_history_is_written_and_received_intact() {
     const VERSIONS: u16 = 2000;
     let mut world = world(77);
-    let started = std::time::Instant::now();
     let mut written = Vec::new();
     for index in 0..VERSIONS {
         let expected: BTreeSet<RevisionId> = written.last().copied().into_iter().collect();
@@ -520,15 +519,10 @@ fn a_long_history_is_written_and_received_without_rereading_it() {
         )
         .unwrap();
     }
-    let elapsed = started.elapsed();
     for vault in [&world.writer, &world.owner] {
         assert_eq!(current(vault, "Bank"), [written[written.len() - 1]].into());
         assert_eq!(history(vault, "Bank"), written);
     }
-    assert!(
-        elapsed < std::time::Duration::from_secs(30),
-        "{VERSIONS} versions took {elapsed:?} to write and receive"
-    );
 }
 
 /// One writer's long chain of edits on one key reaches a peer through sync

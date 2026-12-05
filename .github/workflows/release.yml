@@ -319,8 +319,10 @@ jobs:
 
       - name: Checksums
         run: |
+          repo=$(git rev-parse --show-toplevel)
+          . "$repo/scripts/reproducible-env.sh"
           cd "$OUT"
-          shasum -a 256 -- * > SHA256SUMS
+          sha256 -- * > SHA256SUMS
           cat SHA256SUMS
       - name: Build provenance attestation
         if: env.TAG == 'true'

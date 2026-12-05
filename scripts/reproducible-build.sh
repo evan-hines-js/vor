@@ -24,10 +24,6 @@ MINGW* | MSYS* | CYGWIN*) exe=.exe ;;
 *) exe= ;;
 esac
 
-sha256() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
-}
-
 # Build PACKAGE/BIN from an exported tree at $1 and copy the binary to $2.
 build_tree() {
     src=$1 out=$2 package=$3 bin=$4

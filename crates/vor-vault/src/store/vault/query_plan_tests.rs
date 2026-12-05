@@ -7,6 +7,85 @@ use vor_crypto::SealedState;
 use vor_test_fixtures::{clock_signer, group, test_master_key};
 
 #[test]
+fn writing_and_receiving_an_edit_do_bounded_work_as_history_grows() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let create = |name| {
+        let mut store =
+            EntryStore::create(&directory.path().join(name), group(1), test_master_key()).unwrap();
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        store
+            .conn
+            .progress_handler(
+                16,
+                Some(move || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        (store, steps)
+    };
+    let (mut writer, write_steps) = create("writer.db");
+    let (mut peer, merge_steps) = create("peer.db");
+    let signer = clock_signer(group(1), 1);
+    let name = EntryPath::new("Bank".into()).unwrap();
+    let mut expected = BTreeSet::new();
+    let mut baseline = [0; 2];
+    for edit in 0..=256u16 {
+        write_steps.store(0, Ordering::Relaxed);
+        merge_steps.store(0, Ordering::Relaxed);
+        let entry = writer
+            .write(
+                &signer,
+                &name,
+                vor_core::vault::EntryContent::Value(
+                    vor_core::vault::EntryValue::new(edit.to_le_bytes().to_vec()).unwrap(),
+                ),
+                &expected,
+                UnixSeconds::EPOCH,
+            )
+            .unwrap()
+            .commit()
+            .unwrap();
+        expected = [entry.revision()].into();
+        let scoped = peer
+            .this_vaults(entry.sealed(), entry.clock().authority())
+            .unwrap();
+        let (merged, change) = peer
+            .merge(
+                Ingest::Read(&entry),
+                vor_core::vault::Arrival::WhileMember,
+                scoped,
+                UnixSeconds::EPOCH,
+            )
+            .unwrap();
+        assert_eq!(merged, Merged::Stored);
+        change.commit().unwrap();
+        let work = [
+            write_steps.load(Ordering::Relaxed),
+            merge_steps.load(Ordering::Relaxed),
+        ];
+        if edit == 8 {
+            baseline = work;
+            assert!(baseline.iter().all(|&steps| steps > 0));
+        } else if edit == 256 {
+            // With 32 times the history, neither path should approach a full scan.
+            for (steps, early) in work.into_iter().zip(baseline) {
+                assert!(
+                    steps < 2 * early,
+                    "work grew from {early} to {steps} groups of 16 VM instructions"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn named_entry_lookup_seeks_without_scanning_unrelated_secrets() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = EntryStore::create(

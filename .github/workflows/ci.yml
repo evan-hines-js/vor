@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
-          cargo test --locked --workspace --all-features --exclude vor-forensics
+          cargo test --locked --workspace --all-features --exclude vor-forensics --no-fail-fast
       # The Linux and Windows walls probes run in the tests above; macOS
       # applies its walls only to a signed copy, which this probe makes.
       - name: Vor's walls, signed with the app's entitlements (macOS)
