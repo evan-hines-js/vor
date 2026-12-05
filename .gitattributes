@@ -1,0 +1,3 @@
+# Source checks and signing vectors compare exact text on every runner.
+*.rs text eol=lf
+crates/vor-crypto/tests/vectors/*.txt text eol=lf

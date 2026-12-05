@@ -235,23 +235,27 @@ mod tests {
 
     #[test]
     fn journal_decode_accepts_only_owned_temporary_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let token = "00000000000000000000000000000000";
+        let valid = directory.path().join(token);
         for path in [
-            "/tmp/report.pdf",
-            "/tmp/abc",
-            "/tmp/0000000000000000000000000000000A",
-            "/tmp/00000000000000000000000000000000.part",
-            "/tmp/00000000000000000000000000000000/../report.pdf",
-            "relative/00000000000000000000000000000000",
+            directory.path().join("report.pdf"),
+            directory.path().join("abc"),
+            directory.path().join("0000000000000000000000000000000A"),
+            directory.path().join(format!("{token}.part")),
+            valid.join("..").join("report.pdf"),
+            Path::new("relative").join(token),
         ] {
             assert!(matches!(
-                JournalPath::decode(path),
+                JournalPath::decode(path.to_str().unwrap()),
                 Err(StoreError::JournalPath)
             ));
         }
-        let path = "/tmp/00000000000000000000000000000000";
         assert_eq!(
-            JournalPath::decode(path).unwrap().as_path(),
-            Path::new(path)
+            JournalPath::decode(valid.to_str().unwrap())
+                .unwrap()
+                .as_path(),
+            valid
         );
     }
 }

@@ -302,6 +302,7 @@ fn refused_requests_name_what_was_wrong_without_echoing_any_of_it() {
     const OBFS4: &str = "obfs4 192.0.2.55:38114 316E643333645F6D79216558614D3931657A5F5F cert=YXJlIGZyZXF1ZW50bHkgZnVsbCBvZiBsaXR0bGUgbWVzc2FnZXMgeW91IGNhbiBmaW5kLg iat-mode=0";
     let home = tempfile::tempdir().unwrap();
     let missing = home.path().join(MARK);
+    let second = home.path().join("second").join(MARK);
     let mut app = Application::new(
         home.path().to_owned(),
         vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),
@@ -321,7 +322,7 @@ fn refused_requests_name_what_was_wrong_without_echoing_any_of_it() {
             "A bridge program was not found on this device. Check each program’s full path.",
         ),
         (
-            serde_json::json!({"kind": "set_bridges", "shared": 0, "bridges": OBFS4, "programs": format!("obfs4 /a/{MARK}\nobfs4 /b/{MARK}")}),
+            serde_json::json!({"kind": "set_bridges", "shared": 0, "bridges": OBFS4, "programs": format!("obfs4 {}\nobfs4 {}", missing.display(), second.display())}),
             "A transport has more than one program. Keep one line for it.",
         ),
         (
