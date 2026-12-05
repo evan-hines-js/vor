@@ -250,6 +250,7 @@ legend { padding: 0 6px; font-weight: 600; color: var(--text); }
 
 /* A choice among a few options: segments in a row, or stacked when long. */
 .choice { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; min-width: 0; }
+#security-dialog .choice { flex-wrap: wrap; }
 .choice-label { font-size: 0.8125rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .segments { display: inline-flex; min-width: 0; }
 .segment {
@@ -898,7 +899,8 @@ button.setting-open::after { content: ""; position: absolute; right: 16px; top: 
   .card.version { padding: 2px 14px; }
   .version-row { grid-template-columns: minmax(4.5rem, auto) minmax(0, 1fr) auto; }
   .version-who { display: none; }
-  #computer-dialog .actions > button { min-width: 0; max-width: 100%; white-space: normal; }
+  .entry-head h2 { font-size: 1.25rem; }
+  #offline-dialog .actions > button { min-width: 0; max-width: 100%; white-space: normal; }
   .here-there { grid-template-columns: minmax(0, 1fr); }
   .stepper { flex-direction: column; }
   .choice { flex-wrap: wrap; }

@@ -32,6 +32,13 @@ sha256() {
 build_tree() {
     src=$1 out=$2 package=$3 bin=$4
     (
+        if [ "$exe" = .exe ]; then
+            # Give MSVC, Perl, and Cargo the same native path to each clean
+            # tree. Some native build scripts embed their working directory.
+            MSYS2_ARG_CONV_EXCL="*" subst V: "$(cygpath -aw "$src")"
+            trap 'cd / && MSYS2_ARG_CONV_EXCL="*" subst V: /D' 0
+            src=/v
+        fi
         cd "$src"
         reproducible_env "$repo" "$src"
         release_build "$package" "$bin"
@@ -71,6 +78,9 @@ verify)
         rm -rf "$work"
     else
         echo "NOT reproducible: binaries kept in $work" >&2
+        if [ "$exe" = .exe ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "mismatch_directory=$(cygpath -aw "$work")" >> "$GITHUB_OUTPUT"
+        fi
         echo "sizes: $(wc -c < "$a") $(wc -c < "$b")" >&2
         echo "differing bytes: $(cmp -l "$a" "$b" | wc -l)" >&2
         if command -v diffoscope > /dev/null; then diffoscope "$a" "$b" || true; fi

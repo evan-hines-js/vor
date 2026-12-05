@@ -38,7 +38,17 @@ reproducible_env() {
     # MSVC's link.exe writes the link time into the PE header and a random
     # debug-directory GUID; /Brepro replaces both with a hash of the output.
     MINGW* | MSYS* | CYGWIN*)
-        rustflags="$rustflags -C link-arg=/Brepro"
+        # Native tools see drive-letter paths, even when invoked by Git Bash.
+        # Keep the C compilation and the PDB reference deterministic too.
+        export CARGO_TARGET_DIR="$(cygpath -aw "$env_src/target")"
+        export CFLAGS="/Brepro" CXXFLAGS="/Brepro"
+        # Cargo's unit-separated flags preserve spaces in Windows user paths.
+        CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037' --cfg aes_armv8 --cfg polyval_armv8 \
+            "--remap-path-prefix=$(cygpath -aw "$env_src")=/vor" \
+            "--remap-path-prefix=$(cygpath -aw "$cargo_home")=/cargo" \
+            "--remap-path-prefix=$(cygpath -aw "$rustup_home")=/rustup" \
+            -C strip=symbols -C link-arg=/Brepro -C link-arg=/PDBALTPATH:%_PDB%)
+        export CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS%?}
         ;;
     esac
     export RUSTFLAGS="$rustflags"
