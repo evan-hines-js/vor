@@ -11,7 +11,7 @@ const OTHER: ExtensionPurpose = vor_keys::extension_purpose!("other.v1");
 
 #[test]
 fn extension_signatures_count_only_from_current_members_for_their_purpose_and_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let provider =
         |label: &str| vor_test_fixtures::provider(1201, label, &vor_test_fixtures::clock());
     let mut owner = vor_test_fixtures::owner_vault(
@@ -112,7 +112,7 @@ impl vor_vault::extension::VaultObserver for Heard {
 
 #[test]
 fn an_observer_hears_every_stored_version_and_every_membership_change() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let provider =
         |label: &str| vor_test_fixtures::provider(1201, label, &vor_test_fixtures::clock());
     let mut owner = vor_test_fixtures::owner_vault(
@@ -219,7 +219,7 @@ impl vor_vault::extension::VaultObserver for Carries {
 /// files are those of the versions it kept.
 #[test]
 fn a_reader_keeps_only_versions_whose_files_are_those_their_content_carries() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let provider =
         |label: &str| vor_test_fixtures::provider(1203, label, &vor_test_fixtures::clock());
     let mut owner = vor_test_fixtures::owner_vault(

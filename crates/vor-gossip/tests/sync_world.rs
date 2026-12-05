@@ -308,7 +308,7 @@ struct Device {
 struct Sim {
     seed: Seed,
     runtime: tokio::runtime::Runtime,
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     network: Arc<MockNetwork>,
     devices: Vec<Device>,
     /// Each device's id, unknown for a joiner until it is admitted.
@@ -357,7 +357,7 @@ impl Sim {
             .start_paused(true)
             .build()
             .expect("a runtime");
-        let directory = tempfile::tempdir().expect("a directory");
+        let directory = vor_test_fixtures::vault_directory();
         let clocks: Vec<_> = (0..FOUNDERS).map(|_| vor_test_fixtures::clock()).collect();
         let mut vaults = vor_test_fixtures::local_group(
             directory.path(),

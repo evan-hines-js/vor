@@ -8,7 +8,7 @@ fn a_free_read_only_invitation_admits_a_reader() {
     let clock = vor_test_fixtures::clock();
     let provider = |label| vor_test_fixtures::provider(2603, label, &clock);
     let group = GroupId::from_bytes([28; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner = Vault::create(
         &dir.path().join("owner.db"),
         vor_test_fixtures::test_master_key_arc(),

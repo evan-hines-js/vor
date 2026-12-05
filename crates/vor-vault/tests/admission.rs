@@ -63,7 +63,7 @@ fn answer_join(
 }
 
 struct Group {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     id: GroupId,
     owner: Vault,
     members: Vec<Vault>,
@@ -87,7 +87,7 @@ impl Group {
 }
 
 fn vaults(seed: u8, size: usize) -> Group {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let group = GroupId::from_bytes([seed; 32]);
     let mut vaults =

@@ -63,7 +63,7 @@ struct Device {
 }
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     clock: Arc<vor_sim::Clock>,
     network: Arc<MockNetwork>,
     devices: Vec<Device>,
@@ -75,7 +75,7 @@ impl World {
     /// host, with the vault's clock following the test's.
     async fn founded(network: Arc<MockNetwork>) -> Self {
         let clock = vor_test_fixtures::clock();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let owner = vor_test_fixtures::local_group(directory.path(), group(), 1, |_, stream| {
             vor_test_fixtures::provider(SEED, &format!("owner-{stream}"), &clock)
         })

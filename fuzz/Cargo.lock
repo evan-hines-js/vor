@@ -6606,6 +6606,7 @@ dependencies = [
  "tokio",
  "vor-core",
  "vor-crypto",
+ "vor-fs",
  "vor-ids",
  "vor-keys",
  "vor-onion",

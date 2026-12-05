@@ -16,6 +16,17 @@ pub mod egress;
 pub mod entry;
 pub mod faults;
 
+pub use vor_fs::TemporaryStorageDir;
+
+/// A fresh directory suitable for placing a test vault database directly inside.
+///
+/// # Panics
+/// If the temporary volume cannot create a vault storage directory.
+#[must_use]
+pub fn vault_directory() -> TemporaryStorageDir {
+    TemporaryStorageDir::new_in(&std::env::temp_dir()).expect("temporary vault storage")
+}
+
 /// A moment for a test handshake outside every pace window: each call is
 /// one held window of a full vault, the longest hold, after the previous
 /// one, so a test that meets the same

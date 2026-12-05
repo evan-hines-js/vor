@@ -43,7 +43,7 @@ fn members(vault: &Vault) -> Vec<vor_ids::DeviceKey> {
 
 #[test]
 fn a_member_takes_the_role_of_a_lost_committer_and_membership_resumes() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults = vor_test_fixtures::vault_group(directory.path(), GROUP, 3, 9301, &clock);
     let mut follower = vaults.pop().unwrap();
@@ -91,7 +91,7 @@ fn a_member_takes_the_role_of_a_lost_committer_and_membership_resumes() {
 /// and the device takes no role.
 #[test]
 fn a_member_without_the_authority_key_takes_no_role() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults = vor_test_fixtures::vault_group(directory.path(), GROUP, 2, 9303, &clock);
     let member = vaults.pop().unwrap();
@@ -116,7 +116,7 @@ fn a_member_without_the_authority_key_takes_no_role() {
 /// operations from then on.
 #[test]
 fn a_replaced_committer_follows_its_replacement() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults = vor_test_fixtures::vault_group(directory.path(), GROUP, 2, 9302, &clock);
     let member = vaults.pop().unwrap();

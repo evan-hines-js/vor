@@ -247,13 +247,13 @@ mod tests {
         MasterKey::for_test(b"keyed store", &[3; 16]).unwrap()
     }
 
-    fn directory(root: &tempfile::TempDir) -> StorageDir {
+    fn directory(root: &vor_test_fixtures::TemporaryStorageDir) -> StorageDir {
         vor_fs::create_storage_dir_all(root.path()).unwrap()
     }
 
     #[test]
     fn snapshot_is_encrypted_consistent_and_never_overwrites() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let directory = directory(&root);
         let key = master().store_key(VAULT);
         let format = store_format!(1);
@@ -303,7 +303,7 @@ mod tests {
     /// small, and a bucket again after it grows past the floor.
     #[test]
     fn a_closed_database_is_a_bucket_of_pages() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let path = root.path().join("store");
         let conn = create(
             &directory(&root),
@@ -333,7 +333,7 @@ mod tests {
     /// it, is a bucket again once opened.
     #[test]
     fn opening_settles_a_database_left_between_buckets() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let path = root.path().join("store");
         let key = master().store_key(VAULT);
         let format = store_format!(1);
@@ -361,7 +361,7 @@ mod tests {
     /// its encrypted database stays on disk.
     #[test]
     fn every_connection_opens_with_the_one_set_of_settings() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let conn = create(
             &directory(&root),
             "store",
@@ -388,7 +388,7 @@ mod tests {
     /// migrations: an older build's store never half-works.
     #[test]
     fn a_store_made_in_another_format_is_refused_at_open() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let key = master().store_key(VAULT);
         let [made, other] = [store_format!(1), store_format!(2)];
         create(&directory(&root), "store", &key, made)
@@ -410,7 +410,7 @@ mod tests {
     /// without a key.
     #[test]
     fn a_database_opens_only_under_its_own_vault_key() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let master = master();
         let format = store_format!(1);
         create(&directory(&root), "store", &master.store_key(VAULT), format)
@@ -437,7 +437,7 @@ mod tests {
     /// missing, and making one over an existing file is refused.
     #[test]
     fn only_create_makes_a_database_and_never_over_an_existing_file() {
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let key = master().store_key(VAULT);
         let format = store_format!(1);
         assert!(open(&root.path().join("store"), &key, format).is_err());
@@ -455,7 +455,7 @@ mod tests {
     #[test]
     fn the_database_and_its_journal_are_owner_only() {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
+        let root = vor_test_fixtures::vault_directory();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let conn = create(
             &directory(&root),

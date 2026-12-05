@@ -93,7 +93,7 @@ fn settled(store: &EntryStore, revision: RevisionId) -> bool {
 /// reopening; a row whose flag disagrees with its seal is corrupt.
 #[test]
 fn the_present_flag_is_the_verified_versions_content() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let mut store = EntryStore::create(&path, group(GROUP), test_master_key()).unwrap();
     let (a, b) = (clock_signer(group(GROUP), 1), clock_signer(group(GROUP), 2));
@@ -150,7 +150,7 @@ fn the_present_flag_is_the_verified_versions_content() {
 /// against a deletion. Only a key with two current values opens them.
 #[test]
 fn a_listing_opens_only_keys_with_two_current_values() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(GROUP),
@@ -235,7 +235,7 @@ fn a_listing_opens_only_keys_with_two_current_values() {
 /// this device's own deletion, and a deletion beside a value, never is.
 #[test]
 fn a_deletion_by_another_device_is_a_notice_until_its_history_is_kept() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(GROUP),
@@ -282,7 +282,7 @@ fn a_deletion_by_another_device_is_a_notice_until_its_history_is_kept() {
 /// is kept, and the erasure holds after reopening.
 #[test]
 fn an_erased_entry_stays_erased_here_and_later_versions_still_arrive() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let mut store = EntryStore::create(&path, group(GROUP), test_master_key()).unwrap();
     let (a, b) = (clock_signer(group(GROUP), 1), clock_signer(group(GROUP), 2));
@@ -337,7 +337,7 @@ fn an_erased_entry_stays_erased_here_and_later_versions_still_arrive() {
 /// versions keep superseding what they named.
 #[test]
 fn erased_earlier_versions_keep_superseding() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(GROUP),
@@ -370,7 +370,7 @@ fn erased_earlier_versions_keep_superseding() {
 /// once, as the owner's.
 #[test]
 fn an_owner_prune_and_an_erasure_of_one_version_agree() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(GROUP),
@@ -438,7 +438,7 @@ fn an_owner_prune_and_an_erasure_of_one_version_agree() {
 /// missing a version still differs.
 #[test]
 fn an_erasure_keeps_inventory_summaries_equal() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = |name: &str| {
         EntryStore::create(
             &directory.path().join(name),
@@ -507,7 +507,7 @@ fn close(store: &mut EntryStore, name: &str, replaced: &[&EntryVersion], closed:
     }
 }
 
-fn store(directory: &tempfile::TempDir, name: &str) -> EntryStore {
+fn store(directory: &vor_test_fixtures::TemporaryStorageDir, name: &str) -> EntryStore {
     EntryStore::create(
         &directory.path().join(name),
         group(GROUP),
@@ -523,7 +523,7 @@ fn store(directory: &tempfile::TempDir, name: &str) -> EntryStore {
 /// deletion replaced.
 #[test]
 fn a_closed_deletion_leaves_and_never_comes_back() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let a = clock_signer(group(GROUP), 1);
     let first = version(&a, "k", &[], 0, value(1));
     let deleted = version(&a, "k", &[&first], 1, EntryContent::Tombstone);
@@ -550,7 +550,7 @@ fn a_closed_deletion_leaves_and_never_comes_back() {
 /// than it can prove.
 #[test]
 fn a_closing_prune_of_a_value_is_kept_off_a_reader() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let a = clock_signer(group(GROUP), 1);
     let only = version(&a, "k", &[], 0, value(1));
     let mut reader = store(&directory, "reader.db");

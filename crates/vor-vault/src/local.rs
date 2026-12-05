@@ -1056,7 +1056,7 @@ mod pending_lease_tests {
 
     #[test]
     fn mutable_join_access_checks_the_current_lifetime() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let group = GroupId::from_bytes([85; 32]);
         let key = vor_test_fixtures::test_master_key_arc();
         let clock = vor_test_fixtures::clock();

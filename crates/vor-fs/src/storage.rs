@@ -88,6 +88,45 @@ impl StorageDir {
     }
 }
 
+/// Temporary storage created with the volume's vault permissions. Its contents
+/// are removed when the owner goes out of scope.
+#[derive(Debug)]
+pub struct TemporaryStorageDir(StorageDir);
+
+impl TemporaryStorageDir {
+    /// Create an exclusively owned staging directory under an existing parent.
+    ///
+    /// # Errors
+    /// Returns random-name, directory creation, or storage verification errors.
+    pub fn new_in(parent: &Path) -> io::Result<Self> {
+        let path = parent.join(random_name()?);
+        create_dir_privately(&path)?;
+        match create_storage_dir_all(&path) {
+            Ok(directory) => Ok(Self(directory)),
+            Err(error) => {
+                let _ = std::fs::remove_dir(&path);
+                Err(error)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn storage(&self) -> &StorageDir {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for TemporaryStorageDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.path());
+    }
+}
+
 /// Create the directory `path`, which must not exist yet, as private as its
 /// file system records, inside an existing parent of any kind and any
 /// owner, such as the top of a drive, then say which kind it is, as
@@ -145,7 +184,7 @@ fn ignores_ownership(path: &Path) -> io::Result<bool> {
 /// Any probe step the file system refuses outright means it does record
 /// them, so `directory` keeps the [`PrivateDir`] rule.
 fn records_permissions(directory: &Path) -> io::Result<bool> {
-    let probe = directory.join(probe_name()?);
+    let probe = directory.join(random_name()?);
     if crate::create_private_dir(&probe).is_err() {
         return Ok(true);
     }
@@ -156,9 +195,8 @@ fn records_permissions(directory: &Path) -> io::Result<bool> {
     Ok(recorded)
 }
 
-/// A random name no other probe uses at once, which says nothing about who
-/// made it.
-fn probe_name() -> io::Result<String> {
+/// A random directory name that does not identify its creator.
+fn random_name() -> io::Result<String> {
     let mut token = [0; 16];
     getrandom::fill(&mut token).map_err(io::Error::other)?;
     Ok(format!("{:032x}", u128::from_be_bytes(token)))

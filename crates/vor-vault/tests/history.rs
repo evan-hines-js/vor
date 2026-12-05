@@ -19,7 +19,7 @@ use vor_vault::{
 };
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     writer: Vault,
     reader: Vault,
@@ -28,7 +28,7 @@ struct World {
 fn world(seed: u8) -> World {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(u64::from(seed), label, &clock);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([seed; 32]);
     let mut owner = vor_test_fixtures::owner_vault(
         &directory.path().join("owner.db"),
@@ -602,7 +602,7 @@ fn restart(owner: Vault, path: &std::path::Path, group: GroupId, label: &str) ->
 #[test]
 fn a_crash_inside_a_write_past_the_limit_leaves_the_write_undone() {
     for point in [FaultPoint::EntryInsert, FaultPoint::Generation] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = directory.path().join("owner.db");
         let group = GroupId::from_bytes([77; 32]);
         let mut owner = vor_test_fixtures::owner_vault(
@@ -704,7 +704,7 @@ fn a_crash_inside_setting_a_limit_leaves_the_setting_and_its_prunes_undone() {
         FaultPoint::EntryDelete,
         FaultPoint::Generation,
     ] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = directory.path().join("owner.db");
         let group = GroupId::from_bytes([79; 32]);
         let mut owner = vor_test_fixtures::owner_vault(

@@ -61,7 +61,7 @@ const BODY_BYTES: usize = 8 * 1024;
 const FIRST_BODY_CELL: usize = 2;
 
 struct Pair {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     a: Arc<Mutex<LocalVault>>,
     b: Arc<Mutex<LocalVault>>,
     /// How a dials, as network user 1; b hosts as network user 2.
@@ -79,7 +79,7 @@ struct Pair {
 }
 impl Pair {
     fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let key = test_master_key_arc();
         let clock = vor_test_fixtures::clock();
         let group = GroupId::from_bytes([91; 32]);

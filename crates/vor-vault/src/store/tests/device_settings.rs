@@ -37,7 +37,7 @@ impl DeviceSetting for Minutes {
 
 #[test]
 fn device_settings_persist_encrypted_and_apart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("vault.db");
     let key = MasterKey::for_test(b"correct", &[1; 16]).unwrap();
     let saved = Lines("obfs4 192.0.2.55:38114 private-bridge-fingerprint".into());

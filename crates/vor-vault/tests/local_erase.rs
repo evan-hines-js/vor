@@ -18,7 +18,7 @@ use vor_vault::{
 };
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     group: GroupId,
     owner: Vault,
     writer: Vault,
@@ -28,7 +28,7 @@ struct World {
 fn world(seed: u8) -> World {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(u64::from(seed), label, &clock);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([seed; 32]);
     let mut owner = vor_test_fixtures::owner_vault(
         &directory.path().join("owner.db"),

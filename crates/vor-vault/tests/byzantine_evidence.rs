@@ -105,7 +105,7 @@ fn refused(evidence: &Evidence, refusal: Refusal) -> u64 {
 
 #[test]
 fn refused_forgeries_are_shown_to_the_owner_and_remove_no_one() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (mut owner, writer_vault, writer) = owner_and_writer(directory.path());
     let device = writer.device_id().unwrap();
     let owner_device = owner.device_id().unwrap();
@@ -156,7 +156,7 @@ fn refused_forgeries_are_shown_to_the_owner_and_remove_no_one() {
 
 #[test]
 fn versions_at_one_write_sequence_are_a_conflict_and_only_the_cap_counts() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (mut owner, writer_vault, writer) = owner_and_writer(directory.path());
     let device = writer.device_id().unwrap();
     let cap = vor_core::vault::MAX_AUTHOR_VERSIONS;
@@ -188,7 +188,7 @@ fn versions_at_one_write_sequence_are_a_conflict_and_only_the_cap_counts() {
 
 #[test]
 fn a_removed_members_evidence_leaves_with_it() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (mut owner, writer_vault, writer) = owner_and_writer(directory.path());
     let device = writer.device_id().unwrap();
     let values: Vec<u8> =

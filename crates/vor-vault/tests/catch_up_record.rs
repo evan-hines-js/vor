@@ -9,13 +9,13 @@ use vor_vault::Vault;
 const GROUP: GroupId = GroupId::from_bytes([41; 32]);
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     members: Vec<Vault>,
 }
 
 fn world(size: usize) -> World {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut vaults = vor_test_fixtures::vault_group(
         directory.path(),
         GROUP,
@@ -69,7 +69,7 @@ fn old_onions_expire_at_the_retention_deadline_without_removing_members() {
     use std::{num::NonZeroU16, time::Duration};
     use vor_crypto::OnionRetention;
 
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults =
         vor_test_fixtures::vault_group(directory.path(), GROUP, 3, 3311, &clock).into_iter();
@@ -117,7 +117,7 @@ fn old_onions_expire_at_the_retention_deadline_without_removing_members() {
 #[test]
 fn old_onions_have_no_age_limit_by_default() {
     use std::time::Duration;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults =
         vor_test_fixtures::vault_group(directory.path(), GROUP, 3, 3312, &clock).into_iter();
@@ -147,7 +147,7 @@ fn old_onions_have_no_age_limit_by_default() {
 fn retired_onions_stay_closed_after_restart_clock_rollback_and_policy_changes() {
     use std::{num::NonZeroU16, time::Duration};
     use vor_crypto::OnionRetention;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults =
         vor_test_fixtures::vault_group(directory.path(), GROUP, 3, 3316, &clock).into_iter();
@@ -251,7 +251,7 @@ fn only_the_owner_changes_retention_and_members_receive_the_authenticated_settin
 fn changing_policy_while_offline_does_not_revive_an_elapsed_route() {
     use std::{num::NonZeroU16, time::Duration};
     use vor_crypto::OnionRetention;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults =
         vor_test_fixtures::vault_group(directory.path(), GROUP, 3, 3317, &clock).into_iter();

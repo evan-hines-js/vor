@@ -43,7 +43,7 @@ impl Draws {
 /// The owner, the server and the relays between them, all at the owner's
 /// epoch, every member in a home of its own that derives no authority key.
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     clock: std::sync::Arc<vor_sim::Clock>,
     seed: u64,
     vaults: Vec<Vault>,
@@ -52,7 +52,7 @@ struct World {
 
 impl World {
     fn new(seed: u64, relays: usize) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let vaults =
             vor_test_fixtures::vault_group(directory.path(), GROUP, 2 + relays, seed, &clock);
@@ -515,7 +515,7 @@ fn the_committer_role_moves_to_a_server_and_back() {
 /// server admitted at the mailbox's level, then `relays` readers and
 /// writers, every one at the owner's epoch.
 fn mailbox_world(seed: u64, relays: usize) -> World {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut owner = vor_test_fixtures::owner_vault(
         &directory.path().join("0.db"),
@@ -698,7 +698,7 @@ fn a_mailbox_committers_asks_prune_what_the_owner_already_erased() {
     for seed in [5601, 5602, 5603] {
         let clock = vor_test_fixtures::clock();
         let provider = |label: &str| vor_test_fixtures::provider(seed, label, &clock);
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut owner = vor_test_fixtures::owner_vault(
             &directory.path().join("owner.db"),
             GROUP,

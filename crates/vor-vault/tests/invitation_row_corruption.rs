@@ -30,7 +30,7 @@ fn corrupt_secret(error: &VaultError) {
 
 #[test]
 fn admission_checks_the_stored_invitation_expiry_against_its_secret() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let mut owner = owner(&path, 8043);
     let invitation = owner
@@ -57,7 +57,7 @@ fn admission_checks_the_stored_invitation_expiry_against_its_secret() {
 
 #[test]
 fn invitation_listing_checks_the_owner_of_its_secret() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let mut owner = owner(&path, 8045);
     owner

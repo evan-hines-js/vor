@@ -25,7 +25,7 @@ fn lock_failure_is_plain_and_keeps_the_io_cause() {
 
 #[test]
 fn second_unlock_fails_until_first_engine_is_locked() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let home = Homes::for_test(root.path().join(".vor"));
     let password = &vor_keys::Password::new("correct horse battery staple".into()).unwrap();
     let mut first = home
@@ -75,7 +75,7 @@ fn second_unlock_fails_until_first_engine_is_locked() {
 
 #[test]
 fn engine_open_is_exclusive_while_another_engine_holds_the_vault() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let path = root.path().join("engine.db");
     let key = vor_test_fixtures::test_master_key_arc();
     let group = vor_ids::GroupId::from_bytes([0x13; 32]);

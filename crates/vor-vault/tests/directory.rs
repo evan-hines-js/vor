@@ -7,7 +7,7 @@ use vor_vault::{
 
 #[test]
 fn directory_preserves_all_choices_without_returning_values() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let provider = vor_test_fixtures::provider(1001, "directory", &vor_test_fixtures::clock());
     let identity = vor_test_fixtures::identity(GroupId::from_bytes([32; 32]), provider);
     let mut vault = Vault::create(

@@ -31,7 +31,7 @@ fn vault_objects(directory: &std::path::Path, seed: u8) -> VaultObjects {
 
 #[test]
 fn encrypted_objects_publish_resume_and_refuse_replacement() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     roundtrip(&vault_objects(directory.path(), 70));
     roundtrip(&memory::Memory::default());
 }
@@ -81,7 +81,7 @@ fn roundtrip(store: &dyn ObjectStore) {
 
 #[test]
 fn abandoned_staging_is_removed_and_truncation_cannot_add_bytes() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = vault_objects(directory.path(), 74);
     drop(store.stage(StageId::from_bytes([4; 16])).unwrap());
     drop(store.stage(StageId::from_bytes([4; 16])).unwrap());
@@ -104,7 +104,7 @@ fn imports_and_recovery_use_the_injected_object_backend() {
         payload::FileName,
         store::{Import, StoreGate},
     };
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let home = vor_test_fixtures::extension_home(directory.path(), 71);
     let objects = Arc::new(memory::Memory::default());
     let devices = common::devices(1);
@@ -170,8 +170,8 @@ async fn serving_and_receiving_use_memory_objects_without_payload_files() {
     let sharer = devices[0].id();
     let members = devices.iter().map(common::Device::id).collect();
     let members_vault = common::Roster::new(&members);
-    let sender_home = tempfile::tempdir().unwrap();
-    let receiver_home = tempfile::tempdir().unwrap();
+    let sender_home = vor_test_fixtures::vault_directory();
+    let receiver_home = vor_test_fixtures::vault_directory();
     let sender_metadata = vor_test_fixtures::extension_home(sender_home.path(), 72);
     let receiver_metadata = vor_test_fixtures::extension_home(receiver_home.path(), 73);
     let sent = Arc::new(memory::Memory::default());
@@ -317,7 +317,7 @@ impl Faults for Removals {
 /// next removal finishes.
 #[test]
 fn removing_a_large_copy_deletes_in_batches() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let home = vor_test_fixtures::extension_home(directory.path(), 75);
     let disk = Arc::new(FaultDisk::new(Removals {
         fail: Some(1),
@@ -360,7 +360,7 @@ fn removing_a_large_copy_deletes_in_batches() {
 /// there.
 #[test]
 fn a_crash_between_batches_resumes_from_the_last_commit() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let home = vor_test_fixtures::extension_home(directory.path(), 76);
     let key = FileKey::from_bytes([6; 32]);
     let count = BATCH_RECORDS + 3;
@@ -413,7 +413,7 @@ fn a_home_keeps_file_records_inside_its_vault_database() {
         payload::FileName,
         store::{Import, StoreGate},
     };
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let home = vor_test_fixtures::extension_home(directory.path(), 77);
     let devices = common::devices(1);
     let device = devices[0].id();
@@ -463,7 +463,10 @@ fn each_vaults_records_live_only_in_that_vaults_database() {
         payload::FileName,
         store::{Import, StoreGate},
     };
-    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (one, other) = (
+        vor_test_fixtures::vault_directory(),
+        vor_test_fixtures::vault_directory(),
+    );
     let (home, other_home) = (
         vor_test_fixtures::extension_home(one.path(), 78),
         vor_test_fixtures::extension_home(other.path(), 79),

@@ -8,7 +8,7 @@ use vor_vault::Vault;
 /// Sync is refused across a restart.
 #[test]
 fn a_removed_member_meets_no_one_and_receives_nothing_after_its_removal() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let key = test_master_key_arc();
     let id = group(95);
     let mut vaults =

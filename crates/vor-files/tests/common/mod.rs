@@ -17,7 +17,7 @@ pub fn sharer() -> DeviceKey {
 }
 
 pub struct Device {
-    _home: std::sync::Arc<tempfile::TempDir>,
+    _home: std::sync::Arc<vor_test_fixtures::TemporaryStorageDir>,
     pub vault: Vault,
 }
 
@@ -32,12 +32,18 @@ impl Device {
 
 /// `n` devices that are all members of `GROUP`.
 pub fn devices(n: usize) -> Vec<Device> {
-    devices_in(&std::sync::Arc::new(tempfile::tempdir().unwrap()), n)
+    devices_in(
+        &std::sync::Arc::new(vor_test_fixtures::vault_directory()),
+        n,
+    )
 }
 
 /// `n` devices that are all members of `GROUP`, the vault of the device at
 /// `index` stored at `home/{index}.db`.
-pub fn devices_in(home: &std::sync::Arc<tempfile::TempDir>, n: usize) -> Vec<Device> {
+pub fn devices_in(
+    home: &std::sync::Arc<vor_test_fixtures::TemporaryStorageDir>,
+    n: usize,
+) -> Vec<Device> {
     vor_test_fixtures::vault_group(home.path(), GROUP, n, 3309, &vor_test_fixtures::clock())
         .into_iter()
         .map(|vault| Device {

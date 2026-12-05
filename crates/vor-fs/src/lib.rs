@@ -43,6 +43,7 @@ pub use origin::{mark_from_elsewhere, OriginMark};
 pub use replace::{no_checkpoint, Checkpoint, ReplaceError, Replacement, Staged};
 pub use storage::{
     create_new_storage_dir, create_storage_dir_all, RemovableDir, StorageDir, StorageKind,
+    TemporaryStorageDir,
 };
 #[cfg(feature = "test-utils")]
 pub use {

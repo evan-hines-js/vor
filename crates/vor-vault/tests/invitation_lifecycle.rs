@@ -26,14 +26,14 @@ const BOUND_LIFETIME: Duration = vor_vault::pairing::BOUND_INVITATION_LIFETIME;
 const GROUP: GroupId = GroupId::from_bytes([37; 32]);
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     fault: rusqlite::Connection,
     clock: Arc<Clock>,
 }
 
 fn world(seed: u64) -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let path = dir.path().join("owner.db");
     let owner = vor_test_fixtures::owner_vault(

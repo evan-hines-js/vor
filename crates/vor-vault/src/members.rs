@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_commit_records_who_must_catch_up_and_retains_exactly_the_needed_epochs() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let provider = |label: &str| vor_test_fixtures::provider(3310, label, &clock);
         let mut owner = Vault::create(

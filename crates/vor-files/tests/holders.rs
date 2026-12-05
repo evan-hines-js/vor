@@ -168,7 +168,7 @@ impl Holder {
 /// downloads, the mailbox, a member that may help share, and a member that
 /// only reads, each hosting its file port on its own node.
 struct World {
-    home: tempfile::TempDir,
+    home: vor_test_fixtures::TemporaryStorageDir,
     network: Arc<MockNetwork>,
     devices: Vec<Holder>,
     stop: CancellationToken,
@@ -182,7 +182,7 @@ fn provider(label: &str) -> vor_crypto::Provider {
 
 impl World {
     fn new() -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let mut owner =
             vor_test_fixtures::owner_vault(&home.path().join("0.db"), GROUP, provider("sharer"));
         let mut vaults = vec![];

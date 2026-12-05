@@ -16,7 +16,7 @@ use vor_vault::{
 };
 
 struct Devices {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     key: Arc<vor_keys::MasterKey>,
     providers: Vec<Provider>,
     vaults: Vec<Vault>,
@@ -36,7 +36,7 @@ impl Devices {
         let providers: Vec<_> = (0..count)
             .map(|i| vor_test_fixtures::provider(seed.0, &format!("device-{i}"), &clock))
             .collect();
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let key = vor_test_fixtures::test_master_key_arc();
         let path = |i: usize| directory.path().join(format!("{i}.db"));
         let mut owner = vor_test_fixtures::owner_vault(&path(0), id, providers[0].fresh_storage());

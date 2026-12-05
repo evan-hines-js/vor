@@ -79,7 +79,7 @@ fn grant_admits_only_its_own_attempt(
 
 #[test]
 fn restart_and_failed_install_retain_the_exact_request_and_joining_identity() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([61; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = Vault::create(
@@ -182,7 +182,7 @@ fn restart_and_failed_install_retain_the_exact_request_and_joining_identity() {
 #[test]
 fn a_grant_is_redelivered_until_the_bound_lifetime() {
     use vor_crypto::pairing::SignedAccessRequest;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
     let make = |label: &str| vor_test_fixtures::provider(1901, label, &clock);
@@ -317,7 +317,7 @@ fn a_joining_device_sees_its_invitation_end_by_its_own_clock() {
     use std::time::Duration;
     use vor_crypto::pairing::INVITATION_LIFETIME_SECONDS;
     use vor_vault::local::PollPlan;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let make = |label: &str| vor_test_fixtures::provider(1951, label, &clock);
     let group = GroupId::from_bytes([95; 32]);

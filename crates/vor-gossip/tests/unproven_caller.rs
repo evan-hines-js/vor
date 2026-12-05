@@ -18,7 +18,7 @@ use vor_vault::{local::LocalVault, plan::Served};
 
 #[tokio::test(start_paused = true)]
 async fn a_caller_dripping_its_first_message_loses_its_slot_after_one_window() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let vault = Arc::new(Mutex::new(
         LocalVault::create(
             &directory.path().join("v.db"),
@@ -70,7 +70,7 @@ async fn a_caller_dripping_its_first_message_loses_its_slot_after_one_window() {
 /// either: the request gets one window.
 #[tokio::test(start_paused = true)]
 async fn a_joiner_dripping_its_access_request_loses_its_slot_after_one_window() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let key = test_master_key_arc();
     let mut owner = LocalVault::create(
         &directory.path().join("owner.db"),

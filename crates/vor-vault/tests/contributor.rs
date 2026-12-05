@@ -19,7 +19,7 @@ use vor_vault::{
 const GROUP: GroupId = GroupId::from_bytes([47; 32]);
 
 struct World {
-    dir: tempfile::TempDir,
+    dir: vor_test_fixtures::TemporaryStorageDir,
     key: std::sync::Arc<vor_keys::MasterKey>,
     owner: Vault,
     writer: Vault,
@@ -32,7 +32,7 @@ fn world(seed: u64) -> World {
     let provider = |label: &str| vor_test_fixtures::provider(seed, label, &clock);
     let group = GROUP;
     let key = vor_test_fixtures::test_master_key_arc();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));
     let mut join = |access, name: &str| {

@@ -19,7 +19,7 @@ use vor_ids::DeviceKey;
 
 /// A file `from` imported to share.
 fn descriptor(from: DeviceKey) -> UnboundDescriptor {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let gate = StoreGate::open(
         &vor_test_fixtures::extension_home(home.path(), 1),
         from,
@@ -176,7 +176,7 @@ fn a_removed_sharers_file_stays_with_its_removed_sharer() {
         .next()
         .unwrap();
     assert_eq!(access.reveal(adopted).unwrap().author(), removed);
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let ids: std::collections::BTreeSet<_> = [members[0].id(), members[1].id()].into();
     let agent = vor_files::agent::FileAgent::open(
         &vor_test_fixtures::extension_home(home.path(), 3),

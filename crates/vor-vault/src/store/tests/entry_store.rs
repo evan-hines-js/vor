@@ -9,7 +9,7 @@ use vor_test_fixtures::{group, test_master_key};
 
 #[test]
 fn offline_entries_survive_restart_and_stale_writes_fail() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let revision: RevisionId;
     {
@@ -73,7 +73,7 @@ fn offline_entries_survive_restart_and_stale_writes_fail() {
 
 #[test]
 fn failed_entry_write_does_not_delete_the_previous_value() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let id = group(2);
     let mut store = EntryStore::create(&path, id, test_master_key()).unwrap();
@@ -107,7 +107,7 @@ fn failed_entry_write_does_not_delete_the_previous_value() {
 
 #[test]
 fn membership_and_commit_archive_roll_back_together() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let id = group(3);
     let mut store = EntryStore::create(&path, id, test_master_key()).unwrap();
@@ -160,7 +160,7 @@ fn membership_and_commit_archive_roll_back_together() {
 
 #[test]
 fn membership_archive_rejects_foreign_writes_and_misindexed_reads() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let id = group(4);
     let mut store = EntryStore::create(&path, id, test_master_key()).unwrap();

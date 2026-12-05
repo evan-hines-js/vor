@@ -78,7 +78,7 @@ fn new_home(homes: &Homes, password: &str) -> Home {
 #[test]
 fn approval_proofs_belong_to_one_open_home_and_do_not_survive_reopening() {
     use vor_vault::approve::{Ask, Presence};
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join("owner"));
     let others = Homes::for_test(root.path().join("other"));
     let mut home = new_home(&homes, "owner password");
@@ -128,7 +128,7 @@ fn approval_proofs_belong_to_one_open_home_and_do_not_survive_reopening() {
 /// the person adds a shared vault when they first share or join.
 #[test]
 fn a_new_home_holds_its_private_vault_and_no_shared_vault() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let home = new_home(&homes, "home password");
     assert!(!home.has_shared());
@@ -145,7 +145,7 @@ fn a_new_home_holds_its_private_vault_and_no_shared_vault() {
 /// the shared vault opens under its independently generated, wrapped key.
 #[test]
 fn one_password_opens_the_private_and_the_shared_vault() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "home password");
     let mut private = home.open_private(provider("private")).unwrap();
@@ -176,7 +176,7 @@ fn one_password_opens_the_private_and_the_shared_vault() {
 /// The shared vault uses a separate key: its key cannot open the private store.
 #[test]
 fn the_shared_vault_is_not_keyed_by_the_private_root() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "home password");
     let private = home.open_private(provider("private")).unwrap();
@@ -206,7 +206,7 @@ fn the_shared_vault_is_not_keyed_by_the_private_root() {
 /// with its own database and state folder, and refuses one past its bound.
 #[test]
 fn a_home_holds_up_to_its_bound_of_shared_vaults() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "home password");
     let (first, mut one) = home.create_shared(provider("first"), |_| Ok(())).unwrap();
@@ -261,7 +261,7 @@ fn a_home_holds_up_to_its_bound_of_shared_vaults() {
 /// was left.
 #[test]
 fn an_interrupted_start_leaves_no_shared_vault_and_a_new_start_replaces_it() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "home password");
     let refused = home.create_shared(provider("refused"), |_| {
@@ -288,7 +288,7 @@ fn an_interrupted_start_leaves_no_shared_vault_and_a_new_start_replaces_it() {
 /// to close.
 #[test]
 fn a_home_opens_in_one_place_at_a_time() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let home = new_home(&homes, "home password");
     assert!(matches!(
@@ -316,7 +316,7 @@ fn a_homes_settings_outlive_a_lock() {
             Ok(Self(u16::from_le_bytes(bytes.try_into()?)))
         }
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "home password");
     assert_eq!(home.setting::<Minutes>().unwrap(), None);
@@ -332,7 +332,7 @@ fn a_homes_settings_outlive_a_lock() {
 /// removable, and leaves nothing on this computer.
 #[test]
 fn a_home_on_a_stick_keeps_both_vaults_there() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let vor = dir.path().join("home/.vor");
     let stick = dir.path().join("Volumes/STICK");
     std::fs::create_dir_all(&stick).unwrap();
@@ -411,7 +411,7 @@ fn assert_failed_recovery_preserves_home(
 
 #[test]
 fn shared_recovery_is_empty_freshly_keyed_and_does_not_touch_private_data() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(directory.path().join("homes"));
     let password = vor_keys::Password::new("restore home test".into()).unwrap();
     let mut home = homes
@@ -507,7 +507,7 @@ fn shared_recovery_is_empty_freshly_keyed_and_does_not_touch_private_data() {
 fn retained_recovery_round_trips_without_opening_shared_data() {
     use std::io::Cursor;
     use vor_vault::backup::{Part, Restore, Verified};
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let password = pw("offline recovery");
     let mut home = homes
@@ -634,7 +634,7 @@ fn assert_no_shared_database(home: &Home) {
 
 #[test]
 fn forgetting_one_shared_vault_frees_its_slot_and_preserves_the_rest_after_restart() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "forget one");
     let mut private = home.open_private(provider("private")).unwrap();
@@ -693,7 +693,7 @@ fn forgetting_one_shared_vault_frees_its_slot_and_preserves_the_rest_after_resta
 
 #[test]
 fn forgetting_a_shared_vault_refuses_while_its_engine_is_still_open() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "busy vault");
     let (slot, vault) = home.create_shared(provider("shared"), |_| Ok(())).unwrap();
@@ -711,7 +711,7 @@ fn forgetting_a_shared_vault_refuses_while_its_engine_is_still_open() {
 
 #[test]
 fn adoption_identities_survive_restart_and_never_repeat_when_the_group_returns() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join(".vor"));
     let mut home = new_home(&homes, "returning group");
     let mut retired = Vec::new();
@@ -840,7 +840,7 @@ fn carried_prune_review_survives_restart_and_forgetting_clears_receipts() {
             Ok(Self(bytes.to_vec()))
         }
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let homes = Homes::for_test(root.path().join("home"));
     let password = pw("offline approval");
     let clock = vor_test_fixtures::clock();

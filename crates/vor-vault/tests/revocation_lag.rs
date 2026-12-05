@@ -32,7 +32,7 @@ fn lag(vault: &Vault) -> Vec<RevocationLag> {
 #[test]
 fn every_member_sees_a_device_behind_a_removal_until_it_catches_up() {
     for seed in [7101, 7102] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let mut vaults = vor_test_fixtures::vault_group(directory.path(), GROUP, 4, seed, &clock);
         assert!(clock.advance(Duration::from_hours(24)));

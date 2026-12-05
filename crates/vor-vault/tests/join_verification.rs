@@ -20,14 +20,14 @@ fn provider(label: &str) -> vor_crypto::Provider {
 }
 
 struct World {
-    dir: tempfile::TempDir,
+    dir: vor_test_fixtures::TemporaryStorageDir,
     group: GroupId,
     owner: Vault,
 }
 
 impl World {
     fn new(group: u8) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let group = GroupId::from_bytes([group; 32]);
         let owner =
             vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));

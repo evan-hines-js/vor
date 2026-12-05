@@ -25,7 +25,7 @@ fn rejection(vault: &Vault, request: RemovalId) -> RejectionReason {
 }
 
 struct World {
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     key: Arc<MasterKey>,
     id: GroupId,
     paths: Vec<PathBuf>,
@@ -40,7 +40,7 @@ const TARGET: usize = 2;
 
 impl World {
     fn new(seed: u8) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let key = test_master_key_arc();
         let id = group(seed);
         let vaults = vault_group(

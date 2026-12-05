@@ -41,7 +41,7 @@ enum Poison {
 }
 
 fn attack(poison: Poison) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("owner.db");
     let group = GroupId::from_bytes([83; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -171,7 +171,7 @@ fn secret_revisions(vault: &Vault) -> std::collections::BTreeSet<vor_core::vault
 
 #[test]
 fn a_resolution_is_atomic_and_resent_history_cannot_undo_it() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("owner.db");
     let group = GroupId::from_bytes([84; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -283,7 +283,7 @@ fn valid_signatures_under_a_foreign_authority_do_not_authorize_clock_claims() {
     let group = GroupId::from_bytes([85; 32]);
     let provider =
         |label: &str| vor_test_fixtures::provider(8203, label, &vor_test_fixtures::clock());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner = vor_test_fixtures::owner_vault(
         &dir.path().join("owner.db"),
         group,
@@ -334,7 +334,7 @@ fn valid_signatures_under_a_foreign_authority_do_not_authorize_clock_claims() {
 fn colluding_writers_cannot_freeze_a_key() {
     use std::collections::BTreeSet;
     use vor_core::version::WriteSequence;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([96; 32]);
     let provider =
         |label: &str| vor_test_fixtures::provider(8203, label, &vor_test_fixtures::clock());

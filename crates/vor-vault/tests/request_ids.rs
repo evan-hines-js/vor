@@ -13,7 +13,7 @@ fn a_member_cannot_take_a_joiners_request_id() {
     let clock = vor_test_fixtures::clock();
     let provider = |label| vor_test_fixtures::provider(1515, label, &clock);
     let group = GroupId::from_bytes([22; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));
     let (mut member, malicious) = vor_test_fixtures::joined_with_session(

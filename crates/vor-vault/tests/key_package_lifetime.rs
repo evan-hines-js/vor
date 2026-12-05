@@ -15,7 +15,7 @@ const DAY: u64 = 24 * HOUR;
 /// `skew` moves the member's clock after it joins and before the authority
 /// admits a joiner whose clock runs an hour fast.
 fn member_applies_admission(skew: impl FnOnce(&Clock)) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let group = GroupId::from_bytes([61; 32]);
     let owner_clock = Arc::new(Clock::new(vor_core::UnixSeconds::new(BASE).unwrap()));

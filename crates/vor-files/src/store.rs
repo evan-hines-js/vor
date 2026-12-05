@@ -1929,7 +1929,7 @@ mod tests {
 
     #[test]
     fn an_older_copy_schema_is_refused_before_recovery() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let home = vor_test_fixtures::extension_home(directory.path(), 21);
         let old = home
             .open(ExtensionTables::new(
@@ -1982,7 +1982,7 @@ mod tests {
     /// is refused.
     #[test]
     fn a_held_copy_without_its_records_is_forgotten_and_an_own_file_is_never_held() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let home = vor_test_fixtures::extension_home(dir.path(), 33);
         let mut store = ShareStore::open(&home, system()).unwrap();
         let size = FileSize::new(3).unwrap();
@@ -2020,7 +2020,7 @@ mod tests {
     fn backup_requires_complete_imports_but_allows_unstarted_incoming_copies() {
         use crate::backup::Check;
         let cancel = Cancel::default();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let home = vor_test_fixtures::extension_home(dir.path(), 31);
         let mut store = ShareStore::open(&home, system()).unwrap();
         let facts = FileFacts::new(
@@ -2166,7 +2166,7 @@ mod tests {
 
     #[test]
     fn a_canceled_download_leaves_no_partial_key_or_records_and_a_stored_one_stays() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let home = vor_test_fixtures::extension_home(dir.path(), 41);
         let mut store = ShareStore::open(&home, system()).unwrap();
         let (canceled, partial) = begun(&mut store, 1);
@@ -2212,7 +2212,7 @@ mod tests {
 
     #[test]
     fn records_a_discard_left_behind_go_at_the_next_opening() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let home = vor_test_fixtures::extension_home(dir.path(), 42);
         let mut store = ShareStore::open(&home, system()).unwrap();
         let (_, partial) = begun(&mut store, 3);
@@ -2233,7 +2233,7 @@ mod tests {
     /// export cleanup lives in the vault's local encrypted database.
     #[test]
     fn portable_file_state_and_local_cleanup_are_separate() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let home = vor_test_fixtures::extension_home(dir.path(), 1);
         drop(ShareStore::open(&home, system()).unwrap());
         let conn = home.raw_for_test().unwrap();

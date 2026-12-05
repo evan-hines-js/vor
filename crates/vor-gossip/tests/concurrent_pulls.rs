@@ -13,14 +13,14 @@ use vor_test_fixtures::{connect, pipe, RevealAllForTest};
 use vor_vault::local::LocalVault;
 
 struct Trio {
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     vaults: Vec<Arc<Mutex<LocalVault>>>,
     owner: vor_ids::DeviceKey,
 }
 
 impl Trio {
     fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut vaults = vor_test_fixtures::local_group(
             directory.path(),
             GroupId::from_bytes([93; 32]),

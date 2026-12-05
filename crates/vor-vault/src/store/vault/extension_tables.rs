@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn no_vault_table_or_index_carries_the_extension_prefix() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = EntryStore::create(
             &directory.path().join(crate::layout::shared_database(
                 crate::home::SharedSlot::FIRST,

@@ -8,7 +8,7 @@ use vor_vault::{extension::MemberTagRefusal, Vault};
 const GROUP: GroupId = GroupId::from_bytes([61; 32]);
 const PURPOSE: vor_keys::ExtensionPurpose = vor_keys::extension_purpose!("member-tag.v1");
 
-fn group(home: &tempfile::TempDir, n: usize) -> Vec<Vault> {
+fn group(home: &vor_test_fixtures::TemporaryStorageDir, n: usize) -> Vec<Vault> {
     vor_test_fixtures::vault_group(home.path(), GROUP, n, 6101, &vor_test_fixtures::clock())
 }
 
@@ -27,7 +27,7 @@ fn verify(holder: &Vault, author: &Vault, message: &[u8]) -> Result<(), MemberTa
 
 #[test]
 fn every_member_of_a_generation_makes_tags_the_others_accept_for_that_message_only() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let vaults = group(&home, 3);
     for holder in &vaults {
         for author in &vaults {
@@ -50,7 +50,7 @@ fn every_member_of_a_generation_makes_tags_the_others_accept_for_that_message_on
 
 #[test]
 fn a_removed_device_cannot_make_a_tag_after_its_removal() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let mut vaults = group(&home, 3);
     let removed = vaults[2].device_id().unwrap();
     vor_test_fixtures::remove(&mut vaults[0], removed);
@@ -71,7 +71,7 @@ fn a_removed_device_cannot_make_a_tag_after_its_removal() {
 
 #[test]
 fn a_lagging_holder_refuses_a_current_tag() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let mut vaults = group(&home, 3);
     let removed = vaults[2].device_id().unwrap();
     vor_test_fixtures::remove(&mut vaults[0], removed);
@@ -83,7 +83,7 @@ fn a_lagging_holder_refuses_a_current_tag() {
 
 #[test]
 fn a_join_keeps_tags_valid_and_the_joiner_tags_with_the_carried_generation() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let mut vaults = group(&home, 2);
     let (generation, tag) = vaults[1]
         .access()

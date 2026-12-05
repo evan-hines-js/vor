@@ -50,7 +50,7 @@ fn every_member_shares_the_epoch_secrets() {
 
 #[test]
 fn a_vault_group_admits_every_member_through_its_invitation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults = vor_test_fixtures::vault_group(
         dir.path(),

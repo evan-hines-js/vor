@@ -523,7 +523,7 @@ mod tests {
     /// its address is reachable yet.
     #[test]
     fn the_owner_sees_each_open_invitation() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut owner = vor_test_fixtures::owner_vault(
             &directory.path().join("owner.db"),
             vor_ids::GroupId::from_bytes([62; 32]),
@@ -558,7 +558,7 @@ mod tests {
     /// tell when its device is online.
     #[test]
     fn every_member_sees_who_has_not_caught_up_with_a_removal() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         // Every member proves the owner's epoch before the removal.
         let mut vaults = vor_test_fixtures::vault_group(
             directory.path(),
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn a_join_from_a_removed_device_waits_marked_returning() {
         use vor_vault::DeviceSetting;
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let group = vor_ids::GroupId::from_bytes([63; 32]);
         let mut vaults =

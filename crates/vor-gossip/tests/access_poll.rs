@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 #[tokio::test(start_paused = true)]
 async fn a_stall_and_a_lost_reply_reuse_one_durable_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -118,7 +118,7 @@ async fn a_stall_and_a_lost_reply_reuse_one_durable_request() {
 #[tokio::test(start_paused = true)]
 async fn an_access_exchange_is_one_frame_each_way() {
     for (seed, cut) in [(41, false), (44, true)] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let key = vor_test_fixtures::test_master_key_arc();
         let mut owner = LocalVault::create(
             &dir.path().join("owner.db"),
@@ -245,7 +245,7 @@ fn hosting(network: &Arc<MockNetwork>, owner: &LocalVault) -> Arc<ServiceSet> {
 
 #[tokio::test(start_paused = true)]
 async fn locking_and_reopening_invalidates_an_in_flight_join_poll() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -311,7 +311,7 @@ async fn locking_and_reopening_invalidates_an_in_flight_join_poll() {
 #[tokio::test(start_paused = true)]
 async fn invitation_proof_survives_lock_and_uses_the_same_access_transport() {
     use vor_crypto::pairing::JoinAttempt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let network = MockNetwork::new();
     let mut owner = LocalVault::create(
@@ -386,7 +386,7 @@ async fn invitation_proof_survives_lock_and_uses_the_same_access_transport() {
 #[tokio::test(start_paused = true)]
 async fn inbound_request_cannot_cross_a_lock_and_reopen() {
     use vor_gossip::{serve, vault::ExchangeError, ServeError};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -482,7 +482,7 @@ async fn inbound_request_cannot_cross_a_lock_and_reopen() {
 #[tokio::test(start_paused = true)]
 async fn scheduled_scan_survives_restart_and_does_not_dial_early() {
     use vor_crypto::pairing::{DispatchWindow, JoinAttempt};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -568,7 +568,7 @@ async fn scheduled_scan_survives_restart_and_does_not_dial_early() {
 #[tokio::test(start_paused = true)]
 async fn an_access_goal_first_asks_at_its_dispatch_time() {
     use vor_crypto::pairing::{DispatchWindow, JoinAttempt};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -645,7 +645,7 @@ async fn an_access_goal_first_asks_at_its_dispatch_time() {
 
 #[tokio::test(start_paused = true)]
 async fn unsolicited_request_is_rejected_by_network_dispatch_without_durable_work() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -717,7 +717,7 @@ async fn unsolicited_request_is_rejected_by_network_dispatch_without_durable_wor
 /// connection, then joins, without ever reporting an error.
 #[tokio::test(start_paused = true)]
 async fn one_access_goal_keeps_asking_through_failures_until_it_joins() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -783,7 +783,7 @@ async fn one_access_goal_keeps_asking_through_failures_until_it_joins() {
 /// refusal instead of asking again.
 #[tokio::test(start_paused = true)]
 async fn a_full_vault_refuses_the_joiner_plainly() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
     let mut owner = LocalVault::create(
@@ -840,7 +840,7 @@ async fn a_full_vault_refuses_the_joiner_plainly() {
 /// plainly that it ended, with no owner online, and its goal ends there.
 #[tokio::test(start_paused = true)]
 async fn a_joiner_sees_its_invitation_expire_with_no_owner_online() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
     let mut owner = LocalVault::create(
@@ -888,7 +888,7 @@ async fn a_joiner_sees_its_invitation_expire_with_no_owner_online() {
 /// instead of asking again and again.
 #[tokio::test(start_paused = true)]
 async fn a_joiner_hears_that_its_invitation_ended_and_stops_asking() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
     let mut owner = LocalVault::create(
@@ -983,7 +983,7 @@ async fn a_joiner_hears_that_its_invitation_ended_and_stops_asking() {
 #[tokio::test(start_paused = true)]
 async fn a_local_failure_ends_the_access_goal_instead_of_asking_again() {
     use vor_test_fixtures::faults::{raw_store, FaultPoint};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),
@@ -1062,7 +1062,7 @@ impl DialPort for Noting {
 /// afresh: its next ask follows within the first pause, not the longest.
 #[tokio::test(start_paused = true)]
 async fn an_owner_reply_resets_the_access_goal_pacing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
         &dir.path().join("owner.db"),

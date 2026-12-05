@@ -8,13 +8,13 @@ use vor_test_fixtures::catch_up;
 use vor_vault::Vault;
 
 struct Group {
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     members: Vec<Vault>,
 }
 
 fn vaults(seed: u8, size: usize) -> Group {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut vaults = vor_test_fixtures::vault_group(
         directory.path(),
         vor_ids::GroupId::from_bytes([seed; 32]),

@@ -27,7 +27,7 @@ fn run(app: &mut Application, value: &serde_json::Value) -> Result<serde_json::V
 
 #[test]
 fn bridges_persist_encrypted_and_apply_on_the_next_start() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let program = home.path().join("lyrebird");
     std::fs::write(&program, b"").unwrap();
     let programs = format!("obfs4 {}", program.display());
@@ -104,7 +104,7 @@ fn bridges_persist_encrypted_and_apply_on_the_next_start() {
 
 #[test]
 fn unusable_bridge_settings_are_refused_plainly_and_keep_the_saved_ones() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let mut app = Application::new(
         home.path().to_owned(),
         vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),
@@ -142,7 +142,7 @@ fn unusable_bridge_settings_are_refused_plainly_and_keep_the_saved_ones() {
 
 #[test]
 fn bridges_given_with_a_new_shared_or_opened_vault_are_saved_with_it() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let program = home.path().join("lyrebird");
     std::fs::write(&program, b"").unwrap();
     let programs = format!("obfs4 {}", program.display());
@@ -194,8 +194,8 @@ fn bridges_given_with_a_new_shared_or_opened_vault_are_saved_with_it() {
 
 #[test]
 fn refused_bridges_start_no_shared_vault_and_open_nothing() {
-    let home = tempfile::tempdir().unwrap();
-    let owner = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
+    let owner = vor_test_fixtures::vault_directory();
     let mut vault = vor_vault::local::LocalVault::create(
         &owner.path().join("owner.db"),
         vor_test_fixtures::test_master_key_arc(),
@@ -256,7 +256,7 @@ fn refused_bridges_start_no_shared_vault_and_open_nothing() {
 /// whose settings this device cannot use never decodes, so nothing runs.
 #[test]
 fn unusable_bridge_settings_refuse_the_request_as_it_decodes() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let missing = home.path().join("not-here");
     let program = home.path().join("lyrebird");
     std::fs::write(&program, b"").unwrap();

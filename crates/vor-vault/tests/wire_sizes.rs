@@ -76,7 +76,7 @@ fn floor() -> usize {
 /// cells, and each direction totals the floor.
 #[test]
 fn an_idle_sync_is_the_floor_bucket() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (mut owner, mut member) = world(directory.path(), 0);
     let written = cells_written(&mut member, &mut owner);
     for direction in &written {
@@ -88,10 +88,10 @@ fn an_idle_sync_is_the_floor_bucket() {
 /// each direction: the observer sees one bucket.
 #[test]
 fn sweeps_moving_different_amounts_within_one_bucket_show_the_same_sizes() {
-    let idle = tempfile::tempdir().unwrap();
+    let idle = vor_test_fixtures::vault_directory();
     let (mut owner, mut member) = world(idle.path(), 0);
     let idle = cells_written(&mut member, &mut owner);
-    let busy = tempfile::tempdir().unwrap();
+    let busy = vor_test_fixtures::vault_directory();
     let (mut owner, mut member) = world(busy.path(), 5);
     let busy = cells_written(&mut member, &mut owner);
     assert_ne!(idle, busy, "the busy Sync moved more frames");

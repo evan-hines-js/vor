@@ -55,7 +55,7 @@ fn run(seed: u64) -> Vec<Vec<u8>> {
         .collect();
     let key = test_master_key_arc();
     let mut transcript = Vec::new();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let owner_path = directory.path().join("owner.db");
     let member_path = directory.path().join("member.db");
     let mut owner = vor_test_fixtures::owner_vault(&owner_path, id, providers[0].fresh_storage());

@@ -54,21 +54,18 @@ pub(crate) fn save_archive(
             return Err(AgentError::Canceled);
         }
         let directory = SaveDirectory::open(directory).map_err(StoreError::from)?;
-        let temporary = tempfile::Builder::new()
-            .prefix("")
-            .tempdir_in(directory.as_path())
-            .map_err(StoreError::from)?;
-        let staging = vor_fs::create_storage_dir_all(temporary.path()).map_err(StoreError::from)?;
+        let staging =
+            vor_fs::TemporaryStorageDir::new_in(directory.as_path()).map_err(StoreError::from)?;
         let snapshot = vor_fs::FileName::new("0").map_err(StoreError::from)?;
-        capture(&staging, snapshot, cancel)?;
+        capture(staging.storage(), snapshot, cancel)?;
         let mut output = crate::writing::Writing::begin(gate, directory.as_path(), names)?;
         let destination = CanceledOutput {
             output: output.file(),
             cancel,
         };
         let mut archive = request.plan.begin(destination).map_err(StoreError::from)?;
-        let mut database =
-            std::fs::File::open(temporary.path().join("0")).map_err(StoreError::from)?;
+        let mut database = std::fs::File::open(staging.path().join(snapshot.as_str()))
+            .map_err(StoreError::from)?;
         archive = archive
             .append(Part::PrivateDatabase, &mut database)
             .map_err(StoreError::from)?;

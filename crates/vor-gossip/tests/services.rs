@@ -22,7 +22,7 @@ mod stall;
 use stall::STALL;
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     vaults: Vec<Arc<Mutex<LocalVault>>>,
     devices: Vec<DeviceKey>,
     network: Arc<MockNetwork>,
@@ -36,7 +36,7 @@ impl World {
 
     /// As `new`, on `network`.
     fn on(members: usize, network: Arc<MockNetwork>) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let vaults = vor_test_fixtures::local_group(
             directory.path(),
             GroupId::from_bytes([83; 32]),
@@ -1107,7 +1107,7 @@ async fn an_owner_waits_for_the_invitation_address_before_showing_online() {
 /// membership update, or another UI action waking the service watcher.
 #[tokio::test(start_paused = true)]
 async fn old_onions_close_on_the_timer_without_other_activity() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let vaults = vor_test_fixtures::local_group(
         directory.path(),

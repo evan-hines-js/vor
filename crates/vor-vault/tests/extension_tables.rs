@@ -52,7 +52,7 @@ fn schema_denied(home: &ExtensionHome, schema: &'static str) -> bool {
 }
 
 /// An unlocked local vault, made in `directory`.
-fn local(directory: &tempfile::TempDir, seed: u8) -> LocalVault {
+fn local(directory: &vor_test_fixtures::TemporaryStorageDir, seed: u8) -> LocalVault {
     LocalVault::create(
         &directory
             .path()
@@ -72,7 +72,7 @@ fn local(directory: &tempfile::TempDir, seed: u8) -> LocalVault {
 }
 
 /// [`local`], holding one note.
-fn noted(directory: &tempfile::TempDir, seed: u8) -> LocalVault {
+fn noted(directory: &vor_test_fixtures::TemporaryStorageDir, seed: u8) -> LocalVault {
     let mut local = local(directory, seed);
     local
         .state()
@@ -174,7 +174,7 @@ fn a_namespace_is_lowercase_letters_and_digits_starting_with_a_letter() {
 /// databases and pragmas are refused, and the vault's entries stay whole.
 #[test]
 fn an_extension_write_reaches_only_its_own_tables() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let local = noted(&directory, 31);
     other_rows(&local);
     let home = local.extension_home().unwrap();
@@ -214,7 +214,7 @@ fn an_extension_write_reaches_only_its_own_tables() {
 /// anything else is refused as its connection opens.
 #[test]
 fn an_extension_schema_creates_only_its_own_tables() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let local = noted(&directory, 32);
     let home = local.extension_home().unwrap();
     for schema in [
@@ -243,7 +243,7 @@ fn an_extension_schema_creates_only_its_own_tables() {
 /// its own rows as before.
 #[test]
 fn an_extension_schema_references_only_its_own_tables() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let local = noted(&directory, 33);
     other_rows(&local);
     let home = local.extension_home().unwrap();
@@ -289,7 +289,7 @@ fn an_extension_schema_references_only_its_own_tables() {
 /// none of its rows.
 #[test]
 fn the_vault_runs_its_own_statements_after_an_extension_fails_or_panics() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut local = noted(&directory, 35);
     let home = local.extension_home().unwrap();
     let mut own = home.open(tables(SCHEMA)).unwrap();
@@ -335,7 +335,7 @@ fn the_vault_runs_its_own_statements_after_an_extension_fails_or_panics() {
 /// from its first statement to its last.
 #[test]
 fn an_extensions_own_connection_reaches_only_its_namespace_in_the_vaults_database() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let local = local(&directory, 36);
     let home = local.extension_home().unwrap();
     let mut own = home.open(tables(SCHEMA)).unwrap();
@@ -396,7 +396,7 @@ fn an_extensions_own_connection_reaches_only_its_namespace_in_the_vaults_databas
 #[test]
 fn the_vault_and_an_extension_fail_apart_in_one_database() {
     use vor_test_fixtures::faults::{injected, FaultPoint};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut local = local(&directory, 38);
     let home = local.extension_home().unwrap();
     let mut own = home.open(tables(SCHEMA)).unwrap();
@@ -447,7 +447,7 @@ fn the_vault_and_an_extension_fail_apart_in_one_database() {
 #[test]
 fn every_folder_and_file_of_a_vault_is_created_owner_only() {
     use std::os::unix::fs::PermissionsExt;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let local = local(&directory, 37);
     drop(
         local
@@ -474,7 +474,7 @@ fn every_folder_and_file_of_a_vault_is_created_owner_only() {
 
 #[test]
 fn an_entry_and_its_extension_commit_or_roll_back_together() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut local = local(&directory, 91);
     let home = local.extension_home().unwrap();
     let ext = home.open(tables(SCHEMA)).unwrap();
@@ -546,9 +546,9 @@ fn an_entry_and_its_extension_commit_or_roll_back_together() {
 
 #[test]
 fn a_snapshot_cannot_pair_an_extensions_objects_with_another_database() {
-    let first = tempfile::tempdir().unwrap();
-    let second = tempfile::tempdir().unwrap();
-    let destination = tempfile::tempdir().unwrap();
+    let first = vor_test_fixtures::vault_directory();
+    let second = vor_test_fixtures::vault_directory();
+    let destination = vor_test_fixtures::vault_directory();
     let one = local(&first, 93);
     // Same seeded identity, distinct databases: identity matching is insufficient.
     let two = local(&second, 93);
@@ -592,7 +592,7 @@ impl Drop for Dropped {
 /// before the lock opens and keeps nothing after it.
 #[test]
 fn locking_drops_every_extension_home_and_the_state_kept_from_it() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut local = local(&directory, 41);
     let home = local.extension_home().unwrap();
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -627,7 +627,7 @@ fn locking_drops_every_extension_home_and_the_state_kept_from_it() {
 /// while the other connection writes.
 #[test]
 fn concurrent_extension_transactions_wait_for_each_other() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let local = local(&directory, 41);
     let home = local.extension_home().unwrap();
     let mut writer = home.open(tables(SCHEMA)).unwrap();

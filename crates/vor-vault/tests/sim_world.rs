@@ -1153,7 +1153,7 @@ impl<'a> Addresses<'a> {
 
 struct Sim {
     seed: Seed,
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     key: Arc<vor_keys::MasterKey>,
     slots: Vec<Slot>,
     links: Vec<SimLink>,
@@ -1489,7 +1489,7 @@ impl Sim {
     /// A world the owner founded with its initial members, and whatever
     /// `admit_more` admits beside them, all caught up and published.
     fn founded(seed: Seed, admit_more: fn(&mut Self) -> Result<(), Violation>) -> Self {
-        let directory = tempfile::tempdir().expect("tempdir");
+        let directory = vor_test_fixtures::vault_directory();
         let key = vor_test_fixtures::test_master_key_arc();
         let mut skews = seed.stream("clock-skew");
         let slots = (0..SLOTS)

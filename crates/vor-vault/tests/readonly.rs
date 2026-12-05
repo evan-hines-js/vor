@@ -138,7 +138,7 @@ fn readonly_member_reads_but_cannot_write_resolve_or_relay_entries() {
     let provider = |label| vor_test_fixtures::provider(1414, label, &clock);
     let group = GroupId::from_bytes([21; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let reader_path = dir.path().join("reader.db");
     let mut owner = Vault::create(
         &dir.path().join("owner.db"),
@@ -236,7 +236,7 @@ fn readonly_member_requests_a_removal_that_the_owner_approves() {
     let provider = |label| vor_test_fixtures::provider(1415, label, &clock);
     let group = GroupId::from_bytes([22; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner = Vault::create(
         &dir.path().join("owner.db"),
         key.clone(),

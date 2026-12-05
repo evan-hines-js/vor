@@ -8,14 +8,14 @@ const GROUP: GroupId = GroupId::from_bytes([48; 32]);
 
 /// An owner and one member it admitted, every draw seeded by `seed`.
 struct World {
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     clock: Arc<vor_sim::Clock>,
     owner: Vault,
     member: Vault,
 }
 
 fn world(seed: u64) -> World {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(seed, label, &clock);
     let mut owner = Vault::create(

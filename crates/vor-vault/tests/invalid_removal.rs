@@ -12,7 +12,7 @@ fn a_removal_naming_no_device_is_refused_and_leaves_the_owner_working() {
     let provider = |label| vor_test_fixtures::provider(2601, label, &clock);
     let group = GroupId::from_bytes([26; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner = Vault::create(
         &dir.path().join("owner.db"),
         key.clone(),

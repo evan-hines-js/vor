@@ -7,7 +7,7 @@ use vor_vault::{pairing::AccessPoll, plan::Served, Vault};
 
 #[test]
 fn expired_unused_invitations_release_capacity_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([81; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -67,7 +67,7 @@ fn expired_unused_invitations_release_capacity_after_restart() {
 }
 #[test]
 fn invitation_decoder_rejects_tampering_before_creating_a_join_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner = vor_test_fixtures::owner_vault(
         &dir.path().join("owner.db"),
         GroupId::from_bytes([74; 32]),
@@ -127,7 +127,7 @@ fn attempt_at(invitation: &Invitation, seed: u64) -> Result<JoinAttempt, vor_cry
 
 #[test]
 fn one_use_invite_survives_crashes_but_cannot_admit_a_second_device() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([72; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -218,7 +218,7 @@ fn one_use_invite_survives_crashes_but_cannot_admit_a_second_device() {
 
 #[test]
 fn invitation_expiry_and_forged_mac_cannot_queue_approval() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
     let make = |label: &str| vor_test_fixtures::provider(2100, label, &clock);
@@ -256,7 +256,7 @@ fn invitation_expiry_and_forged_mac_cannot_queue_approval() {
 
 #[test]
 fn redemption_is_atomic_and_binds_one_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([76; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -309,7 +309,7 @@ fn redemption_is_atomic_and_binds_one_request() {
 
 #[test]
 fn unsolicited_network_requests_cannot_reserve_admission_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([81; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -428,7 +428,7 @@ fn current_address(vault: &Vault) -> vor_ids::OnionAddress {
 
 #[test]
 fn an_invitation_is_served_at_its_own_address_only_while_answerable() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([84; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
@@ -551,7 +551,7 @@ fn an_invitation_is_served_at_its_own_address_only_while_answerable() {
 /// thirty-third is refused with a plain reason.
 #[test]
 fn thirty_two_open_invitations_publish_and_the_next_is_refused_plainly() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner = vor_test_fixtures::owner_vault(
         &dir.path().join("owner.db"),
         GroupId::from_bytes([87; 32]),
@@ -575,7 +575,7 @@ fn thirty_two_open_invitations_publish_and_the_next_is_refused_plainly() {
 /// device has not met the owner as a member, and once that device has.
 #[test]
 fn a_used_invitation_ends_at_its_bound_lifetime_or_its_device_admission() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([85; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
     let clock = vor_test_fixtures::clock();
@@ -643,7 +643,7 @@ fn a_used_invitation_ends_at_its_bound_lifetime_or_its_device_admission() {
 /// vault's own clock, so a scheduler needs no second reading of the time.
 #[test]
 fn expiring_invitations_reports_the_time_until_the_next_expiry() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut owner = Vault::create(
         &dir.path().join("owner.db"),
@@ -690,7 +690,7 @@ fn expiring_invitations_reports_the_time_until_the_next_expiry() {
 /// lifetime, with their access requests, so they hold no capacity after.
 #[test]
 fn claimed_unadmitted_invitations_end_with_their_requests_when_they_lapse() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(2033, label, &clock);
     let path = dir.path().join("owner.db");

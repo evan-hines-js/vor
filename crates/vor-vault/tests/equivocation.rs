@@ -60,7 +60,7 @@ fn disputed(vault: &Vault) -> std::collections::BTreeSet<vor_core::vault::Revisi
 
 #[test]
 fn persisted_equivocation_can_be_reconciled_after_writer_removal() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([97; 32]);
     let provider =
         |label: &str| vor_test_fixtures::provider(8211, label, &vor_test_fixtures::clock());

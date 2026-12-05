@@ -165,7 +165,7 @@ mod tests {
     /// An owner `a` and a member `b` that know each other's routes, and a
     /// third member the owner can remove.
     struct Vaults {
-        _directory: tempfile::TempDir,
+        _directory: vor_test_fixtures::TemporaryStorageDir,
         a: Arc<Mutex<LocalVault>>,
         b: Arc<Mutex<LocalVault>>,
         third: vor_ids::DeviceKey,
@@ -173,7 +173,7 @@ mod tests {
 
     impl Vaults {
         fn new() -> Self {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = vor_test_fixtures::vault_directory();
             let clock = vor_test_fixtures::clock();
             let provider = |index: usize| {
                 vor_test_fixtures::provider(8211, &format!("generation-{index}"), &clock)

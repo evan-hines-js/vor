@@ -5,7 +5,7 @@ use vor_vault::local::{LocalVault, LocalVaultError, LocalVaultStatus};
 
 #[test]
 fn create_edit_lock_wrong_key_unlock_and_restart_preserve_identity_and_values() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("vault.db");
     let key = vor_test_fixtures::test_master_key_arc();
     let weak = Arc::downgrade(&key);
@@ -105,7 +105,7 @@ fn create_edit_lock_wrong_key_unlock_and_restart_preserve_identity_and_values() 
 
 #[test]
 fn opening_missing_vault_does_not_create_an_empty_database() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("missing.db");
     let mut local = LocalVault::at(&path, GroupId::from_bytes([8; 32]));
     assert!(local
@@ -123,7 +123,7 @@ fn opening_missing_vault_does_not_create_an_empty_database() {
 
 #[test]
 fn creating_over_existing_vault_is_rejected_without_changing_its_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("vault.db");
     let mut first = LocalVault::create(
         &path,
@@ -177,7 +177,7 @@ fn creating_over_existing_vault_is_rejected_without_changing_its_state() {
 
 #[test]
 fn unlock_leases_never_survive_locking_or_authorize_another_handle() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut a = LocalVault::create(
         &dir.path().join("a.db"),
         vor_test_fixtures::test_master_key_arc(),

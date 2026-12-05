@@ -3,7 +3,7 @@ use vor_vault::local::{LocalVault, LocalVaultStatus};
 
 #[test]
 fn only_the_locked_phase_accepts_an_unlock_key() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let clock = vor_test_fixtures::clock();
     let key = vor_test_fixtures::test_master_key_arc();
