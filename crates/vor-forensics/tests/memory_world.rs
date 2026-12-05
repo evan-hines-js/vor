@@ -490,7 +490,7 @@ impl Memory {
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755))
             .expect("open the temporary folder to the process's user");
         let home = root.path().join("home");
-        for folder in ["", "sources", "copies"] {
+        for folder in ["", "sources", "Downloads"] {
             let path = home.join(folder);
             std::fs::create_dir_all(&path).expect("a home folder");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
@@ -1051,7 +1051,7 @@ impl Memory {
         let job = self.expect(
             "save_copy",
             &json!({"kind": "save_copy", "vault": {"shared": 0}, "revision": revision, "file": file_id,
-                    "directory": self.home.join("copies")}),
+                    "directory": self.home.join("Downloads")}),
         )?;
         self.finish(
             "save_copy",
@@ -1095,7 +1095,7 @@ impl Memory {
         let job = self.expect(
             "backup",
             &json!({"kind":"backup", "password":password, "scope":"private_only",
-                "name":"private.vor", "directory":self.home.join("copies")}),
+                "name":"private.vor", "directory":self.home.join("Downloads")}),
         )?;
         self.finish("backup", &json!("private"), &job, &["saved"])
     }
@@ -1443,7 +1443,7 @@ fn restored_private_backup_releases_plaintext_and_keys() {
     // A rejected archive must release even the private root used to open its
     // header. Keep the source's locked key canaries until that check finishes.
     restored.canaries = std::mem::take(&mut source.canaries);
-    let archive = source.home.join("copies/private.vor");
+    let archive = source.home.join("Downloads/private.vor");
     let damaged = restored.home.join("sources/damaged.vor");
     let mut bytes = std::fs::read(&archive).unwrap();
     let last_tag_byte = bytes.len() - 9; // eight-byte manifest-length trailer

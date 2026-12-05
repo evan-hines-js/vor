@@ -125,7 +125,12 @@ pub(crate) fn snapshot(
     }
     settle(&destination)?;
     destination.close().map_err(|(_, error)| error)?;
-    directory.open_options().read(true).open(name)?.sync_all()?;
+    // Windows requires write access to flush a file handle.
+    directory
+        .open_options()
+        .write(true)
+        .open(name)?
+        .sync_all()?;
     vor_fs::sync_directory(directory.path())?;
     Ok(())
 }

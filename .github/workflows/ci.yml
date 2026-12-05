@@ -78,13 +78,13 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
-          cargo test --locked --workspace --all-features --exclude vor-forensics --exclude vor-vault --no-fail-fast
+          cargo test --locked --workspace --all-features --exclude vor-forensics --exclude vor-vault
       - name: Vault tests and deterministic multi-device simulations
         if: ${{ !matrix.suite.workspace }}
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
-          cargo test --locked -p vor-vault --all-features --no-fail-fast
+          cargo test --locked -p vor-vault --all-features
       # The Linux and Windows walls probes run in the tests above; macOS
       # applies its walls only to a signed copy, which this probe makes.
       - name: Vor's walls, signed with the app's entitlements (macOS)
