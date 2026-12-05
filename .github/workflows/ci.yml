@@ -26,8 +26,13 @@ jobs:
         suite:
           - { name: Rust tests and lints, workspace: true }
           - { name: Vault tests, workspace: false }
+        include:
+          - { os: windows-2022, suite: { name: Vault simulations 1/4, shard: 1 } }
+          - { os: windows-2022, suite: { name: Vault simulations 2/4, shard: 2 } }
+          - { os: windows-2022, suite: { name: Vault simulations 3/4, shard: 3 } }
+          - { os: windows-2022, suite: { name: Vault simulations 4/4, shard: 4 } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: ${{ matrix.suite.shard && 360 || 240 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -102,11 +107,19 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
           cargo test --locked --workspace --all-features --exclude vor-forensics --exclude vor-vault
       - name: Vault tests and deterministic multi-device simulations
-        if: ${{ !matrix.suite.workspace }}
+        if: ${{ !matrix.suite.workspace && runner.os != 'Windows' }}
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
           cargo test --locked -p vor-vault --all-features
+      - name: Windows vault tests
+        if: ${{ !matrix.suite.workspace && runner.os == 'Windows' }}
+        env:
+          # Keep frequent SQLite flushes on the runner's scratch volume.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          VOR_VAULT_SHARD: ${{ matrix.suite.shard || 0 }}
+        run: python scripts/windows-vault-tests.py
       # The Linux and Windows walls probes run in the tests above; macOS
       # applies its walls only to a signed copy, which this probe makes.
       - name: Vor's walls, signed with the app's entitlements (macOS)
