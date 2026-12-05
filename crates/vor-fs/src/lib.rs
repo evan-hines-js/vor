@@ -280,6 +280,48 @@ pub fn create_new_owner_file(path: &Path) -> io::Result<File> {
     options.read(true).write(true).create_new(true).open(path)
 }
 
+/// A Linux export with no directory entry until publication. Closing the last
+/// handle discards partial contents, including when the process exits.
+#[cfg(target_os = "linux")]
+pub struct UnnamedExport(File);
+
+#[cfg(target_os = "linux")]
+impl UnnamedExport {
+    /// Open an owner-only temporary file on the destination filesystem.
+    /// Returns `None` for filesystems or kernels without `O_TMPFILE`.
+    ///
+    /// # Errors
+    /// Returns other errors opening the destination for writing.
+    pub fn new_in(directory: &Path) -> io::Result<Option<Self>> {
+        use rustix::fs::{open, Mode, OFlags};
+        use rustix::io::Errno;
+        match open(
+            directory,
+            OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        ) {
+            Ok(fd) => Ok(Some(Self(fd.into()))),
+            Err(Errno::OPNOTSUPP | Errno::ISDIR) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn file(&mut self) -> &mut File {
+        &mut self.0
+    }
+
+    /// Give the flushed file its first name. An occupied name is never replaced.
+    ///
+    /// # Errors
+    /// Returns the filesystem error if the name is taken or linking fails.
+    pub fn publish(&self, destination: &Path) -> io::Result<()> {
+        use rustix::fs::{linkat, AtFlags, CWD};
+        use std::os::fd::AsRawFd;
+        let source = format!("/proc/self/fd/{}", self.0.as_raw_fd());
+        linkat(CWD, source, CWD, destination, AtFlags::SYMLINK_FOLLOW).map_err(Into::into)
+    }
+}
+
 /// Make a directory's entries, such as a rename into it, survive a crash.
 ///
 /// # Errors

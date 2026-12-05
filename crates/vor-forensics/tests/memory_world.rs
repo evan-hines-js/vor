@@ -1443,7 +1443,9 @@ fn restored_private_backup_releases_plaintext_and_keys() {
     // A rejected archive must release even the private root used to open its
     // header. Keep the source's locked key canaries until that check finishes.
     restored.canaries = std::mem::take(&mut source.canaries);
-    let archive = source.home.join("Downloads/private.vor");
+    let archive = restored.home.join("sources/private.vor");
+    std::fs::copy(source.home.join("Downloads/private.vor"), &archive).unwrap();
+    chown(&archive);
     let damaged = restored.home.join("sources/damaged.vor");
     let mut bytes = std::fs::read(&archive).unwrap();
     let last_tag_byte = bytes.len() - 9; // eight-byte manifest-length trailer

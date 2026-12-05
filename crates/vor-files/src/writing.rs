@@ -1,7 +1,9 @@
 //! The one way Vor writes a file and places it: a shared copy it imports, and
 //! an ordinary copy a person saves. The file's exact temporary path is
 //! journaled in file state, in its own committed transaction, before the file
-//! exists. The file is then written, flushed, renamed into place, and its
+//! exists. Linux filesystems that support unnamed temporary files need no
+//! journal entry: only the finished file receives a name. The file is
+//! written, flushed, placed without replacing any file, and its
 //! directory flushed; only then is the journal entry removed, together with
 //! whatever records the placed file. Opening file state deletes every
 //! journaled temporary file a crash left, so no file Vor wrote outlives a
@@ -95,10 +97,15 @@ impl Drop for Entry<'_> {
 /// A new file being written at its journaled temporary path. Dropping it
 /// deletes the file, then its journal entry.
 pub(crate) struct Writing<'a> {
-    file: tempfile::NamedTempFile,
-    entry: Entry<'a>,
+    output: Output<'a>,
     directory: PathBuf,
     disk: &'a dyn Disk,
+}
+
+enum Output<'a> {
+    Named(tempfile::NamedTempFile, Entry<'a>),
+    #[cfg(target_os = "linux")]
+    Unnamed(vor_fs::UnnamedExport),
 }
 
 impl<'a> Writing<'a> {
@@ -113,6 +120,14 @@ impl<'a> Writing<'a> {
     ) -> Result<Self, StoreError> {
         let disk = gate.disk().as_ref();
         let directory = absolute_directory(directory)?;
+        #[cfg(target_os = "linux")]
+        if let Some(file) = disk.unnamed_export(&directory)? {
+            return Ok(Self {
+                output: Output::Unnamed(file),
+                directory,
+                disk,
+            });
+        }
         for token in names.tokens() {
             let path = JournalPath::new(&directory, token)?;
             if !gate.with_store(|store| store.journal(&path))?? {
@@ -131,8 +146,7 @@ impl<'a> Writing<'a> {
                     };
                     let file = tempfile::NamedTempFile::from_parts(file, temp);
                     return Ok(Self {
-                        file,
-                        entry,
+                        output: Output::Named(file, entry),
                         directory: directory.clone(),
                         disk,
                     });
@@ -148,21 +162,27 @@ impl<'a> Writing<'a> {
     }
 
     pub(crate) fn file(&mut self) -> &mut std::fs::File {
-        self.file.as_file_mut()
+        match &mut self.output {
+            Output::Named(file, _) => file.as_file_mut(),
+            #[cfg(target_os = "linux")]
+            Output::Unnamed(file) => file.file(),
+        }
     }
 
     /// Give the file the system's mark of a file that came from elsewhere,
     /// before any of its bytes are written; it keeps the mark when placed.
     pub(crate) fn mark_from_elsewhere(&self) -> Result<vor_fs::OriginMark, StoreError> {
-        Ok(vor_fs::mark_from_elsewhere(
-            self.file.as_file(),
-            self.file.path(),
-        )?)
+        match &self.output {
+            Output::Named(file, _) => Ok(vor_fs::mark_from_elsewhere(file.as_file(), file.path())?),
+            #[cfg(target_os = "linux")]
+            Output::Unnamed(_) => Ok(vor_fs::OriginMark::SystemHasNone),
+        }
     }
 
     /// Flush the written file to stable storage.
-    pub(crate) fn flush(self) -> Result<Flushed<'a>, StoreError> {
-        self.disk.sync_file(self.file.as_file())?;
+    pub(crate) fn flush(mut self) -> Result<Flushed<'a>, StoreError> {
+        let disk = self.disk;
+        disk.sync_file(self.file())?;
         Ok(Flushed(self))
     }
 }
@@ -178,42 +198,55 @@ impl<'a> Flushed<'a> {
         destination: &crate::payload::FileName,
     ) -> Result<Result<Placed<'a>, Self>, StoreError> {
         let Writing {
-            file,
-            entry,
+            output,
             directory,
             disk,
         } = self.0;
         let destination = directory.join(destination.as_str());
-        match disk.place(file, &destination) {
-            Ok(()) => {
-                let durability = if disk.sync_directory(&directory).is_ok() {
-                    Durability::Durable
-                } else {
-                    Durability::Unconfirmed
-                };
-                Ok(Ok(Placed {
-                    _entry: entry,
-                    path: destination,
-                    durability,
-                }))
-            }
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Ok(Err(Self(Writing {
-                    file: error.file,
-                    entry,
+        let placed = match output {
+            Output::Named(file, entry) => match disk.place(file, &destination) {
+                Ok(()) => Ok(Some(entry)),
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(Output::Named(error.file, entry))
+                }
+                Err(error) => return Err(error.error.into()),
+            },
+            #[cfg(target_os = "linux")]
+            Output::Unnamed(file) => match file.publish(&destination) {
+                Ok(()) => Ok(None),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(Output::Unnamed(file))
+                }
+                Err(error) => return Err(error.into()),
+            },
+        };
+        let entry = match placed {
+            Ok(entry) => entry,
+            Err(output) => {
+                return Ok(Err(Self(Writing {
+                    output,
                     directory,
                     disk,
                 })))
             }
-            Err(error) => Err(error.error.into()),
-        }
+        };
+        let durability = if disk.sync_directory(&directory).is_ok() {
+            Durability::Durable
+        } else {
+            Durability::Unconfirmed
+        };
+        Ok(Ok(Placed {
+            _entry: entry,
+            path: destination,
+            durability,
+        }))
     }
 }
 
 /// A file renamed into place. Dropping it removes its journal entry and
 /// leaves the file.
 pub(crate) struct Placed<'a> {
-    _entry: Entry<'a>,
+    _entry: Option<Entry<'a>>,
     path: PathBuf,
     durability: Durability,
 }

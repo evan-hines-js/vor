@@ -33,6 +33,8 @@ pub struct Save {
     pub membership: Option<vor_vault::recovery::MemberRecovery>,
     pub provider: vor_crypto::Provider,
     pub name: crate::payload::FileName,
+    /// The source vault's own directory, where SQLite may stage its encrypted snapshot.
+    pub snapshot_parent: std::path::PathBuf,
 }
 
 pub(crate) fn save_archive(
@@ -54,8 +56,8 @@ pub(crate) fn save_archive(
             return Err(AgentError::Canceled);
         }
         let directory = SaveDirectory::open(directory).map_err(StoreError::from)?;
-        let staging =
-            vor_fs::TemporaryStorageDir::new_in(directory.as_path()).map_err(StoreError::from)?;
+        let staging = vor_fs::TemporaryStorageDir::new_in(&request.snapshot_parent)
+            .map_err(StoreError::from)?;
         let snapshot = vor_fs::FileName::new("0").map_err(StoreError::from)?;
         capture(staging.storage(), snapshot, cancel)?;
         let mut output = crate::writing::Writing::begin(gate, directory.as_path(), names)?;

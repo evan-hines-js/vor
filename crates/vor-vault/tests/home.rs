@@ -271,7 +271,7 @@ fn an_interrupted_start_leaves_no_shared_vault_and_a_new_start_replaces_it() {
     assert!(!home.has_shared());
     let directory = home.directory().to_owned();
     std::fs::write(directory.join("30"), b"left by a crash").unwrap();
-    std::fs::create_dir_all(directory.join("30.d/1")).unwrap();
+    vor_fs::create_storage_dir_all(&directory.join("30.d/1")).unwrap();
     drop(home);
     let mut home = homes.unlock_password_only(&pw("home password")).unwrap();
     assert!(home

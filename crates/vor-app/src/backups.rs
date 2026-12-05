@@ -44,6 +44,7 @@ impl Application {
                 Some(open.home.shared_recovery(&session.vault())?)
             }
         };
+        let snapshot_parent = open.home.directory().to_owned();
         let files = open.private.file_layer_mut().files_mut()?;
         let job = files.save_backup(
             vor_files::backup::Save {
@@ -51,6 +52,7 @@ impl Application {
                 membership,
                 provider,
                 name,
+                snapshot_parent,
             },
             request.directory,
             &runtime,
