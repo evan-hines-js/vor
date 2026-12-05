@@ -375,22 +375,35 @@ pub(crate) fn keep_out_of_swap() -> crate::SwapProtection {
         return crate::SwapProtection::PinnedKeys;
     }
     let raised = minimum.saturating_add(RESIDENT_BYTES);
+    let upper = maximum.saturating_add(RESIDENT_BYTES);
     // SAFETY: the pseudo-handle needs no closing; the sizes are plain
     // values with the maximum at least the minimum.
     let set = unsafe {
         SetProcessWorkingSetSizeEx(
             GetCurrentProcess(),
             raised,
-            maximum.max(raised),
+            upper,
             QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE,
         )
     };
     if set == 0 {
+        // A job or account can deny a hard working-set reservation. An
+        // ordinary working-set increase still gives VirtualLock room for
+        // individually pinned keys. Only report the protection they get.
+        #[cfg(any(test, feature = "test-utils"))]
+        eprintln!("hard working set: {}", io::Error::last_os_error());
+        // SAFETY: same process and sizes as above; zero requests soft limits.
+        let soft = unsafe { SetProcessWorkingSetSizeEx(GetCurrentProcess(), raised, upper, 0) };
         #[cfg(any(test, feature = "test-utils"))]
         eprintln!(
-            "working set {minimum}..{maximum} -> {raised}: {}",
-            io::Error::last_os_error()
+            "soft working set {soft}: {:?}",
+            if soft == 0 {
+                Some(io::Error::last_os_error())
+            } else {
+                None
+            }
         );
+        let _ = soft;
         crate::SwapProtection::PinnedKeys
     } else {
         crate::SwapProtection::WorkingSet {
