@@ -55,7 +55,7 @@ fn corrupt_sealed(result: &Result<Vec<EntryVersion>, StoreError>) -> bool {
 /// unencrypted copy exactly as the page cache holds it.
 #[test]
 fn the_decrypted_pages_of_a_stored_version_hold_no_plaintext() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let mut store = EntryStore::create(&path, group(1), test_master_key()).unwrap();
     let entry = write(&mut store, group(1));
@@ -92,7 +92,7 @@ fn the_decrypted_pages_of_a_stored_version_hold_no_plaintext() {
 /// A changed ciphertext or tag is refused as a corrupt row, never decoded.
 #[test]
 fn a_changed_ciphertext_or_tag_is_refused_as_corrupt() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let mut store = EntryStore::create(&path, group(2), test_master_key()).unwrap();
     write(&mut store, group(2));
@@ -122,7 +122,7 @@ fn a_changed_ciphertext_or_tag_is_refused_as_corrupt() {
 /// revision it was made for.
 #[test]
 fn a_seal_under_another_revision_is_refused_as_corrupt() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let mut store = EntryStore::create(&path, group(3), test_master_key()).unwrap();
     write(&mut store, group(3));
@@ -137,7 +137,7 @@ fn a_seal_under_another_revision_is_refused_as_corrupt() {
 /// master key, does not open there.
 #[test]
 fn a_version_sealed_in_one_vault_does_not_open_in_another() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (first, second) = (
         directory.path().join("first.db"),
         directory.path().join("second.db"),
@@ -177,7 +177,7 @@ fn a_version_sealed_in_one_vault_does_not_open_in_another() {
 /// Sealed versions open again after the store closes and reopens.
 #[test]
 fn sealed_versions_reload_after_reopening() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let entry = write(
         &mut EntryStore::create(&path, group(6), test_master_key()).unwrap(),
@@ -203,7 +203,7 @@ fn sealed_versions_reload_after_reopening() {
 /// beside an HMAC, is refused at open: there is no migration.
 #[test]
 fn a_store_of_the_plaintext_format_is_refused_at_open() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     drop(EntryStore::create(&path, group(7), test_master_key()).unwrap());
     raw_store(&path, test_master_key(), group(7))

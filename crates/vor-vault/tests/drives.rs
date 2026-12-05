@@ -29,8 +29,7 @@ impl Laptop {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let vor = dir.path().join("home/.vor");
-        let stick = dir.path().join("Volumes/STICK");
-        std::fs::create_dir_all(&stick).unwrap();
+        let stick = vor_test_fixtures::mounted_stick(dir.path());
         let removable = vor_fs::treat_as_removable(&stick);
         let drives = Arc::new(TestDrives::default());
         drives.plug(Drive::new("STICK".to_owned(), stick.clone()));

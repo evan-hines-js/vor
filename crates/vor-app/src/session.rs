@@ -1148,7 +1148,7 @@ mod tests {
     }
 
     async fn slow_snapshot(entries: u8, delay_inventory: bool) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let (owner, reader) = owner_with_entries(dir.path(), entries);
         let network = MockNetwork::new();
         let server = ServiceSet::new(network.host_port(4), Handle::current());
@@ -1283,7 +1283,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -1351,7 +1351,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -1430,7 +1430,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let (owner, member) = with_member(dir.path(), 3511);
         let leaving = member
             .view()
@@ -1497,7 +1497,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let provider =
             vor_test_fixtures::provider(291, "pending-transport", &vor_test_fixtures::clock());
         let owner = vor_crypto::GroupSession::create(
@@ -1564,7 +1564,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let provider =
             vor_test_fixtures::provider(292, "restarted-transport", &vor_test_fixtures::clock());
         let owner = vor_crypto::GroupSession::create(
@@ -1632,7 +1632,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -1724,7 +1724,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let (mut owner, joiner) = owner_and_joiner(dir.path());
         let network = MockNetwork::new();
         let attached = || Network {
@@ -1890,7 +1890,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let path = dir.path().join("vault.db");
         let local = LocalVault::create(
             &path,
@@ -1943,7 +1943,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let (local, _) = with_member(dir.path(), 3502);
         let network = MockNetwork::new();
         network.refuse(vor_onion::Launches::On(1));
@@ -1980,7 +1980,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let path = dir.path().join("0.db");
         let (local, _) = with_member(dir.path(), 3504);
         let group = local.group_id();
@@ -2028,7 +2028,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let (local, member) = with_member(dir.path(), 3505);
         let network = MockNetwork::new();
         let attached = || Network {
@@ -2083,7 +2083,7 @@ mod tests {
     #[test]
     fn a_locked_session_never_opens_access_again() {
         let runtime = vor_test_fixtures::command_runtime();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -2132,7 +2132,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -2167,7 +2167,7 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -2199,7 +2199,7 @@ mod tests {
     #[test]
     fn dropping_session_locks_handles_retained_by_background_work() {
         let runtime = vor_test_fixtures::command_runtime();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let local = LocalVault::create(
             &dir.path().join("vault.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -2232,7 +2232,7 @@ mod tests {
             .build()
             .unwrap();
         let _clock = runtime.enter();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut vaults = vor_test_fixtures::local_group(
             dir.path(),
             vor_ids::GroupId::from_bytes([31; 32]),
@@ -2322,7 +2322,7 @@ mod tests {
             .build()
             .unwrap();
         let _clock = runtime.enter();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let group = vor_ids::GroupId::from_bytes([32; 32]);
         let provider = |index: usize, stream: &str| {
             vor_test_fixtures::provider(

@@ -14,13 +14,25 @@ env:
 
 jobs:
   rust:
-    name: Rust tests and lints (${{ matrix.os }})
+    env:
+      # The workspace links a separate executable for each integration test.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    name: ${{ matrix.suite.name }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
+        suite:
+          - { name: Rust tests and lints, workspace: true }
+          - { name: Vault tests, workspace: false }
+        include:
+          - { os: windows-2022, suite: { name: Vault simulations 1/4, shard: 1 } }
+          - { os: windows-2022, suite: { name: Vault simulations 2/4, shard: 2 } }
+          - { os: windows-2022, suite: { name: Vault simulations 3/4, shard: 3 } }
+          - { os: windows-2022, suite: { name: Vault simulations 4/4, shard: 4 } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.suite.shard && 360 || 240 }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -47,40 +59,30 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: rust-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: rust-${{ matrix.os }}-
+          key: rust-no-debuginfo-${{ matrix.os }}-${{ matrix.suite.workspace }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-no-debuginfo-${{ matrix.os }}-${{ matrix.suite.workspace }}-
       - name: Formatting
+        if: matrix.suite.workspace
         run: cargo fmt --all -- --check && (cd fuzz && cargo fmt --all -- --check)
       - name: Lints
+        if: matrix.suite.workspace
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Sensitive-type architectural policy
+        if: matrix.suite.workspace
         run: cargo run --locked -p vor-invariant-audit -- --security-check > invariant-candidates.jsonl
       - name: Preserve invariant findings on failure
-        if: failure()
+        if: failure() && matrix.suite.workspace
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: invariant-findings-${{ matrix.os }}
           path: invariant-candidates.jsonl
           if-no-files-found: ignore
           retention-days: 14
-      - name: Tests, including the deterministic simulations and the desktop shell
-        run: cargo test --locked --workspace --all-features --exclude vor-forensics
-      # The Linux and Windows walls probes run in the tests above; macOS
-      # applies its walls only to a signed copy, which this probe makes.
-      - name: Vor's walls, signed with the app's entitlements (macOS)
-        if: runner.os == 'macOS'
-        run: cargo test --locked -p vor-fs --test sandbox_macos -- --ignored
-      - name: Private-only build boundary
-        run: |
-          cargo check --locked -p vor-desktop --no-default-features --features security-keys
-          cargo clippy --locked -p vor-app --no-default-features --all-targets -- -D warnings
-          cargo test --locked -p vor-app --no-default-features --all-targets
-          python3 scripts/check-offline-deps.py
       # The memory world reads a production vor-headless process's memory,
       # which needs root with CAP_SYS_PTRACE; the process itself runs as
       # nobody, so its binary sits where nobody can run it.
       - name: Memory world, as root (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.suite.workspace && runner.os == 'Linux'
         run: |
           cargo build --locked --release -p vor-app --bin vor-headless
           install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless
@@ -89,7 +91,7 @@ jobs:
             cargo test --locked --release -p vor-forensics
 
       - name: Private-only backup and restore memory, as root (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.suite.workspace && runner.os == 'Linux'
         run: |
           cargo build --locked --release -p vor-app --no-default-features --bin vor-headless
           install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless-private
@@ -97,6 +99,41 @@ jobs:
           VOR_MEMORY_PRIVATE_ONLY=1 \
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
             cargo test --locked --release -p vor-forensics --test memory_world private_backup
+
+      - name: Tests, including the deterministic simulations and the desktop shell
+        if: matrix.suite.workspace
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
+          cargo test --locked --workspace --all-features --exclude vor-forensics --exclude vor-vault
+      - name: Vault tests and deterministic multi-device simulations
+        if: ${{ !matrix.suite.workspace && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
+          cargo test --locked -p vor-vault --all-features
+      - name: Windows vault tests
+        if: ${{ !matrix.suite.workspace && runner.os == 'Windows' }}
+        env:
+          # Keep frequent SQLite flushes on the runner's scratch volume.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          VOR_VAULT_SHARD: ${{ matrix.suite.shard || 0 }}
+        run: python scripts/windows-vault-tests.py
+      # The Linux and Windows walls probes run in the tests above; macOS
+      # applies its walls only to a signed copy, which this probe makes.
+      - name: Vor's walls, signed with the app's entitlements (macOS)
+        if: matrix.suite.workspace && runner.os == 'macOS'
+        run: cargo test --locked -p vor-fs --test sandbox_macos -- --ignored
+      - name: Private-only build boundary
+        if: matrix.suite.workspace
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
+          cargo check --locked -p vor-desktop --no-default-features --features security-keys
+          cargo clippy --locked -p vor-app --no-default-features --all-targets -- -D warnings
+          cargo test --locked -p vor-app --no-default-features --all-targets
+          python3 scripts/check-offline-deps.py
 
   bundle:
     name: Desktop app bundle (${{ matrix.os }})
@@ -136,6 +173,7 @@ jobs:
             ~/.cargo/bin/cargo-tauri
             ~/.cargo/bin/cargo-tauri.exe
             ~/.cargo/bin/cargo-auditable
+            ~/.cargo/bin/cargo-auditable.exe
             ~/.cargo/.crates.toml
             ~/.cargo/.crates2.json
             target
@@ -145,7 +183,10 @@ jobs:
         run: cargo tauri --version 2> /dev/null | grep -qxF "tauri-cli $TAURI_CLI_VERSION" || cargo install --locked --force tauri-cli@"$TAURI_CLI_VERSION"
       # The release builds use cargo-auditable.
       - name: cargo-auditable
-        run: cargo install --list | grep -qx "cargo-auditable v$CARGO_AUDITABLE_VERSION:" || cargo install --locked --force cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+        run: |
+          if ! command -v cargo-auditable >/dev/null || ! cargo install --list | grep -qx "cargo-auditable v$CARGO_AUDITABLE_VERSION:"; then
+            cargo install --locked --force cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+          fi
       # The release workflow bundles the same way, around the reproducible
       # executable; macOS runs the release script with an ad-hoc signature.
       - name: Installers
@@ -169,10 +210,16 @@ jobs:
       - name: The package installs the app (Linux)
         if: runner.os == 'Linux'
         run: |
-          deb=$(find "$BUNDLES" -name '*.deb' | head -n 1)
-          test -n "$deb"
-          contents=$(dpkg-deb --contents "$deb")
-          printf '%s\n' "$contents" | grep -E '\./usr/bin/[^/]+$'
+          deb=("$BUNDLES"/*.deb)
+          dpkg-deb --extract "${deb[0]}" "$RUNNER_TEMP/installed"
+          app="$RUNNER_TEMP/installed/usr/bin/vor-desktop"
+          test -x "$app"
+          # Tauri stamps the bundle type into the packaged executable's data.
+          # Compare executable code with the release build.
+          objcopy -O binary --only-section=.text target/release/vor-desktop "$RUNNER_TEMP/release.text"
+          objcopy -O binary --only-section=.text "$app" "$RUNNER_TEMP/installed.text"
+          test -s "$RUNNER_TEMP/release.text"
+          cmp "$RUNNER_TEMP/release.text" "$RUNNER_TEMP/installed.text"
       - name: Every installer this platform ships was built
         run: |
           case "$RUNNER_OS" in
@@ -180,8 +227,9 @@ jobs:
             Windows) set -- '*.msi' '*-setup.exe' ;;
             macOS) set -- '*.zip' ;;
           esac
+          cd "$BUNDLES"
           for p do
-            compgen -G "$BUNDLES/$p" > /dev/null || { echo "missing $p"; exit 1; }
+            compgen -G "$p" > /dev/null || { echo "missing $p"; exit 1; }
           done
       # Unsigned test builds of this commit, kept a week for trying by hand.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -247,7 +295,13 @@ jobs:
       - name: Dependencies
         run: npm ci --ignore-scripts && npx playwright install --with-deps chromium
       - name: Walkthroughs
-        run: npm run test:uat
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Pin all eight vaults' keys while keeping the browser and clients unprivileged.
+            sudo prlimit --pid "$$" --memlock=268435456:268435456
+          fi
+          npm run test:uat
       # The memory spec reads the renderer processes' memory, which needs
       # root with CAP_SYS_PTRACE.
       - name: Webview memory, as root (Linux)

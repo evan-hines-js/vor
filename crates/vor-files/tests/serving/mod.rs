@@ -22,7 +22,7 @@ pub const FIRST: StallRule = StallRule::new(Duration::from_secs(5));
 pub const CONTENT: &[u8] = b"secret contract";
 
 pub struct Sharer {
-    _home: tempfile::TempDir,
+    _home: vor_test_fixtures::TemporaryStorageDir,
     pub gate: Arc<StoreGate>,
     rng: rand_chacha::ChaCha20Rng,
 }
@@ -30,7 +30,7 @@ pub struct Sharer {
 impl Sharer {
     /// A sharing device whose vault is `roster`.
     pub fn new(roster: Arc<Roster>) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let gate = Arc::new(
             StoreGate::open(
                 &vor_test_fixtures::extension_home(home.path(), 1),
@@ -95,7 +95,7 @@ impl Sharer {
     ) -> (Served, Option<TransferError>) {
         let (mut client, outcome) = self.serve();
         // The recipient's own file state.
-        let state = tempfile::tempdir().unwrap();
+        let state = vor_test_fixtures::vault_directory();
         let copy = Recipient::open(&vor_test_fixtures::extension_home(state.path(), 4))
             .unwrap()
             .begin(credential.descriptor(), [5; 32])

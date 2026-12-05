@@ -19,7 +19,7 @@ use vor_vault::{
 };
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     writer: Vault,
     reader: Vault,
@@ -28,7 +28,7 @@ struct World {
 fn world(seed: u8) -> World {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(u64::from(seed), label, &clock);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([seed; 32]);
     let mut owner = vor_test_fixtures::owner_vault(
         &directory.path().join("owner.db"),
@@ -487,13 +487,12 @@ fn a_version_ahead_of_its_parent_hides_nothing() {
     }
 }
 
-/// A long history is written and received in time linear in its length:
-/// each saved or arriving version reads only what its key's decision needs.
+/// Both peers retain every version and agree on the final head. The store's
+/// query-plan tests measure the work per edit as the history grows.
 #[test]
-fn a_long_history_is_written_and_received_without_rereading_it() {
+fn a_long_history_is_written_and_received_intact() {
     const VERSIONS: u16 = 2000;
     let mut world = world(77);
-    let started = std::time::Instant::now();
     let mut written = Vec::new();
     for index in 0..VERSIONS {
         let expected: BTreeSet<RevisionId> = written.last().copied().into_iter().collect();
@@ -520,15 +519,10 @@ fn a_long_history_is_written_and_received_without_rereading_it() {
         )
         .unwrap();
     }
-    let elapsed = started.elapsed();
     for vault in [&world.writer, &world.owner] {
         assert_eq!(current(vault, "Bank"), [written[written.len() - 1]].into());
         assert_eq!(history(vault, "Bank"), written);
     }
-    assert!(
-        elapsed < std::time::Duration::from_secs(30),
-        "{VERSIONS} versions took {elapsed:?} to write and receive"
-    );
 }
 
 /// One writer's long chain of edits on one key reaches a peer through sync
@@ -608,7 +602,7 @@ fn restart(owner: Vault, path: &std::path::Path, group: GroupId, label: &str) ->
 #[test]
 fn a_crash_inside_a_write_past_the_limit_leaves_the_write_undone() {
     for point in [FaultPoint::EntryInsert, FaultPoint::Generation] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = directory.path().join("owner.db");
         let group = GroupId::from_bytes([77; 32]);
         let mut owner = vor_test_fixtures::owner_vault(
@@ -710,7 +704,7 @@ fn a_crash_inside_setting_a_limit_leaves_the_setting_and_its_prunes_undone() {
         FaultPoint::EntryDelete,
         FaultPoint::Generation,
     ] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = directory.path().join("owner.db");
         let group = GroupId::from_bytes([79; 32]);
         let mut owner = vor_test_fixtures::owner_vault(

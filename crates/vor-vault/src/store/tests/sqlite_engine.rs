@@ -14,7 +14,7 @@ fn version(text: &str) -> Vec<u32> {
 /// memory for a WAL whose page size is smaller than the database's.
 #[test]
 fn the_store_links_sqlcipher_4_20_on_sqlite_3_54() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("vault.db");
     let key = MasterKey::for_test(b"engine", &[1; 16]).unwrap();
     drop(EntryStore::create(&path, group(1), &key).unwrap());
@@ -100,7 +100,7 @@ fn crafted_wal(database_pages: u32) -> Vec<u8> {
 /// smaller than the database page, so no earlier page's bytes come back.
 #[test]
 fn a_wal_with_a_smaller_page_size_reads_back_zeros_beyond_its_frame() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("plain.db");
     {
         let conn = rusqlite::Connection::open(&path).unwrap();

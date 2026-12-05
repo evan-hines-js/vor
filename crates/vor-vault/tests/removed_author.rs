@@ -111,7 +111,7 @@ fn remove(owner: &mut Vault, device: DeviceKey) {
 }
 
 struct Vaults {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     member: Vault,
     removed: Vault,
@@ -121,7 +121,7 @@ struct Vaults {
 }
 
 fn vaults(group: u8) -> Vaults {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let id = GroupId::from_bytes([group; 32]);
     let provider = |label: &str| {
         vor_test_fixtures::provider(

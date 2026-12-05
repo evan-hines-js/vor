@@ -4,7 +4,7 @@ use vor_vault::{Vault, VaultError, VaultReadError};
 
 #[test]
 fn a_stored_epoch_disagreeing_with_its_session_is_unreadable() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("vault.db");
     let group = GroupId::from_bytes([81; 32]);
     let key = test_master_key_arc();

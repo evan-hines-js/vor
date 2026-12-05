@@ -41,7 +41,7 @@ impl DialPort for FailThenAnswer {
 #[tokio::test(start_paused = true)]
 async fn only_an_authenticated_answer_clears_the_members_waiting_status() {
     use vor_gossip::goal::{MemberState, PeerStatus, Status};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (local, peer) = vault_pair(directory.path());
     let device = peer
         .lock()
@@ -172,7 +172,7 @@ fn pair(path: &std::path::Path) -> (Arc<Mutex<LocalVault>>, vor_ids::DeviceKey) 
 
 #[tokio::test(start_paused = true)]
 async fn locking_a_goal_cancels_a_pending_dial_without_advancing_time() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (local, device) = pair(directory.path());
     let mut goal = Box::pin(run(
         &local,
@@ -194,7 +194,7 @@ async fn locking_a_goal_cancels_a_pending_dial_without_advancing_time() {
 
 #[tokio::test(start_paused = true)]
 async fn stopping_a_goal_cancels_a_pending_dial_without_advancing_time() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (local, device) = pair(directory.path());
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let mut goal = Box::pin(run(
@@ -221,7 +221,7 @@ async fn stopping_a_goal_cancels_a_pending_dial_without_advancing_time() {
 
 #[tokio::test(start_paused = true)]
 async fn replacing_a_lifetime_cannot_resume_an_old_goal() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (local, device) = pair(directory.path());
     let mut goal = Box::pin(run(
         &local,
@@ -249,7 +249,7 @@ async fn replacing_a_lifetime_cannot_resume_an_old_goal() {
 async fn an_interrupted_goal_reports_changes_received_from_its_selected_peer() {
     use vor_test_fixtures::link::{End, Ends, Link};
     use vor_vault::connection::{Payload, PeerFrame};
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (local, peer) = vault_pair(directory.path());
     let device = peer
         .lock()

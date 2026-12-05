@@ -12,9 +12,9 @@ import { launch, createVault, join, more, syncUntil, approves } from './ui.mjs';
 test('an existing home splits: the networked desk runs the vault, the offline desk keeps its approvals', async ({browser}) => {
   test.setTimeout(600000);
   const run = await clients(browser, ['split-offline', 'split-networked']);
-  const {homes, engines, contexts} = run;
+  const {session, engines, contexts} = run;
   try {
-    const drive = joinPath(homes[0], 'drive');
+    const drive = joinPath(session, 'drive');
     await mkdir(drive, {recursive: true});
     const next = [null, null];
     const [offline, networked] = await Promise.all(contexts.map((context, i) => launch(context, engines[i], {

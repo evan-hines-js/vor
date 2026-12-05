@@ -22,11 +22,14 @@ blake2 = { workspace = true }
 rand = { workspace = true }
 thiserror = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+vor-fs = { workspace = true, optional = true }
+
 [features]
 default = []
 # Exposes `MasterKey::for_test`, a deterministic master key for tests.
 # Production builds never enable this.
-test-utils = []
+test-utils = ["dep:vor-fs"]
 
 [dev-dependencies]
 vor-keys = { path = ".", features = ["test-utils"] }

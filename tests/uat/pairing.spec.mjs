@@ -16,9 +16,9 @@ const stepHeading = (page, name) => offlineDialog(page).getByRole('heading', {na
 test('two desktops pair through the offline computer steps, then carry an entry across and keep it', async ({browser}) => {
   test.setTimeout(180000);
   const run = await clients(browser, ['pairing-a', 'pairing-b']);
-  const {homes, engines, contexts} = run;
+  const {session, engines, contexts} = run;
   try {
-    const drive = join(homes[0], 'drive');
+    const drive = join(session, 'drive');
     await mkdir(drive, {recursive: true});
     // Each desk's folder picker gives the stick; its file picker gives the
     // bundle the test last put in front of it.

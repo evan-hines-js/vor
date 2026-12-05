@@ -28,8 +28,8 @@ fn a_restored_copy_that_does_not_check_refuses_the_restore() {
 /// Back up a private vault holding one file, restore it elsewhere, damaged
 /// as `damage` asks, and read the file back.
 fn roundtrip(damage: bool) {
-    let original = tempfile::tempdir().unwrap();
-    let restored = tempfile::tempdir().unwrap();
+    let original = vor_test_fixtures::vault_directory();
+    let restored = vor_test_fixtures::vault_directory();
     let provider = || vor_test_fixtures::provider(9331, "backup", &vor_test_fixtures::clock());
     let root = vor_test_fixtures::test_master_key_arc();
     let mut local = vor_vault::local::LocalVault::create(
@@ -52,7 +52,7 @@ fn roundtrip(damage: bool) {
     .unwrap();
     let data = vec![42; 150_000];
     let descriptor = attach(&agent, &mut local, &data);
-    let staging = tempfile::tempdir().unwrap();
+    let staging = vor_test_fixtures::vault_directory();
     let directory = vor_fs::create_storage_dir_all(staging.path()).unwrap();
     agent
         .snapshot_storage(
@@ -184,7 +184,7 @@ fn attach(
 /// Build the archive from the captured database, then reopen it elsewhere
 /// through its password header before restoring it.
 fn make_archive(
-    staging: &tempfile::TempDir,
+    staging: &vor_test_fixtures::TemporaryStorageDir,
     root: &vor_keys::MasterKey,
     group: vor_ids::GroupId,
 ) -> Verified<std::fs::File> {
@@ -218,7 +218,7 @@ fn make_archive(
 /// closed.
 #[test]
 fn locking_the_vault_closes_its_file_store_whoever_holds_the_agent() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut local = vor_vault::local::LocalVault::create(
         &directory.path().join("vault"),
         vor_test_fixtures::test_master_key_arc(),

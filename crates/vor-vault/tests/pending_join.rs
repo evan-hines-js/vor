@@ -129,7 +129,7 @@ fn retried_grants_restore_nothing(
 
 #[test]
 fn pending_join_is_password_locked_and_installs_atomically_after_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([71; 32]);
     let owner_key = vor_test_fixtures::test_master_key_arc();
     let mut owner = Vault::create(

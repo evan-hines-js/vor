@@ -6,7 +6,7 @@ use vor_test_fixtures::{faults, group};
 
 #[test]
 fn vault_storage_reopens_only_with_the_correct_key_and_group() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("vault.db");
     let key = MasterKey::for_test(b"correct", &[1; 16]).unwrap();
     let wrong = MasterKey::for_test(b"incorrect", &[1; 16]).unwrap();
@@ -45,7 +45,7 @@ fn vault_storage_reopens_only_with_the_correct_key_and_group() {
 
 #[test]
 fn the_vault_store_opens_with_the_shipped_settings() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("vault.db");
     let key = MasterKey::for_test(b"settings", &[1; 16]).unwrap();
     drop(EntryStore::create(&path, group(1), &key).unwrap());

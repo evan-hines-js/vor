@@ -37,6 +37,9 @@ if [[ "$(uname -s)" == Darwin ]]; then
 else
     sanitizer="${FUZZ_SANITIZER:-address}"
 fi
+# The transitive dalek 4.1.3 would otherwise select its affected AVX-512
+# backend on capable x86_64 CPUs with nightly (RUSTSEC-2026-0620).
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg=curve25519_dalek_backend=\"serial\""
 export CARGO_INCREMENTAL=0
 
 mode=run

@@ -37,9 +37,9 @@ fn header(_: &UnboundDescriptor) -> usize {
 }
 
 struct Peer {
-    home: tempfile::TempDir,
+    home: vor_test_fixtures::TemporaryStorageDir,
     /// The recipient's own file state, where its downloads are stored.
-    received: tempfile::TempDir,
+    received: vor_test_fixtures::TemporaryStorageDir,
     store: std::sync::Mutex<Recipient>,
     gate: Arc<StoreGate>,
     roster: Arc<Roster>,
@@ -51,7 +51,7 @@ struct Peer {
 
 impl Peer {
     fn new() -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let recipient = devices(1).pop().unwrap();
         let roster = Roster::new(&[recipient.id()].into());
         let gate = StoreGate::open(
@@ -61,7 +61,7 @@ impl Peer {
             Arc::new(SystemDisk),
         )
         .unwrap();
-        let received = tempfile::tempdir().unwrap();
+        let received = vor_test_fixtures::vault_directory();
         Self {
             store: std::sync::Mutex::new(
                 Recipient::open(&vor_test_fixtures::extension_home(received.path(), 2)).unwrap(),
@@ -1095,7 +1095,7 @@ async fn a_download_that_cannot_be_flushed_is_not_stored() {
 
 #[test]
 fn imports_must_match_their_declared_size() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let gate = StoreGate::open(
         &vor_test_fixtures::extension_home(home.path(), 1),
         sharer(),
@@ -1144,7 +1144,7 @@ fn imports_must_match_their_declared_size() {
 #[test]
 fn the_system_disk_creates_owner_only_files() {
     use std::os::unix::fs::PermissionsExt;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let path = directory.path().join("report.pdf");
     let file = vor_files::transfer::Disk::create(&SystemDisk, &path).unwrap();
     drop(file);

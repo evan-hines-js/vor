@@ -747,7 +747,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_start_and_a_lost_network_each_restart_the_current_vault() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Arc::new(Flaky {
             network: vor_onion::MockNetwork::new(),
             launches: AtomicUsize::new(0),
@@ -866,7 +866,7 @@ mod tests {
     /// Tor publication remains attached while the service is still working.
     #[tokio::test(start_paused = true)]
     async fn slow_publication_keeps_the_network_attached() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Arc::new(Unpublishable {
             network: vor_onion::MockNetwork::builder()
                 .publication(std::time::Duration::from_hours(24))
@@ -882,7 +882,7 @@ mod tests {
         ));
         // A member hosts its current address for the owner, who never
         // arrives through it.
-        let owner_home = tempfile::tempdir().unwrap();
+        let owner_home = vor_test_fixtures::vault_directory();
         let (invitation, owner) = serving_owner(owner_home.path(), &launcher.network).await;
         run(
             &host,
@@ -1120,7 +1120,7 @@ mod tests {
     /// ends. The next press starts one more goal, which dials once.
     #[tokio::test(start_paused = true)]
     async fn one_manual_sync_ends_after_its_goal_and_dials_nothing_more() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let network = vor_onion::MockNetwork::new();
         let host = joined_member(dir.path(), &network).await;
         let minute = std::time::Duration::from_secs(60);
@@ -1151,7 +1151,7 @@ mod tests {
     /// network in virtual time.
     #[tokio::test(start_paused = true)]
     async fn automatic_sync_pulls_between_syncs_only_while_on_and_unlocked() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let network = vor_onion::MockNetwork::new();
         let host = joined_member(dir.path(), &network).await;
         let minute = std::time::Duration::from_secs(60);
@@ -1329,7 +1329,7 @@ mod tests {
     /// open and runs none.
     #[tokio::test(start_paused = true)]
     async fn forgetting_the_home_runs_the_fronts_lock_path() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Counting::new();
         let host = counting_host(home.path(), &launcher);
         tokio::task::spawn_blocking(move || {
@@ -1366,7 +1366,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn forgetting_one_shared_vault_clears_native_secrets_without_locking_the_home() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Counting::new();
         let host = counting_host(home.path(), &launcher);
         tokio::task::spawn_blocking(move || {
@@ -1452,7 +1452,7 @@ mod tests {
     /// answers plainly that the vault locked, adding nothing.
     #[tokio::test(start_paused = true)]
     async fn a_lock_runs_while_a_security_key_waits_and_stops_the_wait() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let (key, reaching) = WaitingKey::new();
         let host = Arc::new(
             NativeHost::new(
@@ -1520,7 +1520,7 @@ mod tests {
     /// locking while online does the same.
     #[tokio::test(start_paused = true)]
     async fn the_network_starts_only_when_the_person_goes_online() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Counting::new();
         let host = counting_host(home.path(), &launcher);
         run(
@@ -1619,7 +1619,7 @@ mod tests {
     /// on; it is kept in the vault, and opening then goes online as well.
     #[tokio::test(start_paused = true)]
     async fn going_online_on_open_is_off_by_default_and_kept_in_the_vault() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Counting::new();
         let host = counting_host(home.path(), &launcher);
         let open = serde_json::json!({"kind": "open", "password": "synthetic password"});
@@ -1670,7 +1670,7 @@ mod tests {
     /// the vault is offline, naming what needs the network.
     #[tokio::test(start_paused = true)]
     async fn sync_and_share_while_offline_answer_offline_and_start_nothing() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Counting::new();
         let host = counting_host(home.path(), &launcher);
         run(
@@ -1725,7 +1725,7 @@ mod tests {
     /// vault the network restarts with them.
     #[tokio::test(start_paused = true)]
     async fn new_bridges_restart_only_a_network_that_is_online() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Counting::new();
         let host = counting_host(home.path(), &launcher);
         run(
@@ -1781,7 +1781,7 @@ mod tests {
     /// after they fail uses them again: none falls back to a direct start.
     #[tokio::test(start_paused = true)]
     async fn failed_bridges_are_retried_as_bridges_and_never_directly() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let program = home.path().join("lyrebird");
         std::fs::write(&program, b"").unwrap();
         let launcher = Arc::new(Censored {
@@ -1899,21 +1899,24 @@ mod tests {
     /// through them from its very first launch, never directly.
     #[tokio::test(start_paused = true)]
     async fn bridges_given_on_start_join_or_open_reach_the_first_launch() {
-        let tools = tempfile::tempdir().unwrap();
+        let tools = vor_test_fixtures::vault_directory();
         let program = tools.path().join("lyrebird");
         std::fs::write(&program, b"").unwrap();
         let bridges = "obfs4 192.0.2.55:38114 316E643333645F6D79216558614D3931657A5F5F cert=YXJlIGZyZXF1ZW50bHkgZnVsbCBvZiBsaXR0bGUgbWVzc2FnZXMgeW91IGNhbiBmaW5kLg iat-mode=0";
         let programs = format!("obfs4 {}", program.display());
         let expected = vor_onion::bridges::TorEntry::parse(bridges, &programs).unwrap();
 
-        let opened = tempfile::tempdir().unwrap();
+        let opened = vor_test_fixtures::vault_directory();
         let (owner, existing) = (tools.path().join("owner.db"), opened.path().to_owned());
         // Vaults are made and opened on blocking threads, as hosts do.
         let invitation =
             tokio::task::spawn_blocking(move || invitation_beside_a_home(&owner, existing))
                 .await
                 .unwrap();
-        let (created, joined) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (created, joined) = (
+            vor_test_fixtures::vault_directory(),
+            vor_test_fixtures::vault_directory(),
+        );
         for (home, requests) in [
             (
                 created.path(),
@@ -2047,7 +2050,7 @@ mod tests {
     /// going offline in one leaves the other online, and locking ends both.
     #[tokio::test(start_paused = true)]
     async fn each_shared_vault_has_its_own_network_and_locking_ends_every_one() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let launcher = Arc::new(PerVault {
             network: vor_onion::MockNetwork::new(),
             launched: Mutex::default(),

@@ -4463,7 +4463,7 @@ mod tests {
     /// way everywhere, whether or not file sharing is open.
     #[test]
     fn the_directory_names_this_device_and_every_member_in_list_order() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let mut locals = vor_test_fixtures::local_group(
             &dir.path().join("vaults"),
@@ -4513,7 +4513,7 @@ mod tests {
     /// and only the owner's device can issue an invitation.
     #[test]
     fn the_directory_reports_this_devices_role_and_only_the_owner_shares() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let mut locals = vor_test_fixtures::local_group(
             &dir.path().join("vaults"),
@@ -4793,7 +4793,7 @@ mod tests {
 
     #[test]
     fn invitation_command_persists_before_polling_and_reopens_without_the_invite() {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let mut owner = LocalVault::create(
             &home.path().join("owner.db"),
             vor_test_fixtures::test_master_key_arc(),
@@ -4894,7 +4894,7 @@ mod tests {
     /// own state, where Go online tries again; the open itself goes on.
     #[test]
     fn a_go_online_setting_that_cannot_be_read_keeps_that_vault_offline() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let path = dir.path().join("vault.db");
         let key = vor_test_fixtures::test_master_key_arc();
         let mut local = LocalVault::create(
@@ -4933,7 +4933,7 @@ mod tests {
     #[test]
     fn unreadable_entry_reports_format_error_without_replacing_vault() {
         use vor_core::vault::EntryValue;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let path = dir.path().join("vault.db");
         let key = vor_test_fixtures::test_master_key_arc();
         let mut local = LocalVault::create(
@@ -4981,7 +4981,7 @@ mod tests {
 
     #[test]
     fn connectivity_reports_each_startup_step_and_why_a_failed_start_retries() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),
@@ -5052,7 +5052,7 @@ mod tests {
     /// cancel.
     #[test]
     fn the_owner_cancels_an_invitation_by_its_id() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut desktop = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1111, "application", &vor_test_fixtures::clock()),
@@ -5220,7 +5220,7 @@ mod tests {
     /// bundle once applied is refused again.
     #[test]
     fn a_copy_on_one_computer_is_an_entry_copy_bundle_applied_once() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = vault_holding(
             dir.path(),
             &vor_test_fixtures::clock(),
@@ -5265,7 +5265,7 @@ mod tests {
     /// one-time code's secret.
     #[test]
     fn search_finds_entry_names_and_plain_fields_and_never_secret_ones() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = vault_holding(
             dir.path(),
             &vor_test_fixtures::clock(),
@@ -5336,7 +5336,7 @@ mod tests {
     /// row offers its main action without any hidden text in the page.
     #[test]
     fn the_list_names_each_hidden_field_by_its_kind_alone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = vault_holding(
             dir.path(),
             &vor_test_fixtures::clock(),
@@ -5366,7 +5366,7 @@ mod tests {
     /// eight, and both survive locking.
     #[test]
     fn pinned_and_recent_entries_are_kept_on_this_device_per_vault() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = vault_holding(dir.path(), &vor_test_fixtures::clock(), &[]);
         let shortcuts = |reply: &serde_json::Value| {
             assert_eq!(reply["kind"], "shortcuts");
@@ -5433,7 +5433,7 @@ mod tests {
     /// made from, so a person can match it against the release checksums.
     #[test]
     fn about_names_this_builds_version_and_commit() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1131, "about", &vor_test_fixtures::clock()),
@@ -5452,7 +5452,7 @@ mod tests {
     /// is explicitly revealed; a plain field is in all three.
     #[test]
     fn a_secret_field_stays_out_of_every_listing_until_revealed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let fields = [
             ("Username", "plain", "user-canary"),
             ("Website", "plain", "https://url-canary"),
@@ -5500,7 +5500,7 @@ mod tests {
 
     #[test]
     fn an_entry_opens_with_its_fields_in_order_and_reveals_one_secret_at_a_time() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let mut app = vault_holding(
             dir.path(),
@@ -5607,7 +5607,7 @@ mod tests {
     /// write that compares the reviewed set with the entry's current one.
     #[test]
     fn a_save_fills_unchanged_fields_from_the_version_the_draft_started_from() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = mail_and_bank(dir.path(), &vor_test_fixtures::clock());
         let first = current_revision(&mut app, "Mail");
         answer(
@@ -5661,7 +5661,7 @@ mod tests {
     /// that is no longer the entry's current one; nothing is saved.
     #[test]
     fn a_save_refuses_unchanged_fields_it_cannot_fill() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = mail_and_bank(dir.path(), &vor_test_fixtures::clock());
         let first = current_revision(&mut app, "Mail");
         let bank = current_revision(&mut app, "Bank");
@@ -5717,7 +5717,7 @@ mod tests {
 
     #[test]
     fn a_totp_field_shows_its_code_at_the_vaults_time_and_its_countdown() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         // RFC 6238's SHA-1 seed, "12345678901234567890", in base32.
         let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -5787,7 +5787,7 @@ mod tests {
 
     #[test]
     fn generate_password_answers_a_new_password_of_the_asked_length_and_kinds() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = vault_holding(dir.path(), &vor_test_fixtures::clock(), &[]);
         let request = serde_json::json!({"kind": "generate_password", "length": 24, "characters": ["digits"]});
         let first = answer(&mut app, &request.clone());
@@ -5816,7 +5816,7 @@ mod tests {
 
     #[test]
     fn application_commands_create_edit_lock_and_reopen_the_real_vault() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut desktop = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),
@@ -5945,7 +5945,7 @@ mod tests {
     /// vault changes.
     #[test]
     fn list_carries_current_versions_and_history_comes_on_request() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),
@@ -6046,7 +6046,7 @@ mod tests {
     /// nothing, and the home's password removes the whole batch.
     #[test]
     fn the_owner_approves_the_old_versions_due_to_leave_in_one_batch() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1133, "due prunes", &vor_test_fixtures::clock()),
@@ -6121,7 +6121,7 @@ mod tests {
     /// password takes effect, once.
     #[test]
     fn an_unlocked_home_approves_nothing_without_a_fresh_proof() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1132, "approval", &vor_test_fixtures::clock()),
@@ -6184,7 +6184,7 @@ mod tests {
 
     #[test]
     fn onion_retention_is_explicit_bounded_and_survives_reopen() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut app = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1131, "retention", &vor_test_fixtures::clock()),
@@ -6233,7 +6233,7 @@ mod tests {
 
     #[test]
     fn auto_lock_defaults_to_ten_minutes_and_is_kept_per_vault_on_this_device() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut desktop = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),
@@ -6281,7 +6281,7 @@ mod tests {
 
     #[test]
     fn appearance_defaults_to_system_and_is_kept_sealed_in_the_home_on_this_device() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut desktop = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1102, "application", &vor_test_fixtures::clock()),
@@ -6322,7 +6322,7 @@ mod tests {
     /// and leaves another vault's own setting alone.
     #[test]
     fn every_toggle_is_off_by_default_and_kept_per_vault_on_this_device() {
-        let homes = [0, 1].map(|_| tempfile::tempdir().unwrap());
+        let homes = [0, 1].map(|_| vor_test_fixtures::vault_directory());
         let [mut first, mut second] = [0, 1].map(|index| {
             Application::new(
                 homes[index].path().to_owned(),
@@ -6398,7 +6398,7 @@ mod tests {
 
     #[test]
     fn change_password_rewraps_the_open_vault_and_keeps_it_open() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let mut desktop = Application::new(
             dir.path().to_owned(),
             vor_test_fixtures::provider(1101, "application", &vor_test_fixtures::clock()),

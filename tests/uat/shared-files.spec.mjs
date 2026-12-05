@@ -94,7 +94,7 @@ test('shared file: join, receive owner bytes, resume while the owner is locked, 
   const network=fileNetwork(run.routes[0].registry);
   const key='Parcels/Little parcel';
   let ownerChoice=null, recipientChoice=null;
-  const folders=homes.map(home=>join(home,'chosen'));
+  const folders=homes.map((_, i)=>join(run.session, `chosen-${i}`));
   await Promise.all(folders.map(folder=>mkdir(folder)));
   try {
     const owner=await launch(contexts[0],engines[0],{pickFile:async command=>command==='choose_folder'?folders[0]:ownerChoice});
@@ -147,7 +147,8 @@ test('shared file: join, receive owner bytes, resume while the owner is locked, 
       await showVault(recipient, 'shared');
       expect(saved).toBe(join(folders[1],'original.bin'));
       expect(await readFile(saved)).toEqual(bytes);
-      expect(await holding(homes[1],bytes,'original.bin')).toEqual([saved]);
+      expect(await holding(homes[1],bytes,'original.bin')).toEqual([]);
+      expect(await holding(folders[1],bytes,'original.bin')).toEqual([saved]);
       await expect.poll(receiving).toEqual([]);
       await unlock(owner,'owner password');
       await goOnline(owner);
@@ -240,7 +241,7 @@ test('real clients: a login attachment downloads into the receiving private vaul
   const run = await clients(browser, ['login-file-owner', 'login-file-member']);
   const [ownerEngine, memberEngine] = run.engines;
   const source = join(run.homes[0], 'recovery.txt');
-  const output = join(run.homes[1], 'chosen');
+  const output = join(run.session, 'chosen');
   const bytes = Buffer.from('recovery attachment marker 7dce: keep these bytes');
   await writeFile(source, bytes);
   await mkdir(output);

@@ -60,9 +60,12 @@ test('twenty joins in a minute converge, then exclude removed members', async ({
       expect(contents).toHaveLength(21);
       for (const engine of engines) expect(await snapshot(engine)).toEqual(contents);
     }).toPass({timeout:240000});
-    // Remove three members in a burst. Survivors must first agree on the
-    // reduced roster before testing that post-removal edits cannot leak.
-    for (const engine of engines.slice(1, 4)) {
+    // Keep all three on the same writable epoch while the owner removes
+    // them. A later removal can otherwise see an earlier rekey before its
+    // key arrives, so the local edit would fail before testing exclusion.
+    const removed = engines.slice(1, 4);
+    await Promise.all(removed.map(engine => engine.invoke({kind:'go_offline', shared: 0})));
+    for (const engine of removed) {
       const device = (await membership(engine)).local;
       const reply = await engines[0].invoke({kind:'request_removal', shared: 0, device});
       const request = reply.membership.pending.find(item => item.device === device).request;
@@ -78,12 +81,15 @@ test('twenty joins in a minute converge, then exclude removed members', async ({
     await Promise.all(members.slice(3).map(page => seeSecret(page, 'After removal', 'survivors only')));
     for (let i = 1; i <= 3; i++) {
       await saveSecret(pages[i], `Excluded ${i}`, 'must stay excluded');
-      await engines[i].invoke({kind:'sync', shared: 0});
     }
+    await Promise.all(removed.map(async engine => {
+      await engine.invoke({kind:'go_online', shared: 0});
+      await engine.invoke({kind:'sync', shared: 0});
+    }));
     // Observe each Sync's end, whichever it is. Removed devices may still
     // match each other in their old epoch. The security invariant is the
     // absence of data across the removal boundary.
-    await Promise.all(engines.slice(1, 4).map(engine =>
+    await Promise.all(removed.map(engine =>
       expect.poll(async () => ['checked', 'synced', 'unreached']
         .includes((await engine.invoke({kind:'list'})).shared[0].sync.kind),
         {timeout:90000}).toBe(true)));
@@ -91,7 +97,7 @@ test('twenty joins in a minute converge, then exclude removed members', async ({
     for (const engine of survivors) {
       expect((await snapshot(engine)).some(([key]) => key.startsWith('Excluded '))).toBe(false);
     }
-    for (const engine of engines.slice(1, 4)) {
+    for (const engine of removed) {
       expect((await snapshot(engine)).some(([key]) => key === 'After removal')).toBe(false);
     }
   } finally {

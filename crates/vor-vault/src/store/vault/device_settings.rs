@@ -274,7 +274,7 @@ mod tests {
     }
     #[test]
     fn malformed_storage_is_a_corruption_error() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = EntryStore::create(
             &directory.path().join("vault.db"),
             vor_test_fixtures::group(1),
@@ -297,7 +297,7 @@ mod tests {
     /// a byte that is neither off nor on is refused under its own name.
     #[test]
     fn a_toggle_is_off_until_set_and_refuses_a_malformed_state() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut store = EntryStore::create(
             &directory.path().join("vault.db"),
             vor_test_fixtures::group(1),
@@ -329,7 +329,7 @@ mod tests {
     /// a row under another layer is not that setting.
     #[test]
     fn every_setting_is_kept_under_its_owning_layer() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut store = EntryStore::create(
             &directory.path().join("vault.db"),
             vor_test_fixtures::group(1),

@@ -236,7 +236,7 @@ fn entries(directory: &Path) -> Vec<PathBuf> {
 
 #[tokio::test(start_paused = true)]
 async fn a_shared_file_reaches_a_member_with_its_own_credential() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(3);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let (sharer_device, recipient_device) = (&members[0], &members[1]);
@@ -341,7 +341,7 @@ impl Reports {
 /// through the padding, so the bar moves to its end.
 #[tokio::test(start_paused = true)]
 async fn every_file_job_reports_its_progress_after_each_record() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let sharer = agent(&members[0], &ids, &home.path().join("sharer"));
@@ -401,7 +401,7 @@ async fn every_file_job_reports_its_progress_after_each_record() {
 /// telling files from values never reads a value again.
 #[test]
 fn stored_versions_are_recorded_as_files_or_values() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let mut members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -494,7 +494,7 @@ fn stored_versions_are_recorded_as_files_or_values() {
 /// entry left as it was by every reconcile: serving follows the roster.
 #[tokio::test(start_paused = true)]
 async fn a_new_member_is_served_a_file_shared_before_it_joined_and_reconcile_writes_nothing() {
-    let home = Arc::new(tempfile::tempdir().unwrap());
+    let home = Arc::new(vor_test_fixtures::vault_directory());
     let mut members = devices_in(&home, 3);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let sharer = agent(&members[0], &ids, &home.path().join("sharer"));
@@ -559,7 +559,7 @@ fn commit_a_removal(view: &Roster) {
 /// the conflict stays for a person to review.
 #[tokio::test(start_paused = true)]
 async fn a_removal_ends_the_removed_members_downloads_of_a_conflicted_file_version() {
-    let home = Arc::new(tempfile::tempdir().unwrap());
+    let home = Arc::new(vor_test_fixtures::vault_directory());
     let mut members = devices_in(&home, 3);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let removed = members[2].id();
@@ -647,7 +647,7 @@ async fn a_removal_ends_the_removed_members_downloads_of_a_conflicted_file_versi
 
 #[test]
 fn the_sharer_saves_a_copy_of_its_own_committed_file_any_number_of_times() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let sharer = agent(&members[0], &ids, &home.path().join("sharer"));
@@ -811,7 +811,7 @@ async fn download_from(
 /// its own.
 #[tokio::test(start_paused = true)]
 async fn a_members_text_edit_carries_every_attachment_and_each_is_still_served() {
-    let home = Arc::new(tempfile::tempdir().unwrap());
+    let home = Arc::new(vor_test_fixtures::vault_directory());
     let mut members = devices_in(&home, 3);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let sharer = agent(&members[0], &ids, &home.path().join("sharer"));
@@ -908,7 +908,7 @@ async fn a_members_text_edit_carries_every_attachment_and_each_is_still_served()
 /// along with the version concurrent with it.
 #[tokio::test(start_paused = true)]
 async fn a_file_a_member_keeps_in_a_conflict_is_still_served() {
-    let home = Arc::new(tempfile::tempdir().unwrap());
+    let home = Arc::new(vor_test_fixtures::vault_directory());
     let mut members = devices_in(&home, 3);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let (sharer, descriptor, _) = share_draft(&mut members, home.path());
@@ -958,7 +958,7 @@ async fn a_file_a_member_keeps_in_a_conflict_is_still_served() {
 /// shares it again.
 #[tokio::test(start_paused = true)]
 async fn a_file_its_sharer_writes_back_itself_is_served_again() {
-    let home = Arc::new(tempfile::tempdir().unwrap());
+    let home = Arc::new(vor_test_fixtures::vault_directory());
     let mut members = devices_in(&home, 3);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let (sharer, descriptor, value) = share_draft(&mut members, home.path());
@@ -996,7 +996,7 @@ async fn a_file_its_sharer_writes_back_itself_is_served_again() {
 
 /// The shared file, hosted, and the recipient device's signed download.
 struct Hosted {
-    home: tempfile::TempDir,
+    home: vor_test_fixtures::TemporaryStorageDir,
     members: Vec<Device>,
     /// The sharing device's view of the vault.
     sharer: Arc<Roster>,
@@ -1017,7 +1017,7 @@ impl Hosted {
 
     /// As `new`, with the sharer's file state on `disk`.
     fn sharing_from(disk: Arc<dyn Disk>) -> Self {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let mut members = devices(2);
         let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
         let view = Roster::new(&ids);
@@ -1253,7 +1253,7 @@ async fn a_download_whose_records_cannot_be_committed_is_finished_by_the_next_at
 
 #[test]
 fn a_copy_that_cannot_be_placed_leaves_nothing_behind() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let disk = Arc::new(FaultDisk::new(Faulty::default()));
@@ -1300,7 +1300,7 @@ fn a_copy_that_cannot_be_placed_leaves_nothing_behind() {
 /// entry, and the next opening of file state clears it.
 #[test]
 fn a_temporary_path_the_disk_cannot_check_stays_journaled_until_file_state_opens_again() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -1343,7 +1343,7 @@ fn a_temporary_path_the_disk_cannot_check_stays_journaled_until_file_state_opens
 fn a_journaled_file_in_a_folder_the_disk_cannot_check_is_deleted_once_it_can() {
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let state = home.path().join("sharer");
     let (descriptor, _) = shared_at(&state, &members, 3 * CHUNK_BYTES + 5, 38);
     let chosen = home.path().join("chosen");
@@ -1388,7 +1388,7 @@ fn a_journaled_file_in_a_folder_the_disk_cannot_check_is_deleted_once_it_can() {
 /// removes them.
 #[test]
 fn file_state_that_cannot_clean_up_after_a_crash_opens_only_once_it_can() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -1494,7 +1494,7 @@ async fn a_stored_download_the_disk_cannot_read_is_kept_and_reads_once_it_can() 
 #[test]
 fn a_seed_replays_the_temporary_name_a_saved_copy_writes_under() {
     let run = |seed: u64| -> Vec<String> {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let members = devices(1);
         let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
         let disk = Arc::new(FaultDisk::new(Faulty::default()));
@@ -1541,7 +1541,7 @@ fn header(_: &UnboundDescriptor) -> usize {
 }
 
 fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
+    vor_fs::create_storage_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let path = entry.unwrap().path();
         let target = to.join(path.file_name().unwrap());
@@ -1628,7 +1628,7 @@ impl Faults for Gated {
 
 #[test]
 fn once_cancel_returns_a_save_writes_and_places_nothing_more() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let (reached, reaching) = std::sync::mpsc::channel();
@@ -1723,7 +1723,7 @@ impl std::io::Read for Canceling<'_> {
 
 #[test]
 fn a_canceled_import_keeps_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -1743,7 +1743,7 @@ fn a_canceled_import_keeps_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn opening_commits_copies_whose_entry_committed_and_deletes_the_rest() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let mut members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -1801,7 +1801,7 @@ async fn opening_commits_copies_whose_entry_committed_and_deletes_the_rest() {
     let stop = CancellationToken::new();
     let _serving = serve(&network, sharer, &stop);
     let recipient = agent(&members[1], &ids, &home.path().join("recipient"));
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = vor_test_fixtures::vault_directory();
     let credential = vor_files::test_utils::credential(&members[1].access(), &written).unwrap();
     recipient
         .download(
@@ -1839,7 +1839,7 @@ async fn heal_after_one_stall(network: &MockNetwork, bytes: u64) {
 async fn a_download_waits_through_an_unreachable_and_a_stalled_sharer_then_finishes() {
     use vor_files::record::WIRE_RECORD_BYTES;
     const STALLED_AT: usize = 100_000;
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let sharer = agent(&members[0], &ids, &home.path().join("sharer"));
@@ -1910,7 +1910,7 @@ async fn a_download_waits_through_an_unreachable_and_a_stalled_sharer_then_finis
 
 #[tokio::test(start_paused = true)]
 async fn a_device_removed_from_the_vault_stops_downloading() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let sharer = agent(&members[0], &ids, &home.path().join("sharer"));
@@ -2283,7 +2283,7 @@ fn held_input(
 
 #[test]
 fn file_state_answers_and_cancel_returns_while_an_import_is_held_mid_file() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -2333,7 +2333,7 @@ fn file_state_answers_and_cancel_returns_while_an_import_is_held_mid_file() {
 
 #[test]
 fn an_import_that_cannot_be_flushed_or_placed_is_never_recorded() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let disk = Arc::new(FaultDisk::new(Faulty::default()));
@@ -2431,7 +2431,7 @@ fn shared_at(
 
 #[test]
 fn cancel_returns_while_a_saved_copy_is_being_flushed_and_nothing_is_placed() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -2569,9 +2569,9 @@ fn an_import_cut_off_at_any_step_leaves_no_copy_without_data_and_no_untracked_fi
     let data = vec![8u8; 3 * CHUNK_BYTES + 5];
     let mut at = 0;
     loop {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let state = home.path().join("sharer");
-        std::fs::create_dir_all(&state).unwrap();
+        vor_fs::create_storage_dir_all(&state).unwrap();
         let disk = Crashing::new(at, vec![state.clone()], home.path().join("image"));
         let sharer = agent_on(&members[0], &ids, &state, disk.clone());
         let descriptor = sharer
@@ -2626,7 +2626,7 @@ fn a_saved_copy_cut_off_at_any_step_leaves_no_plaintext_behind_and_the_folder_ot
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let mut at = 0;
     loop {
-        let home = tempfile::tempdir().unwrap();
+        let home = vor_test_fixtures::vault_directory();
         let state = home.path().join("sharer");
         let (descriptor, data) = shared_at(&state, &members, 3 * CHUNK_BYTES + 5, 35);
         let chosen = home.path().join("chosen");
@@ -2692,7 +2692,7 @@ async fn a_download_cut_off_at_any_step_resumes_and_never_records_a_copy_without
     loop {
         let name = format!("recipient {at}");
         let state = hosted.state(&name);
-        std::fs::create_dir_all(&state).unwrap();
+        vor_fs::create_storage_dir_all(&state).unwrap();
         let disk = Crashing::new(
             at,
             vec![state.clone()],
@@ -2797,7 +2797,7 @@ async fn an_entry_forging_a_received_files_id_is_not_stored_here_and_disturbs_no
 
 #[test]
 fn an_entry_forging_a_shared_files_id_is_not_stored_here_and_disturbs_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -2892,7 +2892,7 @@ impl Faults for Raced {
 
 #[test]
 fn a_temporary_name_another_program_took_is_never_deleted() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(1);
     let ids: BTreeSet<_> = members.iter().map(Device::id).collect();
     let state = home.path().join("sharer");
@@ -2917,7 +2917,7 @@ fn a_temporary_name_another_program_took_is_never_deleted() {
 
 #[test]
 fn a_published_copy_survives_a_failed_commit_for_recovery() {
-    let home = Arc::new(tempfile::tempdir().unwrap());
+    let home = Arc::new(vor_test_fixtures::vault_directory());
     let mut members = devices_in(&home, 2);
     let ids = members.iter().map(Device::id).collect();
     let directory = home.path().join("sharer");
@@ -2974,7 +2974,7 @@ fn temporary(name: &str) -> bool {
 
 #[tokio::test(start_paused = true)]
 async fn a_private_only_copy_cannot_be_served_even_with_its_id() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let members = devices(2);
     let ids = members.iter().map(Device::id).collect();
     let private = agent(&members[0], &ids, &home.path().join("private-only"));

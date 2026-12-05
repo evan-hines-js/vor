@@ -120,7 +120,7 @@ fn a_manual_sync_ends_and_a_later_press_holds_a_discovery_from_an_independent_co
         .start_paused(true)
         .build()
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let vaults = vor_test_fixtures::local_group(
         dir.path(),
@@ -277,7 +277,7 @@ fn cancelling_between_selections_stops_the_second_attempt_despite_repeated_click
         .start_paused(true)
         .build()
         .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let vaults = vor_test_fixtures::local_group(
         dir.path(),

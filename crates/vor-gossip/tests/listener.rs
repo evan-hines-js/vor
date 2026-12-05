@@ -16,7 +16,7 @@ use vor_vault::local::LocalVault;
 #[tokio::test(start_paused = true)]
 async fn listener_bounds_connections_and_shuts_down_stalled_tasks() {
     for capacity in [1, 2] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = vor_test_fixtures::vault_directory();
         let key = vor_test_fixtures::test_master_key_arc();
         let network = MockNetwork::new();
         let client = network.dial_port(0);

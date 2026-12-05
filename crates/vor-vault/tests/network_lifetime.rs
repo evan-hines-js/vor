@@ -2,7 +2,7 @@ use vor_vault::local::{LocalVault, LocalVaultError, LocalVaultStatus};
 
 #[test]
 fn joining_network_restart_expires_old_work_and_preserves_the_request() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(
@@ -48,7 +48,7 @@ fn joining_network_restart_expires_old_work_and_preserves_the_request() {
 
 #[test]
 fn admission_keeps_the_current_network_lease_for_retries() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = LocalVault::create(

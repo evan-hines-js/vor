@@ -34,7 +34,7 @@ fn future_epoch_then_missing_commit_then_stale_entry_recovers_without_rollback()
         .map(|i| vor_test_fixtures::provider(9, &format!("device-{i}"), &clock))
         .collect();
     let key = vor_test_fixtures::test_master_key_arc();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let owner_path = dir.path().join("owner.db");
     let member_path = dir.path().join("member.db");
     let mut owner =

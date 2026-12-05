@@ -84,4 +84,12 @@ jobs:
       - name: cargo-auditable
         run: cargo install --locked cargo-auditable@"$CARGO_AUDITABLE_VERSION"
       - name: Build twice at different paths and compare
+        id: compare
         run: scripts/reproducible-build.sh verify ${{ matrix.package }} ${{ matrix.bin }}
+      - name: Keep differing Windows executables for diagnosis
+        if: failure() && steps.compare.outputs.mismatch_directory != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reproducibility-differences-${{ matrix.bin }}
+          path: ${{ steps.compare.outputs.mismatch_directory }}/out-*/*.exe
+          retention-days: 3

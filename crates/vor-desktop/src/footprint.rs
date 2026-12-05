@@ -361,12 +361,16 @@ mod tests {
         )
     }
 
+    fn runtime_path() -> &'static str {
+        if cfg!(windows) {
+            "C:/run/user/1000"
+        } else {
+            "/run/user/1000"
+        }
+    }
+
     fn runtime() -> BTreeMap<String, OsString> {
-        [(
-            "XDG_RUNTIME_DIR".to_owned(),
-            OsString::from("/run/user/1000"),
-        )]
-        .into()
+        [("XDG_RUNTIME_DIR".to_owned(), OsString::from(runtime_path()))].into()
     }
 
     #[test]
@@ -406,7 +410,7 @@ mod tests {
     #[test]
     fn every_framework_directory_points_into_scratch() {
         for (platform, base) in [
-            (Platform::Linux, "/run/user/1000"),
+            (Platform::Linux, runtime_path()),
             (Platform::MacOs, "/Volumes/STICK/vor/run"),
         ] {
             let Ok(Start::Again { environment }) =

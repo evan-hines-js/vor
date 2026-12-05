@@ -20,12 +20,12 @@ test('a failed context close still stops every backend and removes test homes', 
     for (const engine of run.engines) {
       await expect(engine.invoke({kind: 'list'})).rejects.toThrow('Vault API exited');
     }
-    for (const path of [...run.homes, run.routes[0].registry]) {
+    for (const path of [...run.homes, run.session]) {
       await expect(access(path)).rejects.toThrow();
     }
   } finally {
     // Preserve cleanup even while this regression is red.
     await Promise.all(run.engines.map(engine => engine.stop()));
-    await Promise.all([...run.homes, run.routes[0].registry].map(path => rm(path, {recursive: true, force: true})));
+    await Promise.all([...run.homes, run.session].map(path => rm(path, {recursive: true, force: true})));
   }
 });

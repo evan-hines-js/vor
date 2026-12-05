@@ -66,7 +66,7 @@ fn shown(vault: &Vault, name: &str) -> EntryContent {
 }
 
 struct World {
-    _dir: tempfile::TempDir,
+    _dir: vor_test_fixtures::TemporaryStorageDir,
     group: GroupId,
     owner: Vault,
     writer: Vault,
@@ -79,7 +79,7 @@ fn world(byte: u8) -> World {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(9400, label, &clock);
     let group = GroupId::from_bytes([byte; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));
     let (writer, writer_session) = vor_test_fixtures::joined_with_session(
@@ -234,7 +234,7 @@ fn the_mailbox_refuses_what_vault_policy_refuses() {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(9401, label, &clock);
     let group = GroupId::from_bytes([93; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));
     let (mut contributor, contributor_session) = vor_test_fixtures::joined_with_session(
@@ -356,7 +356,7 @@ fn a_new_reader_reads_every_generation() {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(9402, label, &clock);
     let group = GroupId::from_bytes([95; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));
     owner
@@ -437,7 +437,7 @@ fn a_key_grant_a_storage_failure_cut_short_is_issued_at_the_next_exchange() {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(9403, label, &clock);
     let group = GroupId::from_bytes([97; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let owner_path = dir.path().join("owner.db");
     let mut owner = vor_test_fixtures::owner_vault(&owner_path, group, provider("owner"));
     let mut staying = vor_test_fixtures::join_vault(
@@ -487,7 +487,7 @@ fn a_reader_waiting_for_the_next_generations_grant_still_reads_what_it_read() {
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(9404, label, &clock);
     let group = GroupId::from_bytes([98; 32]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider("owner"));
     let reader_path = dir.path().join("reader.db");

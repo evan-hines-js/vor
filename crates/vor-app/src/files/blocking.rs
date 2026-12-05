@@ -1,6 +1,6 @@
 //! File jobs on the blocking pool, which abort cannot stop. Each job is
 //! counted from the moment it is admitted, before the pool runs it, until it
-//! returns and has dropped its keys, or is dropped unrun. Dropping
+//! returns and its worker stack is scrubbed, or is dropped unrun. Dropping
 //! [`Blocking`] waits for the count to reach zero, so once it returns no job
 //! is running, and none can start: every job was admitted through it.
 #[cfg(all(test, vor_loom))]
@@ -64,7 +64,28 @@ impl Blocking {
         runtime: &tokio::runtime::Handle,
         job: impl FnOnce() + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        self.pool.spawn(runtime, Box::new(self.admit(job)))
+        self.pool.spawn(
+            runtime,
+            Box::new(self.admit(move || {
+                let _scrub = ScrubOnReturn;
+                run_file_job(job);
+            })),
+        )
+    }
+}
+
+// Keep the file and backup cryptography below the frame that scrubs the
+// worker before its place in the job count is released.
+#[inline(never)]
+fn run_file_job(job: impl FnOnce()) {
+    job();
+}
+
+struct ScrubOnReturn;
+
+impl Drop for ScrubOnReturn {
+    fn drop(&mut self) {
+        vor_fs::memory::scrub_stack();
     }
 }
 

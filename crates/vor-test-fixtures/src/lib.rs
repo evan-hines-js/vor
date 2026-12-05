@@ -16,6 +16,49 @@ pub mod egress;
 pub mod entry;
 pub mod faults;
 
+pub use vor_fs::TemporaryStorageDir;
+
+/// A fresh directory suitable for placing a test vault database directly inside.
+///
+/// # Panics
+/// If the temporary volume cannot create a vault storage directory.
+#[must_use]
+pub fn vault_directory() -> TemporaryStorageDir {
+    TemporaryStorageDir::new_in(&std::env::temp_dir()).expect("temporary vault storage")
+}
+
+/// A mounted test stick whose mount point can disappear while a database
+/// on it stays open. Windows permits moving a junction in that case.
+///
+/// # Panics
+/// If the temporary filesystem cannot create the mount point.
+#[must_use]
+pub fn mounted_stick(root: &Path) -> std::path::PathBuf {
+    let mounts = root.join("Volumes");
+    std::fs::create_dir(&mounts).expect("mount directory");
+    let stick = mounts.join("STICK");
+    #[cfg(not(windows))]
+    std::fs::create_dir(&stick).expect("test stick");
+    #[cfg(windows)]
+    {
+        let target = root.join("volume-data");
+        std::fs::create_dir(&target).expect("stick contents");
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command",
+                "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:VOR_TEST_MOUNT -Target $env:VOR_TEST_VOLUME | Out-Null"])
+            .env("VOR_TEST_MOUNT", &stick)
+            .env("VOR_TEST_VOLUME", &target)
+            .output()
+            .expect("create mount junction");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    stick
+}
+
 /// A moment for a test handshake outside every pace window: each call is
 /// one held window of a full vault, the longest hold, after the previous
 /// one, so a test that meets the same

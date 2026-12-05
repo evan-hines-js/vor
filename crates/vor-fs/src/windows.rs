@@ -114,26 +114,31 @@ fn local_string(text: &Local<u16>) -> io::Result<String> {
 /// The access list `private_descriptor` sets, in the form Windows reports it:
 /// protected, with exactly the current user's and SYSTEM's entries. Windows
 /// may add the auto-inherited flag and order the entries its own way.
-fn is_private_sddl(sddl: &str, user: &str) -> bool {
-    let Some(rest) = sddl.strip_prefix("D:") else {
-        return false;
-    };
-    let (flags, entries) = rest.split_at(rest.find('(').unwrap_or(rest.len()));
+fn protected_entries(sddl: &str) -> Option<Vec<&str>> {
+    let rest = sddl.strip_prefix("D:")?;
+    let (flags, entries) = rest.split_once('(')?;
     if !flags.contains('P') {
-        return false;
+        return None;
     }
-    let mut entries: Vec<&str> = match entries
-        .strip_prefix('(')
-        .and_then(|entries| entries.strip_suffix(')'))
-    {
-        Some(entries) => entries.split(")(").collect(),
-        None => return false,
-    };
+    let mut entries: Vec<_> = entries.strip_suffix(')')?.split(")(").collect();
     entries.sort_unstable();
-    let user = format!("A;OICI;FA;;;{user}");
-    let mut expected = [user.as_str(), "A;OICI;FA;;;SY"];
-    expected.sort_unstable();
-    entries == expected
+    Some(entries)
+}
+
+fn descriptor_sddl(descriptor: &Local<core::ffi::c_void>) -> io::Result<String> {
+    let mut text = ptr::null_mut();
+    // SAFETY: the descriptor stays allocated throughout the call and the
+    // returned NUL-terminated string is owned by Local.
+    check(unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor.0,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &raw mut text,
+            ptr::null_mut(),
+        )
+    })?;
+    local_string(&Local(text))
 }
 
 /// The directory at `path` carries exactly the private access list.
@@ -160,21 +165,14 @@ pub(crate) fn verify_private(path: &Path) -> io::Result<()> {
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
-    let descriptor = Local(descriptor);
-    let mut text = ptr::null_mut();
-    // SAFETY: `descriptor` is valid (above); `text` receives a LocalAlloc
-    // string on success, and its length output may be null.
-    check(unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor.0,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &raw mut text,
-            ptr::null_mut(),
-        )
-    })?;
-    let sddl = local_string(&Local(text))?;
-    if is_private_sddl(&sddl, &current_user()?) {
+    // Windows may format a full account SID with an alias such as LA.
+    // Serialize both descriptors the same way so aliases identify precisely
+    // the account to which Windows resolved them.
+    let actual = descriptor_sddl(&Local(descriptor))?;
+    let expected = descriptor_sddl(&private_descriptor()?)?;
+    if protected_entries(&actual)
+        .is_some_and(|entries| Some(entries) == protected_entries(&expected))
+    {
         Ok(())
     } else {
         Err(io::Error::new(
@@ -355,7 +353,13 @@ pub(crate) fn error_mode() -> u32 {
 
 /// How much more of this process Windows keeps resident than it would on
 /// its own: room for Vor's working memory, its pinned keys included.
+#[cfg(not(feature = "test-utils"))]
 const RESIDENT_BYTES: usize = 64 * 1024 * 1024;
+
+// Test processes can host several multi-device worlds at once. Their keys
+// and SQLCipher connections all share one Windows working-set reservation.
+#[cfg(feature = "test-utils")]
+const RESIDENT_BYTES: usize = 512 * 1024 * 1024;
 
 /// Raise this process's minimum working set by [`RESIDENT_BYTES`], as a
 /// hard minimum, so that much of its memory stays in RAM and the pages Vor
@@ -377,13 +381,16 @@ pub(crate) fn keep_out_of_swap() -> crate::SwapProtection {
         return crate::SwapProtection::PinnedKeys;
     }
     let raised = minimum.saturating_add(RESIDENT_BYTES);
+    // Preserve the gap between limits. Collapsing both to the new minimum
+    // makes Windows Server reject the reservation.
+    let upper = maximum.saturating_add(RESIDENT_BYTES);
     // SAFETY: the pseudo-handle needs no closing; the sizes are plain
     // values with the maximum at least the minimum.
     let set = unsafe {
         SetProcessWorkingSetSizeEx(
             GetCurrentProcess(),
             raised,
-            maximum.max(raised),
+            upper,
             QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE,
         )
     };
@@ -463,16 +470,21 @@ fn hibernation_on() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_private_sddl;
+    use super::protected_entries;
 
     #[test]
     fn only_the_protected_user_and_system_list_is_private() {
-        let user = "S-1-5-21-1-2-3-1001";
+        let expected =
+            protected_entries("D:P(A;OICI;FA;;;S-1-5-21-1-2-3-1001)(A;OICI;FA;;;SY)").unwrap();
         for private in [
             "D:P(A;OICI;FA;;;S-1-5-21-1-2-3-1001)(A;OICI;FA;;;SY)",
             "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;S-1-5-21-1-2-3-1001)",
         ] {
-            assert!(is_private_sddl(private, user), "{private}");
+            assert_eq!(
+                protected_entries(private).as_ref(),
+                Some(&expected),
+                "{private}"
+            );
         }
         for open in [
             "D:(A;OICI;FA;;;S-1-5-21-1-2-3-1001)(A;OICI;FA;;;SY)",
@@ -483,7 +495,7 @@ mod tests {
             "D:P",
             "",
         ] {
-            assert!(!is_private_sddl(open, user), "{open}");
+            assert_ne!(protected_entries(open).as_ref(), Some(&expected), "{open}");
         }
     }
 }

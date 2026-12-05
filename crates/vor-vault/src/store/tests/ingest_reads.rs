@@ -61,7 +61,7 @@ fn decoded() -> usize {
     DECODED.with(std::cell::Cell::take)
 }
 
-fn store(directory: &tempfile::TempDir, number: u8) -> EntryStore {
+fn store(directory: &vor_test_fixtures::TemporaryStorageDir, number: u8) -> EntryStore {
     EntryStore::create(
         &directory.path().join("vault.db"),
         group(number),
@@ -72,7 +72,7 @@ fn store(directory: &tempfile::TempDir, number: u8) -> EntryStore {
 
 #[test]
 fn a_merge_decodes_no_stored_version_and_a_write_only_the_current_ones() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = store(&directory, 5);
     let (a, b) = (clock_signer(group(5), 1), clock_signer(group(5), 2));
     let mut head = version(&a, &[], 0, 0);
@@ -227,7 +227,7 @@ fn stored_current(store: &EntryStore) -> BTreeSet<RevisionId> {
 #[test]
 fn stored_supersession_matches_the_full_projection() {
     for seed in 0..8 {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut store = store(&directory, 6);
         let mut reference = Reference::default();
         let mut rng = vor_sim::Seed(seed).stream("ingest-reads");

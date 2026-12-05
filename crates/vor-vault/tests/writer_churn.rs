@@ -27,7 +27,7 @@ fn value(text: &str) -> EntryValue {
 
 #[test]
 fn a_vault_keeps_working_after_churning_more_writers_than_a_clock_holds() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut owner = vor_test_fixtures::owner_vault(
         &directory.path().join("owner.db"),
         GroupId::from_bytes([77; 32]),
@@ -118,7 +118,7 @@ fn a_vault_keeps_working_after_churning_more_writers_than_a_clock_holds() {
 #[test]
 fn twenty_members_in_one_minute_converge_after_delayed_catch_up_and_removal() {
     for seed in [5151, 5152] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let group = GroupId::from_bytes([78; 32]);
         let mut owner = vor_test_fixtures::owner_vault(

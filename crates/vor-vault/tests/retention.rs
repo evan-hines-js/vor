@@ -20,7 +20,7 @@ use vor_vault::{
 const DAY: Duration = Duration::from_hours(24);
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     seed: u64,
     group: GroupId,
     clock: Arc<Clock>,
@@ -38,7 +38,7 @@ fn world(seed: u8, clocks: &dyn Fn(&str) -> Arc<Clock>) -> World {
     let clock = clocks("owner");
     let provider =
         |label: &str, clock: &Arc<Clock>| vor_test_fixtures::provider(seed, label, clock);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([u8::try_from(seed % 251).unwrap(); 32]);
     let mut owner = vor_test_fixtures::owner_vault(
         &directory.path().join("owner.db"),

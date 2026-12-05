@@ -195,6 +195,7 @@ button.primary:hover:not(:disabled) { background: var(--accent-strong); border-c
 button.quiet { background: transparent; border-color: transparent; color: var(--muted); padding: 0 10px; }
 button.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 button.danger { background: var(--danger); border-color: var(--danger); color: var(--danger-text); }
+button.danger:is(:hover, :active):not(:disabled) { background: var(--danger); text-decoration: underline; }
 button.danger-outline { color: var(--danger); border-color: var(--danger); background: transparent; }
 button.danger-outline:hover:not(:disabled) { background: var(--danger-soft); }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -249,6 +250,7 @@ legend { padding: 0 6px; font-weight: 600; color: var(--text); }
 
 /* A choice among a few options: segments in a row, or stacked when long. */
 .choice { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; min-width: 0; }
+#security-dialog .choice { flex-wrap: wrap; }
 .choice-label { font-size: 0.8125rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
 .segments { display: inline-flex; min-width: 0; }
 .segment {
@@ -422,6 +424,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4
 }
 .welcome .card { background: transparent; border: 0; padding: 4px 8px; }
 .welcome .card h1 { font-size: 1.5rem; }
+#connect h1 { white-space: normal; text-wrap: balance; }
 .welcome .card h1, #connect-hint, #early-note, #password-note { text-align: center; }
 .welcome .actions { justify-content: center; margin-top: 16px; }
 .welcome .actions button { min-height: max(40px, var(--control)); padding: 0 18px; font-size: 0.9375rem; }
@@ -896,6 +899,8 @@ button.setting-open::after { content: ""; position: absolute; right: 16px; top: 
   .card.version { padding: 2px 14px; }
   .version-row { grid-template-columns: minmax(4.5rem, auto) minmax(0, 1fr) auto; }
   .version-who { display: none; }
+  .entry-head h2 { font-size: 1.25rem; }
+  #offline-dialog .actions > button { min-width: 0; max-width: 100%; white-space: normal; }
   .here-there { grid-template-columns: minmax(0, 1fr); }
   .stepper { flex-direction: column; }
   .choice { flex-wrap: wrap; }

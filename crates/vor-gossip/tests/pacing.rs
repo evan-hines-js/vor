@@ -24,7 +24,7 @@ use stall::STALL;
 const GROUP: GroupId = GroupId::from_bytes([87; 32]);
 
 struct World {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     vaults: Vec<Arc<Mutex<LocalVault>>>,
     devices: Vec<DeviceKey>,
     network: Arc<MockNetwork>,
@@ -32,7 +32,7 @@ struct World {
 
 impl World {
     fn new(members: usize) -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clock = vor_test_fixtures::clock();
         let vaults =
             vor_test_fixtures::local_group(directory.path(), GROUP, members, |index, stream| {

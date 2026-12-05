@@ -150,7 +150,7 @@ fn approve_through_a_failed_commit(
 
 #[test]
 fn offline_edits_membership_failure_restart_and_reconnect_preserve_conflicts() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let key = test_master_key_arc();
     let id = group(41);
     let mut vaults =
@@ -266,7 +266,7 @@ fn recovery_envelopes_are_bounded_before_any_restore() {
 /// A restored backup has no shared data until normal authorized synchronization.
 #[test]
 fn member_restore_uses_a_fresh_storage_key_and_stays_revocable() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let id = group(42);
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(3303, label, &clock);
@@ -336,7 +336,7 @@ fn member_restore_uses_a_fresh_storage_key_and_stays_revocable() {
 
 #[test]
 fn a_vault_snapshot_reopens_with_its_history_and_member_identity() {
-    let root = tempfile::tempdir().unwrap();
+    let root = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let provider = |label: &str| vor_test_fixtures::provider(3304, label, &clock);
     let key = test_master_key_arc();

@@ -21,7 +21,7 @@ fn dial_unanswered(member: &Vault, owner: &Vault) {
 
 #[test]
 fn two_weeks_of_unanswered_dials_say_no_one_answered_since_the_last_exchange() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let clock = vor_test_fixtures::clock();
     let mut vaults =
         vor_test_fixtures::vault_group(directory.path(), GROUP, 2, 4701, &clock).into_iter();

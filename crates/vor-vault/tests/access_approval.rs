@@ -40,7 +40,7 @@ fn provider(seed: u64) -> vor_crypto::Provider {
 
 #[test]
 fn owner_approval_survives_storage_failure() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([51; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -130,7 +130,7 @@ fn owner_approval_survives_storage_failure() {
 /// still admits it.
 #[test]
 fn a_writer_proposal_to_add_an_outsider_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([52; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -177,7 +177,7 @@ fn a_writer_proposal_to_add_an_outsider_is_refused() {
 
 #[test]
 fn writer_flood_cannot_exhaust_owner_admission_capacity() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let path = dir.path().join("owner.db");
     let group = GroupId::from_bytes([53; 32]);
     let key = vor_test_fixtures::test_master_key_arc();
@@ -240,7 +240,7 @@ fn writer_flood_cannot_exhaust_owner_admission_capacity() {
 /// one never presented to the owner, never applies, whoever proposes it.
 #[test]
 fn an_add_without_a_verified_invitation_proof_never_applies() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([54; 32]);
     let environment = provider(1601);
     let mut owner = vor_test_fixtures::owner_vault(
@@ -279,7 +279,7 @@ fn an_add_without_a_verified_invitation_proof_never_applies() {
 #[test]
 fn the_owner_refuses_access_once_the_vault_is_full() {
     const MAX_MEMBERS: usize = 160;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = vor_test_fixtures::vault_directory();
     let group = GroupId::from_bytes([54; 32]);
     let mut owner =
         vor_test_fixtures::owner_vault(&dir.path().join("owner.db"), group, provider(1601));

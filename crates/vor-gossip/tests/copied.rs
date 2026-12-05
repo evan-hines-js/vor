@@ -43,7 +43,7 @@ fn send(from: &mut Vault, to: &mut Vault) {
 #[tokio::test(start_paused = true)]
 async fn a_copy_overtaken_by_its_device_s_refresh_ends_in_the_production_pull() {
     let clock = vor_test_fixtures::clock();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let provider = |label: &str| vor_test_fixtures::provider(7900, label, &clock);
     let day = || assert!(clock.advance(Duration::from_secs(KEY_REFRESH_INTERVAL_SECONDS)));

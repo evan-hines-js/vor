@@ -145,7 +145,7 @@ async fn serve_healthy(
 }
 
 async fn assert_healthy_peer_progress(hostile_count: usize, repeat: bool) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let (owner, peers) = owner_and_peers(directory.path(), hostile_count + 1);
     let owner = Arc::new(Mutex::new(owner));
     let network = MockNetwork::new();

@@ -16,7 +16,7 @@ fn committer(vault: &mut Vault) -> Committer<VaultAccessMut<'_>> {
 fn a_member_cannot_discard_a_committer_commit_source() {
     let group = GroupId::from_bytes([83; 32]);
     let clock = vor_test_fixtures::clock();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let key = vor_test_fixtures::test_master_key_arc();
     let mut owner = Vault::create(
         &directory.path().join("owner.db"),
@@ -64,7 +64,7 @@ fn a_member_cannot_discard_a_committer_commit_source() {
 fn an_approved_addition_cannot_be_settled_by_a_rejection() {
     let group = GroupId::from_bytes([65; 32]);
     let clock = vor_test_fixtures::clock();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut owner = Vault::create(
         &directory.path().join("owner.db"),
         vor_test_fixtures::test_master_key_arc(),
@@ -120,7 +120,7 @@ fn an_approved_addition_cannot_be_settled_by_a_rejection() {
 fn a_queued_admission_waits_for_the_authority_s_approval() {
     let group = GroupId::from_bytes([66; 32]);
     let clock = vor_test_fixtures::clock();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut owner = Vault::create(
         &directory.path().join("owner.db"),
         vor_test_fixtures::test_master_key_arc(),

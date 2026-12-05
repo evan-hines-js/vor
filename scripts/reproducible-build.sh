@@ -24,12 +24,17 @@ MINGW* | MSYS* | CYGWIN*) exe=.exe ;;
 *) exe= ;;
 esac
 
-sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
-
 # Build PACKAGE/BIN from an exported tree at $1 and copy the binary to $2.
 build_tree() {
     src=$1 out=$2 package=$3 bin=$4
     (
+        if [ "$exe" = .exe ]; then
+            # Give MSVC, Perl, and Cargo the same native path to each clean
+            # tree. Some native build scripts embed their working directory.
+            MSYS2_ARG_CONV_EXCL="*" subst V: "$(cygpath -aw "$src")"
+            trap 'cd / && MSYS2_ARG_CONV_EXCL="*" subst V: /D' 0
+            src=/v
+        fi
         cd "$src"
         reproducible_env "$repo" "$src"
         release_build "$package" "$bin"
@@ -46,7 +51,7 @@ build)
     export_tree "$repo" "$work/src"
     build_tree "$work/src" "$out" "$package" "$bin"
     rm -rf "$work"
-    (cd "$out" && shasum -a 256 "$bin$exe" > SHA256SUMS)
+    (cd "$out" && sha256 "$bin$exe" > SHA256SUMS)
     cat "$out/SHA256SUMS"
     ;;
 verify)
@@ -59,7 +64,9 @@ verify)
         rm -rf "$work/$side"
     done
     a="$work/out-first/$bin$exe" b="$work/out-second-build-at-a-longer-path/$bin$exe"
-    ha=$(sha256 "$a") hb=$(sha256 "$b")
+    ha=$(sha256 "$a")
+    hb=$(sha256 "$b")
+    ha=${ha%% *} hb=${hb%% *}
     echo "first:  $ha"
     echo "second: $hb"
     if [ "$ha" = "$hb" ]; then
@@ -67,6 +74,9 @@ verify)
         rm -rf "$work"
     else
         echo "NOT reproducible: binaries kept in $work" >&2
+        if [ "$exe" = .exe ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "mismatch_directory=$(cygpath -aw "$work")" >> "$GITHUB_OUTPUT"
+        fi
         echo "sizes: $(wc -c < "$a") $(wc -c < "$b")" >&2
         echo "differing bytes: $(cmp -l "$a" "$b" | wc -l)" >&2
         if command -v diffoscope > /dev/null; then diffoscope "$a" "$b" || true; fi

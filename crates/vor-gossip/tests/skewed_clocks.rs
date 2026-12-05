@@ -13,7 +13,7 @@ use vor_vault::local::LocalVault;
 const HOURS: std::time::Duration = std::time::Duration::from_hours(6);
 
 struct Pair {
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     a: Arc<Mutex<LocalVault>>,
     b: Arc<Mutex<LocalVault>>,
     a_clock: Arc<vor_sim::Clock>,
@@ -22,7 +22,7 @@ struct Pair {
 
 impl Pair {
     fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let clocks = [0, 1].map(|_| vor_test_fixtures::clock());
         let mut vaults = vor_test_fixtures::local_group(
             directory.path(),

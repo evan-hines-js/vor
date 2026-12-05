@@ -22,7 +22,7 @@ const GROUP: vor_ids::GroupId = vor_ids::GroupId::from_bytes([77; 32]);
 
 struct World {
     clock: Arc<Clock>,
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     owner: Vault,
     writer: Vault,
     reader: Vault,
@@ -35,7 +35,7 @@ fn path(directory: &Path, name: &str) -> PathBuf {
 fn world() -> World {
     let clock = vor_test_fixtures::clock();
     let key = vor_test_fixtures::test_master_key_arc();
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut owner = Vault::create(
         &path(directory.path(), "owner"),
         key.clone(),

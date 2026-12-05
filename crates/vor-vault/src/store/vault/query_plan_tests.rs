@@ -7,8 +7,87 @@ use vor_crypto::SealedState;
 use vor_test_fixtures::{clock_signer, group, test_master_key};
 
 #[test]
+fn writing_and_receiving_an_edit_do_bounded_work_as_history_grows() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let directory = vor_test_fixtures::vault_directory();
+    let create = |name| {
+        let mut store =
+            EntryStore::create(&directory.path().join(name), group(1), test_master_key()).unwrap();
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        store
+            .conn
+            .progress_handler(
+                16,
+                Some(move || {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        (store, steps)
+    };
+    let (mut writer, write_steps) = create("writer.db");
+    let (mut peer, merge_steps) = create("peer.db");
+    let signer = clock_signer(group(1), 1);
+    let name = EntryPath::new("Bank".into()).unwrap();
+    let mut expected = BTreeSet::new();
+    let mut baseline = [0; 2];
+    for edit in 0..=256u16 {
+        write_steps.store(0, Ordering::Relaxed);
+        merge_steps.store(0, Ordering::Relaxed);
+        let entry = writer
+            .write(
+                &signer,
+                &name,
+                vor_core::vault::EntryContent::Value(
+                    vor_core::vault::EntryValue::new(edit.to_le_bytes().to_vec()).unwrap(),
+                ),
+                &expected,
+                UnixSeconds::EPOCH,
+            )
+            .unwrap()
+            .commit()
+            .unwrap();
+        expected = [entry.revision()].into();
+        let scoped = peer
+            .this_vaults(entry.sealed(), entry.clock().authority())
+            .unwrap();
+        let (merged, change) = peer
+            .merge(
+                Ingest::Read(&entry),
+                vor_core::vault::Arrival::WhileMember,
+                scoped,
+                UnixSeconds::EPOCH,
+            )
+            .unwrap();
+        assert_eq!(merged, Merged::Stored);
+        change.commit().unwrap();
+        let work = [
+            write_steps.load(Ordering::Relaxed),
+            merge_steps.load(Ordering::Relaxed),
+        ];
+        if edit == 8 {
+            baseline = work;
+            assert!(baseline.iter().all(|&steps| steps > 0));
+        } else if edit == 256 {
+            // With 32 times the history, neither path should approach a full scan.
+            for (steps, early) in work.into_iter().zip(baseline) {
+                assert!(
+                    steps < 2 * early,
+                    "work grew from {early} to {steps} groups of 16 VM instructions"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn named_entry_lookup_seeks_without_scanning_unrelated_secrets() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -70,7 +149,7 @@ fn named_entry_lookup_seeks_without_scanning_unrelated_secrets() {
 /// own covering index, opening none: a long history adds nothing to it.
 #[test]
 fn current_versions_are_read_without_their_history() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -129,7 +208,7 @@ fn current_versions_are_read_without_their_history() {
 
 #[test]
 fn membership_pages_seek_past_delivered_requests() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -229,7 +308,7 @@ fn corrupt_policy_is_distinct_from_missing_invitation() {
 
 #[test]
 fn membership_schema_rejects_invalid_storage_classes_and_ranges() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -259,7 +338,7 @@ fn membership_schema_rejects_invalid_storage_classes_and_ranges() {
 #[test]
 fn entry_reads_reject_denormalized_author_and_sequence_mismatches() {
     for column in ["author", "sequence"] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let mut store = EntryStore::create(
             &directory.path().join("vault.db"),
             group(1),
@@ -300,7 +379,7 @@ fn entry_reads_reject_denormalized_author_and_sequence_mismatches() {
 
 #[test]
 fn zero_author_frontier_is_corruption() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -340,7 +419,7 @@ fn zero_author_frontier_is_corruption() {
 
 #[test]
 fn joining_state_cannot_carry_an_installed_grant() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -371,7 +450,7 @@ fn joining_state_cannot_carry_an_installed_grant() {
 
 #[test]
 fn a_lagging_floor_requires_its_retained_secret() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -398,7 +477,7 @@ fn a_lagging_floor_requires_its_retained_secret() {
 
 #[test]
 fn an_invitation_row_must_have_one_lifecycle_state() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -436,7 +515,7 @@ fn an_invitation_row_must_have_one_lifecycle_state() {
 #[test]
 fn failed_join_cleanup_restores_the_joining_checkpoint() {
     use vor_test_fixtures::faults::FaultPoint;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -486,7 +565,7 @@ fn failed_join_cleanup_restores_the_joining_checkpoint() {
 
 #[test]
 fn corrupt_entry_path_reports_the_column() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -523,7 +602,7 @@ fn malformed_membership_columns_are_corruption() {
         ("'text'", crate::store::Column::Sealed),
         ("NULL", crate::store::Column::Sealed),
     ] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = EntryStore::create(
             &directory.path().join("vault.db"),
             group(1),
@@ -608,7 +687,7 @@ fn persisted_column_types_report_their_table_and_column() {
         ),
     ];
     for &(sql, table, column, read) in cases {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let store = EntryStore::create(
             &directory.path().join("vault.db"),
             group(1),
@@ -630,7 +709,7 @@ fn persisted_column_types_report_their_table_and_column() {
 
 #[test]
 fn a_malformed_receipt_reports_the_receipt_column() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -666,7 +745,7 @@ fn a_malformed_receipt_reports_the_receipt_column() {
 /// history, reported against its own column.
 #[test]
 fn a_corrupt_kept_name_is_reported_with_its_column() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -716,7 +795,7 @@ fn a_corrupt_kept_name_is_reported_with_its_column() {
 /// reported against the entries table, never read as a version.
 #[test]
 fn a_corrupt_kept_row_is_reported_against_its_own_table() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -748,7 +827,7 @@ fn a_corrupt_kept_row_is_reported_against_its_own_table() {
 
 #[test]
 fn a_corrupt_pruned_row_is_reported_against_its_own_table() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -799,7 +878,7 @@ fn a_corrupt_pruned_row_is_reported_against_its_own_table() {
 /// it does not show are never read, however many the vault has settled.
 #[test]
 fn declined_removals_read_only_declined_removal_rows() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -852,7 +931,7 @@ fn declined_removals_read_only_declined_removal_rows() {
 
 #[test]
 fn a_receipt_whose_outcome_column_disagrees_is_corruption() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),
@@ -905,7 +984,7 @@ fn joined_generation() -> crate::store::vault::GenerationStart {
 /// that row is damaged, reported against the row's table.
 #[test]
 fn a_missing_refresh_record_is_corruption() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(1),

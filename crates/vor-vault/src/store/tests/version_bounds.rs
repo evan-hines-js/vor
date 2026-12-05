@@ -40,7 +40,7 @@ fn current(store: &EntryStore) -> usize {
 
 #[test]
 fn equal_counter_variants_from_one_writer_are_bounded() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(3),
@@ -76,7 +76,7 @@ fn equal_counter_variants_from_one_writer_are_bounded() {
 
 #[test]
 fn every_writers_concurrent_version_is_held() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let mut store = EntryStore::create(
         &directory.path().join("vault.db"),
         group(4),

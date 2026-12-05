@@ -766,6 +766,15 @@ pub trait Disk: Send + Sync {
     /// # Errors
     /// Returns an error if the path is occupied or file creation fails.
     fn create(&self, path: &Path) -> std::io::Result<std::fs::File>;
+    /// A temporary export that needs no name or cleanup permission in the
+    /// destination. Disks without this facility use the journaled named file.
+    ///
+    /// # Errors
+    /// Returns failures creating the file on a filesystem that supports it.
+    #[cfg(target_os = "linux")]
+    fn unnamed_export(&self, _: &Path) -> std::io::Result<Option<vor_fs::UnnamedExport>> {
+        Ok(None)
+    }
     /// Before the records of stored copies are read or written in the
     /// vault's database, which reaches the disk through `SQLite`: the one
     /// place that storage shows a failure of the disk under it.
@@ -837,6 +846,11 @@ impl Disk for SystemDisk {
     /// copy of a file's plaintext.
     fn create(&self, path: &Path) -> std::io::Result<std::fs::File> {
         vor_fs::create_new_owner_file(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unnamed_export(&self, directory: &Path) -> std::io::Result<Option<vor_fs::UnnamedExport>> {
+        vor_fs::UnnamedExport::new_in(directory)
     }
 
     /// The database reports its own failures.

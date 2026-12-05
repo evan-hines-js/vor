@@ -22,7 +22,7 @@ const SEED: u64 = 3305;
 
 /// A member's removal request the owner approved; the member has not heard.
 struct Case {
-    _directory: tempfile::TempDir,
+    _directory: vor_test_fixtures::TemporaryStorageDir,
     id: GroupId,
     member_path: PathBuf,
     owner: Vault,
@@ -32,7 +32,7 @@ struct Case {
 }
 
 fn approved(restart_authority: bool) -> Case {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = vor_test_fixtures::vault_directory();
     let id = group(47);
     let mut vaults =
         vault_group(directory.path(), id, 3, SEED, &vor_test_fixtures::clock()).into_iter();
@@ -199,7 +199,7 @@ enum HeldStep {
 }
 
 struct HeldCase {
-    directory: tempfile::TempDir,
+    directory: vor_test_fixtures::TemporaryStorageDir,
     id: GroupId,
     owner_path: PathBuf,
     owner: Vault,
@@ -211,7 +211,7 @@ struct HeldCase {
 
 impl HeldCase {
     fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = vor_test_fixtures::vault_directory();
         let id = group(48);
         let owner_path = directory.path().join("owner.db");
         let mut owner = vor_test_fixtures::owner_vault(
