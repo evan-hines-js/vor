@@ -73,6 +73,28 @@ jobs:
           path: invariant-candidates.jsonl
           if-no-files-found: ignore
           retention-days: 14
+      # The memory world reads a production vor-headless process's memory,
+      # which needs root with CAP_SYS_PTRACE; the process itself runs as
+      # nobody, so its binary sits where nobody can run it.
+      - name: Memory world, as root (Linux)
+        if: matrix.suite.workspace && runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p vor-app --bin vor-headless
+          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless
+          VOR_HEADLESS=/tmp/vor-memory/vor-headless \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+            cargo test --locked --release -p vor-forensics
+
+      - name: Private-only backup and restore memory, as root (Linux)
+        if: matrix.suite.workspace && runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p vor-app --no-default-features --bin vor-headless
+          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless-private
+          VOR_HEADLESS=/tmp/vor-memory/vor-headless-private \
+          VOR_MEMORY_PRIVATE_ONLY=1 \
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
+            cargo test --locked --release -p vor-forensics --test memory_world private_backup
+
       - name: Tests, including the deterministic simulations and the desktop shell
         if: matrix.suite.workspace
         shell: bash
@@ -99,27 +121,6 @@ jobs:
           cargo clippy --locked -p vor-app --no-default-features --all-targets -- -D warnings
           cargo test --locked -p vor-app --no-default-features --all-targets
           python3 scripts/check-offline-deps.py
-      # The memory world reads a production vor-headless process's memory,
-      # which needs root with CAP_SYS_PTRACE; the process itself runs as
-      # nobody, so its binary sits where nobody can run it.
-      - name: Memory world, as root (Linux)
-        if: matrix.suite.workspace && runner.os == 'Linux'
-        run: |
-          cargo build --locked --release -p vor-app --bin vor-headless
-          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless
-          VOR_HEADLESS=/tmp/vor-memory/vor-headless \
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
-            cargo test --locked --release -p vor-forensics
-
-      - name: Private-only backup and restore memory, as root (Linux)
-        if: matrix.suite.workspace && runner.os == 'Linux'
-        run: |
-          cargo build --locked --release -p vor-app --no-default-features --bin vor-headless
-          install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless-private
-          VOR_HEADLESS=/tmp/vor-memory/vor-headless-private \
-          VOR_MEMORY_PRIVATE_ONLY=1 \
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo -E" \
-            cargo test --locked --release -p vor-forensics --test memory_world private_backup
 
   bundle:
     name: Desktop app bundle (${{ matrix.os }})
