@@ -9165,6 +9165,7 @@ dependencies = [
  "sha2 0.11.1",
  "subtle",
  "thiserror 2.0.21",
+ "vor-fs",
  "vor-ids",
  "vor-keys",
  "zeroize",

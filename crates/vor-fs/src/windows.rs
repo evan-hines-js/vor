@@ -177,6 +177,8 @@ pub(crate) fn verify_private(path: &Path) -> io::Result<()> {
     if is_private_sddl(&sddl, &current_user()?) {
         Ok(())
     } else {
+        #[cfg(feature = "test-utils")]
+        eprintln!("test directory ACL {sddl:?} for {}", current_user()?);
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} is open to other users", path.display()),

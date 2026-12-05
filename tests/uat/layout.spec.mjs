@@ -69,7 +69,7 @@ async function layoutProblems(page, {touch}) {
     // not its own box, nor a box around it that hides what overflows.
     problems.push(...clippedMessages());
     // Labels stay on one line. The welcome greeting and dialog titles may wrap.
-    const lines = 'button, label:not(.sentence), legend, h1, h2, h3, .brand, .crumb, .segment';
+    const lines = 'button, label:not(.sentence), legend, h1, h2, h3, .brand, .crumb, .segment:not(.sentence)';
     for (const line of document.querySelectorAll(lines)) {
       if (!visible(line) || line.matches('dialog h2, #connect h1')) continue;
       for (const node of line.childNodes) {

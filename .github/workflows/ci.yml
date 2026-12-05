@@ -145,6 +145,7 @@ jobs:
             ~/.cargo/bin/cargo-tauri
             ~/.cargo/bin/cargo-tauri.exe
             ~/.cargo/bin/cargo-auditable
+            ~/.cargo/bin/cargo-auditable.exe
             ~/.cargo/.crates.toml
             ~/.cargo/.crates2.json
             target
@@ -154,7 +155,10 @@ jobs:
         run: cargo tauri --version 2> /dev/null | grep -qxF "tauri-cli $TAURI_CLI_VERSION" || cargo install --locked --force tauri-cli@"$TAURI_CLI_VERSION"
       # The release builds use cargo-auditable.
       - name: cargo-auditable
-        run: cargo install --list | grep -qx "cargo-auditable v$CARGO_AUDITABLE_VERSION:" || cargo install --locked --force cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+        run: |
+          if ! command -v cargo-auditable >/dev/null || ! cargo install --list | grep -qx "cargo-auditable v$CARGO_AUDITABLE_VERSION:"; then
+            cargo install --locked --force cargo-auditable@"$CARGO_AUDITABLE_VERSION"
+          fi
       # The release workflow bundles the same way, around the reproducible
       # executable; macOS runs the release script with an ad-hoc signature.
       - name: Installers

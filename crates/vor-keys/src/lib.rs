@@ -142,6 +142,9 @@ impl PinnedKey {
     fn fill(
         fill: impl FnOnce(&mut [u8; KEY_LEN]) -> Result<(), KeyError>,
     ) -> Result<Self, KeyError> {
+        // Test binaries create keys without going through application startup.
+        #[cfg(all(windows, feature = "test-utils"))]
+        let _ = vor_fs::keep_memory_out_of_swap();
         let page = Box::new(KeyPage {
             bytes: [0u8; KEY_LEN],
         });
