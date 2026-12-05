@@ -164,10 +164,7 @@ fn assert_owner_only(path: &std::path::Path) {
     assert_eq!(mode, expected, "{}", path.display());
 }
 
-/// `icacls` lists each access entry on its own line; an inherited entry is
-/// marked `(I)`. Owner-only means exactly the user and SYSTEM, both explicit
-/// on a directory and inherited from it on a file, with inheritance from the
-/// parent cut.
+/// Windows can materialize inherited file permissions as explicit entries.
 #[cfg(windows)]
 fn assert_owner_only(path: &std::path::Path) {
     let output = std::process::Command::new("icacls")
@@ -198,6 +195,12 @@ fn assert_owner_only(path: &std::path::Path) {
             .ends_with(&format!("\\{user}"))),
         "{listing}"
     );
-    let inherited = entries.iter().filter(|entry| entry.contains("(I)")).count();
-    assert_eq!(inherited, if path.is_dir() { 0 } else { 2 }, "{listing}");
+    for entry in entries {
+        let (_, rights) = entry.rsplit_once(':').unwrap();
+        if path.is_dir() {
+            assert_eq!(rights, "(OI)(CI)(F)", "{listing}");
+        } else {
+            assert!(matches!(rights, "(I)(F)" | "(F)"), "{listing}");
+        }
+    }
 }

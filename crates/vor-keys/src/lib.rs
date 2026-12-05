@@ -1018,6 +1018,12 @@ mod tests {
 
     #[test]
     fn master_keys_never_share_a_locked_page() {
+        #[cfg(all(windows, feature = "test-utils"))]
+        eprintln!(
+            "Windows key budget {:?}, {:?}",
+            vor_fs::keep_memory_out_of_swap(),
+            vor_fs::locked_memory_limit()
+        );
         let page = region::page::size();
         let keys: Vec<_> = (0..8)
             .map(|i| MasterKey::for_test(b"unit-test", &[i]).expect("key"))
