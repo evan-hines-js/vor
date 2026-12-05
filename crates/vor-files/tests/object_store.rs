@@ -262,7 +262,11 @@ fn assert_metadata_only(directory: &std::path::Path, home: &vor_vault::extension
         home.raw_local_for_test().unwrap(),
     ]
     .iter()
-    .map(|connection| std::path::PathBuf::from(connection.path().unwrap()))
+    .map(|connection| {
+        std::path::Path::new(connection.path().unwrap())
+            .canonicalize()
+            .unwrap()
+    })
     .collect();
     let files = vor_test_fixtures::at_rest::files_under(directory);
     let actual = files

@@ -1541,7 +1541,7 @@ fn header(_: &UnboundDescriptor) -> usize {
 }
 
 fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
+    vor_fs::create_storage_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let path = entry.unwrap().path();
         let target = to.join(path.file_name().unwrap());
@@ -2571,7 +2571,7 @@ fn an_import_cut_off_at_any_step_leaves_no_copy_without_data_and_no_untracked_fi
     loop {
         let home = vor_test_fixtures::vault_directory();
         let state = home.path().join("sharer");
-        std::fs::create_dir_all(&state).unwrap();
+        vor_fs::create_storage_dir_all(&state).unwrap();
         let disk = Crashing::new(at, vec![state.clone()], home.path().join("image"));
         let sharer = agent_on(&members[0], &ids, &state, disk.clone());
         let descriptor = sharer
@@ -2692,7 +2692,7 @@ async fn a_download_cut_off_at_any_step_resumes_and_never_records_a_copy_without
     loop {
         let name = format!("recipient {at}");
         let state = hosted.state(&name);
-        std::fs::create_dir_all(&state).unwrap();
+        vor_fs::create_storage_dir_all(&state).unwrap();
         let disk = Crashing::new(
             at,
             vec![state.clone()],

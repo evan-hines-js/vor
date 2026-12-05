@@ -6300,7 +6300,7 @@ fn copy_tree(from: &Path, to: &Path, skip: &Path) -> std::io::Result<()> {
     if !from.exists() {
         return Ok(());
     }
-    std::fs::create_dir_all(to)?;
+    vor_fs::create_storage_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());

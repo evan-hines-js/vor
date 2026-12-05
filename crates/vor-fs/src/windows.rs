@@ -353,7 +353,13 @@ pub(crate) fn error_mode() -> u32 {
 
 /// How much more of this process Windows keeps resident than it would on
 /// its own: room for Vor's working memory, its pinned keys included.
+#[cfg(not(feature = "test-utils"))]
 const RESIDENT_BYTES: usize = 64 * 1024 * 1024;
+
+// Test processes can host several multi-device worlds at once. Their keys
+// and SQLCipher connections all share one Windows working-set reservation.
+#[cfg(feature = "test-utils")]
+const RESIDENT_BYTES: usize = 512 * 1024 * 1024;
 
 /// Raise this process's minimum working set by [`RESIDENT_BYTES`], as a
 /// hard minimum, so that much of its memory stays in RAM and the pages Vor

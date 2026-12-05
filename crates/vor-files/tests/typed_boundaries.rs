@@ -50,7 +50,7 @@ fn numbered_names_stay_valid_at_the_filesystem_boundary() {
 
 #[test]
 fn corrupt_journal_rows_never_delete_an_ordinary_file() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let state = vor_test_fixtures::extension_home(home.path(), 19);
     drop(vor_files::test_utils::Recipient::open(&state).unwrap());
     let ordinary = home.path().join("keep.txt");
@@ -72,7 +72,7 @@ fn corrupt_journal_rows_never_delete_an_ordinary_file() {
 
 #[test]
 fn export_cleanup_paths_are_local_and_absent_from_portable_metadata() {
-    let home = tempfile::tempdir().unwrap();
+    let home = vor_test_fixtures::vault_directory();
     let state = vor_test_fixtures::extension_home(home.path(), 23);
     drop(vor_files::test_utils::Recipient::open(&state).unwrap());
     let portable = state.raw_for_test().unwrap();
