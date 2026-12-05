@@ -147,7 +147,8 @@ test('shared file: join, receive owner bytes, resume while the owner is locked, 
       await showVault(recipient, 'shared');
       expect(saved).toBe(join(folders[1],'original.bin'));
       expect(await readFile(saved)).toEqual(bytes);
-      expect(await holding(homes[1],bytes,'original.bin')).toEqual([saved]);
+      expect(await holding(homes[1],bytes,'original.bin')).toEqual([]);
+      expect(await holding(folders[1],bytes,'original.bin')).toEqual([saved]);
       await expect.poll(receiving).toEqual([]);
       await unlock(owner,'owner password');
       await goOnline(owner);

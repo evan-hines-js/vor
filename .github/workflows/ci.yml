@@ -182,7 +182,12 @@ jobs:
           dpkg-deb --extract "${deb[0]}" "$RUNNER_TEMP/installed"
           app="$RUNNER_TEMP/installed/usr/bin/vor-desktop"
           test -x "$app"
-          cmp target/release/vor-desktop "$app"
+          # Tauri stamps the bundle type into the packaged executable's data.
+          # Compare executable code with the release build.
+          objcopy -O binary --only-section=.text target/release/vor-desktop "$RUNNER_TEMP/release.text"
+          objcopy -O binary --only-section=.text "$app" "$RUNNER_TEMP/installed.text"
+          test -s "$RUNNER_TEMP/release.text"
+          cmp "$RUNNER_TEMP/release.text" "$RUNNER_TEMP/installed.text"
       - name: Every installer this platform ships was built
         run: |
           case "$RUNNER_OS" in
@@ -190,8 +195,9 @@ jobs:
             Windows) set -- '*.msi' '*-setup.exe' ;;
             macOS) set -- '*.zip' ;;
           esac
+          cd "$BUNDLES"
           for p do
-            compgen -G "$BUNDLES/$p" > /dev/null || { echo "missing $p"; exit 1; }
+            compgen -G "$p" > /dev/null || { echo "missing $p"; exit 1; }
           done
       # Unsigned test builds of this commit, kept a week for trying by hand.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -195,6 +195,7 @@ button.primary:hover:not(:disabled) { background: var(--accent-strong); border-c
 button.quiet { background: transparent; border-color: transparent; color: var(--muted); padding: 0 10px; }
 button.quiet:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 button.danger { background: var(--danger); border-color: var(--danger); color: var(--danger-text); }
+button.danger:is(:hover, :active):not(:disabled) { background: var(--danger); text-decoration: underline; }
 button.danger-outline { color: var(--danger); border-color: var(--danger); background: transparent; }
 button.danger-outline:hover:not(:disabled) { background: var(--danger-soft); }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
