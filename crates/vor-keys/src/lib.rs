@@ -105,7 +105,7 @@ impl Salt {
 /// Largest supported page size. Each key gets whole pages of its own, so
 /// unlocking one key's memory never unpins another key sharing that page.
 const KEY_PAGE_BYTES: usize = 64 * 1024;
-/// The memory each key pins in RAM while it lives.
+/// Upper bound on the native page pinned for one live key.
 pub const PINNED_KEY_BYTES: usize = KEY_PAGE_BYTES;
 
 #[repr(C, align(65536))]
@@ -148,8 +148,9 @@ impl PinnedKey {
         let page = Box::new(KeyPage {
             bytes: [0u8; KEY_LEN],
         });
-        let lock = region::lock(std::ptr::from_ref(&*page).cast::<u8>(), KEY_PAGE_BYTES)
-            .map_err(KeyError::Mlock)?;
+        // region rounds this range to native pages. The allocation's alignment
+        // gives the key its own page even on hosts with 64 KiB pages.
+        let lock = region::lock(page.bytes.as_ptr(), page.bytes.len()).map_err(KeyError::Mlock)?;
         let mut key = Self { _lock: lock, page };
         fill(&mut key.page.bytes)?;
         Ok(key)

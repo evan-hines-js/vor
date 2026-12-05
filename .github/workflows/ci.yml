@@ -18,13 +18,16 @@ jobs:
       # The workspace links a separate executable for each integration test.
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-    name: Rust tests and lints (${{ matrix.os }})
+    name: ${{ matrix.suite.name }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
+        suite:
+          - { name: Rust tests and lints, workspace: true }
+          - { name: Vault tests, workspace: false }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -51,16 +54,19 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: rust-no-debuginfo-${{ matrix.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: rust-no-debuginfo-${{ matrix.os }}-
+          key: rust-no-debuginfo-${{ matrix.os }}-${{ matrix.suite.workspace }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-no-debuginfo-${{ matrix.os }}-${{ matrix.suite.workspace }}-
       - name: Formatting
+        if: matrix.suite.workspace
         run: cargo fmt --all -- --check && (cd fuzz && cargo fmt --all -- --check)
       - name: Lints
+        if: matrix.suite.workspace
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Sensitive-type architectural policy
+        if: matrix.suite.workspace
         run: cargo run --locked -p vor-invariant-audit -- --security-check > invariant-candidates.jsonl
       - name: Preserve invariant findings on failure
-        if: failure()
+        if: failure() && matrix.suite.workspace
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: invariant-findings-${{ matrix.os }}
@@ -68,16 +74,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Tests, including the deterministic simulations and the desktop shell
+        if: matrix.suite.workspace
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
-          cargo test --locked --workspace --all-features --exclude vor-forensics --no-fail-fast
+          cargo test --locked --workspace --all-features --exclude vor-forensics --exclude vor-vault --no-fail-fast
+      - name: Vault tests and deterministic multi-device simulations
+        if: ${{ !matrix.suite.workspace }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
+          cargo test --locked -p vor-vault --all-features --no-fail-fast
       # The Linux and Windows walls probes run in the tests above; macOS
       # applies its walls only to a signed copy, which this probe makes.
       - name: Vor's walls, signed with the app's entitlements (macOS)
-        if: runner.os == 'macOS'
+        if: matrix.suite.workspace && runner.os == 'macOS'
         run: cargo test --locked -p vor-fs --test sandbox_macos -- --ignored
       - name: Private-only build boundary
+        if: matrix.suite.workspace
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo prlimit --pid "$$" --memlock=268435456:268435456; fi
@@ -89,7 +103,7 @@ jobs:
       # which needs root with CAP_SYS_PTRACE; the process itself runs as
       # nobody, so its binary sits where nobody can run it.
       - name: Memory world, as root (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.suite.workspace && runner.os == 'Linux'
         run: |
           cargo build --locked --release -p vor-app --bin vor-headless
           install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless
@@ -98,7 +112,7 @@ jobs:
             cargo test --locked --release -p vor-forensics
 
       - name: Private-only backup and restore memory, as root (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.suite.workspace && runner.os == 'Linux'
         run: |
           cargo build --locked --release -p vor-app --no-default-features --bin vor-headless
           install -D -m 755 target/release/vor-headless /tmp/vor-memory/vor-headless-private
