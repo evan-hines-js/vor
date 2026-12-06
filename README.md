@@ -64,6 +64,8 @@ first login. That's it. ✧
 **Share vault**. Your friend chooses **Join with an invitation…**; you
 compare the short code you both see and let them in under **Members**.
 
+Try it on one Mac with [the local sharing demo](docs/LOCAL_DEMO.md).
+
 **For a computer that stays offline for good:**
 
 ```sh
@@ -141,3 +143,4 @@ Third-party code under `vendor/` and `patches/` keeps its upstream license,
 and so do our fixes to it ([the list](vendor/README.md)).
 
 Copyright (C) 2026 Vor contributors.
+# faultdomain-site

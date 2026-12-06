@@ -1,6 +1,6 @@
 # Vor's docs
 
-Hello! Pick a door. The first four are the friendly ones, for anyone who
+Hello! Pick a door. The guides under **Start here** are for anyone who
 keeps passwords in Vor. The rest are where the real machinery lives, for
 the curious (she'd approve).
 
@@ -10,6 +10,7 @@ the curious (she'd approve).
 |---|---|
 | [Where things stand](STATUS.md) | Using Vor for personal secrets and when the stakes are too high. |
 | [How Vor works](HOW_IT_WORKS.md) | Vaults, invitations, sync and files. |
+| [Demo Vor on one Mac](LOCAL_DEMO.md) | Launch Alice, Bob and Carol, share a login, and watch an edit sync back. |
 | [What Vor hides, and from whom](PRIVACY.md) | Who can see what. |
 | [Sharing carefully](SHARING_CAREFULLY.md) | A checklist for when it really matters. |
 
