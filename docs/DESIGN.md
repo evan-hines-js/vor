@@ -886,8 +886,8 @@ Vaults on a stick, and the portable build, are covered in
 [removable drives](SECURITY.md#vaults-on-removable-drives) and
 [the portable build](SECURITY.md#the-portable-build).
 
-No vaults are deployed yet, so formats change in place, with no
-migrations.
+Before v1, vault formats may change in place. Keep a separate backup
+when upgrading.
 
 *In the code:* `vor_vault::layout`, `location::Roots`, `Homes`,
 `Homes::rewrite`, `Homes::forget`, `vor_keys::header::FactorSet`,

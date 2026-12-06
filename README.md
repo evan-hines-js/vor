@@ -17,8 +17,9 @@ locked with your password, on your own computer. Share a vault with your
 family, your team, or just your other laptop, and every device keeps its own
 copy. Sharing works without a cloud account.
 
-**v0 is early software.** Try it with a copy of your data and keep a
-backup. [Where things stand](docs/STATUS.md) has the details.
+Vor is for everyday personal passwords and secrets. Keep a separate backup.
+It hasn’t had an independent security audit. **Don’t rely on it where a
+disclosure could cost someone their life or freedom.** [Where things stand](docs/STATUS.md)
 
 ## Who's Vor?
 

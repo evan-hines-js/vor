@@ -403,27 +403,28 @@ These are where work closes the model, most important first:
    member fetched a file, and when, which in a two-person vault names the
    other person, and as committer every queued request. For a newsroom it
    is a likely deployment.
-4. **What the operating system keeps, and memory.** Swap and hibernation,
-   Spotlight's metadata on macOS, the clipboard for 30 seconds; and the
-   memory no world reads yet: Arti's keystore and onion-service records
-   (no memory world goes online), MLS group secrets (no canary for them),
-   and the Windows secure window.
+4. **What the operating system keeps, and memory.** Secrets can reach
+   swap, hibernation images and the clipboard. Spotlight can retain
+   metadata on macOS. The desktop memory tests exercise the Linux and
+   macOS secret windows. Windows needs a separate check, as do Arti’s
+   online keys and MLS group secrets. [Memory checks](SIMULATION.md#memory-world)
 5. **What a seized disk shows.** Each vault database's bucket and
    timestamps show its volume and when it last changed, and the number of
    databases shows how many shared vaults a home holds; stored files hide
    inside their vault's database.
-6. **Release integrity in practice.** Builds are reproducible, but
-   nothing yet checks a published binary independently, and v1 has no
-   audit.
+6. **Release integrity in practice.** For a particular download, check
+   its checksum against the signed release list and the independent
+   rebuilder’s signed list. Each list identifies the artifacts its signer
+   confirmed. [Checking a download](SUPPLY_CHAIN.md#release-signing)
 7. **Human steps.** A join code compared over a channel the adversary
    controls, or a split's offline computer taken online, undoes what each
    protects. Both are shown plainly; neither can be checked by Vor.
-8. **Walls around the process.** The Linux walls are not yet proven on a
-   running desktop (the browser walkthroughs under confinement are the
-   gate); Windows has no file confinement until Vor runs in an
-   AppContainer. All registered decoder modules enforce the required
-   lints, but transitive panic freedom is not proven; Arti's own parsers
-   are not fuzzed by Vor.
+8. **Walls around the process.** Linux confinement depends on the
+   running kernel. **This computer** shows which protections are active.
+   On Windows, process mitigations leave filesystem access under the
+   user’s account permissions. All registered decoder modules enforce
+   the required lints. Dependencies can still panic, and Vor’s fuzz
+   targets do not cover Arti’s own parsers.
 9. **Revocation lag.** A device that has not applied a removal still
    accepts the removed member. Every member sees which ones, as the
    committer reports them, and the gap closes when each syncs. The report

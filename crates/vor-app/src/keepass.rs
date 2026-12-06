@@ -21,7 +21,7 @@ use zeroize::{Zeroize, Zeroizing};
 mod header;
 mod mapping;
 
-pub use mapping::{Plan, Renamed, Summary};
+pub use mapping::{AttachmentBytes, Plan, Renamed, Summary};
 
 const MIB: u64 = 1024 * 1024;
 /// The largest `.kdbx` file Vor imports.
@@ -196,14 +196,34 @@ pub fn open(
     credentials: &Credentials,
     taken: BTreeSet<String>,
 ) -> Result<Plan, KeepassError> {
+    let format = checked_format(database)?;
+    let key_file = read_key_file(credentials.key_file())?;
+    open_database(database, format, credentials, taken, key_file)
+}
+
+fn read_key_file(path: Option<&Path>) -> Result<Option<Zeroizing<Vec<u8>>>, KeepassError> {
+    path.map(|path| read_bounded(path, MAX_KEY_FILE_BYTES, KeepassError::KeyFileTooLarge))
+        .transpose()
+}
+
+fn checked_format(database: &[u8]) -> Result<header::Format, KeepassError> {
     if u64::try_from(database.len())
         .ok()
         .is_none_or(|length| length > MAX_DATABASE_BYTES)
     {
         return Err(KeepassError::TooLarge);
     }
-    let format = header::check(database)?;
-    let key = database_key(credentials)?;
+    header::check(database)
+}
+
+fn open_database(
+    database: &[u8],
+    format: header::Format,
+    credentials: &Credentials,
+    taken: BTreeSet<String>,
+    key_file: Option<Zeroizing<Vec<u8>>>,
+) -> Result<Plan, KeepassError> {
+    let key = database_key(credentials, key_file)?;
     let limits = keepass::db::OpenLimits::default()
         .with_max_payload_size(MAX_PAYLOAD_BYTES)
         .with_max_xml_depth(MAX_XML_DEPTH);
@@ -213,13 +233,15 @@ pub fn open(
     }
 }
 
-fn database_key(credentials: &Credentials) -> Result<keepass::DatabaseKey, KeepassError> {
+fn database_key(
+    credentials: &Credentials,
+    key_file: Option<Zeroizing<Vec<u8>>>,
+) -> Result<keepass::DatabaseKey, KeepassError> {
     let mut key = keepass::DatabaseKey::new();
     if let Some(password) = credentials.password() {
         key = key.with_password(password);
     }
-    if let Some(path) = credentials.key_file() {
-        let bytes = read_bounded(path, MAX_KEY_FILE_BYTES, KeepassError::KeyFileTooLarge)?;
+    if let Some(bytes) = key_file {
         key = key
             .with_keyfile(&mut bytes.as_slice())
             .map_err(|_| KeepassError::Unreadable)?;
@@ -263,7 +285,14 @@ fn read_bounded(
     limit: u64,
     too_large: KeepassError,
 ) -> Result<Zeroizing<Vec<u8>>, KeepassError> {
-    let mut file = std::fs::File::open(path).map_err(|_| KeepassError::Unreadable)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).map_err(|_| KeepassError::Unreadable)?;
     let metadata = file.metadata().map_err(|_| KeepassError::Unreadable)?;
     if !metadata.is_file() {
         return Err(KeepassError::Unreadable);
@@ -317,22 +346,73 @@ pub(crate) fn saved_text(entries: usize, attachments: usize) -> String {
     )
 }
 
-impl Application {
-    /// Import the `KeePass` database at `database` into `vault`: entries
-    /// through its save, an entry with attachments through its file layer,
-    /// which the private vault has too. Each entry is its own durable save, so an
-    /// import stopped partway keeps what it saved, and says so.
-    pub(crate) fn import_keepass(&mut self, import: &Import) -> Result<Option<Reply>, AppError> {
-        let Import {
-            vault,
+/// Only file paths and a weak reference leave the host mutex. Locking the
+/// home drops the password even if a filesystem read is still waiting.
+pub(crate) struct ReadImport {
+    vault: VaultName,
+    database: PathBuf,
+    key_file: Option<PathBuf>,
+    credentials: std::sync::Weak<Credentials>,
+}
+
+pub(crate) struct ReadFiles {
+    database: Zeroizing<Vec<u8>>,
+    format: header::Format,
+    key_file: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl ReadImport {
+    pub(crate) fn read(&self) -> Result<ReadFiles, KeepassError> {
+        let database = read_bounded(&self.database, MAX_DATABASE_BYTES, KeepassError::TooLarge)?;
+        let format = checked_format(&database)?;
+        let key_file = read_key_file(self.key_file.as_deref())?;
+        Ok(ReadFiles {
             database,
-            credentials,
-        } = import;
-        let vault = *vault;
+            format,
+            key_file,
+        })
+    }
+}
+
+impl Application {
+    pub(crate) fn begin_import(&mut self, import: Import) -> Result<ReadImport, AppError> {
+        read_access(&*self.vault_of(import.vault)?)?;
+        let credentials = std::sync::Arc::new(import.credentials);
+        let request = ReadImport {
+            vault: import.vault,
+            database: import.database,
+            key_file: credentials.key_file().map(Path::to_owned),
+            credentials: std::sync::Arc::downgrade(&credentials),
+        };
+        self.local.home_mut()?.imports.push(credentials);
+        Ok(request)
+    }
+
+    pub(crate) fn finish_import(
+        &mut self,
+        request: &ReadImport,
+        files: Result<ReadFiles, KeepassError>,
+    ) -> Result<Reply, AppError> {
+        self.lock_if_store_lost()?;
+        let pending = &mut self.local.home_mut()?.imports;
+        let index = pending
+            .iter()
+            .position(|held| {
+                std::ptr::eq(request.credentials.as_ptr(), std::sync::Arc::as_ptr(held))
+            })
+            .ok_or(AppError::VaultLocked)?;
+        let credentials = pending.swap_remove(index);
+        let vault = request.vault;
         let taken = self.taken_keys(vault)?;
-        let bytes = read_bounded(database, MAX_DATABASE_BYTES, KeepassError::TooLarge)?;
-        let Plan { entries, summary } = open(&bytes, credentials, taken)?;
-        drop(bytes);
+        let ReadFiles {
+            database,
+            format,
+            key_file,
+        } = files?;
+        let Plan { entries, summary } =
+            open_database(&database, format, &credentials, taken, key_file)?;
+        drop(database);
+        drop(credentials);
         let mut saved = Saved::default();
         for mapping::Planned {
             key,
@@ -356,7 +436,7 @@ impl Application {
                     .map(|file| {
                         (
                             file.field,
-                            files::FileSource::Bytes {
+                            files::FileSource::Attachment {
                                 name: file.name,
                                 bytes: file.bytes,
                             },
@@ -372,7 +452,7 @@ impl Application {
             }
             saved.entries += 1;
         }
-        Ok(Some(Reply::Imported { summary }))
+        Ok(Reply::Imported { summary })
     }
 
     /// Every key `vault` holds, deleted ones included: an import never
@@ -385,5 +465,68 @@ impl Application {
             .iter()
             .map(|row| row.name().as_str().to_owned())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("selected-file");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = read_bounded(&path, MAX_DATABASE_BYTES, KeepassError::TooLarge);
+            let _ = done.send(read);
+        });
+        assert_eq!(
+            result
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap(),
+            Err(KeepassError::Unreadable)
+        );
+    }
+
+    #[test]
+    fn relocking_while_reading_discards_the_password_and_refuses_the_import() {
+        let home = tempfile::tempdir().unwrap();
+        let mut app = Application::new(
+            home.path().to_owned(),
+            vor_test_fixtures::provider(315, "import-relock", &vor_test_fixtures::clock()),
+            vor_test_fixtures::command_runtime().handle().clone(),
+        );
+        let command = |value| serde_json::from_value(value).unwrap();
+        app.run(command(
+            serde_json::json!({"kind":"create","password":"vault"}),
+        ))
+        .unwrap();
+        let request = command(serde_json::json!({
+            "kind":"import_keepass", "vault":"private",
+            "database": Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/keepass/vault.kdbx"),
+            "password":"a friendly KeePass password"
+        }));
+        let crate::Step::ReadImport(pending) = app.begin(request).unwrap() else {
+            panic!("expected a detached read");
+        };
+        app.run(command(serde_json::json!({"kind":"lock"})))
+            .unwrap();
+        assert!(pending.credentials.upgrade().is_none());
+        app.run(command(
+            serde_json::json!({"kind":"open","password":"vault"}),
+        ))
+        .unwrap();
+        let files = pending.read();
+        assert!(matches!(
+            app.finish_import(&pending, files),
+            Err(AppError::VaultLocked)
+        ));
     }
 }

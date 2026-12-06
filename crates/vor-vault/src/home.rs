@@ -15,6 +15,7 @@
 //! names its shared vaults and where each is kept, and keeps the home's own
 //! settings on this device. It changes only by a staged replacement renamed
 //! into place, so a crash leaves the old record or the new one.
+use crate::location::OpenMaintenance;
 use crate::{
     layout::{shared_database, PRIVATE_DATABASE, RECORD, RECORD_REPLACEMENT},
     local::{LocalVault, LocalVaultError},
@@ -182,6 +183,7 @@ impl Record {
 /// which keys only the private vault and derives the authority key of each
 /// vault the home started.
 pub struct Home {
+    maintenance: OpenMaintenance,
     directory: PathBuf,
     holder: Holder,
     root: Arc<MasterKey>,
@@ -244,6 +246,7 @@ impl Home {
             id,
             root.clone(),
             provider.fresh_storage(),
+            OpenMaintenance::Apply,
         )?;
         let home = Self::record_private(directory, holder, root, id, lock, provider)?;
         Ok((home, private))
@@ -258,6 +261,7 @@ impl Home {
         provider: &Provider,
     ) -> Result<Self, LocationError> {
         let home = Self {
+            maintenance: OpenMaintenance::Apply,
             directory: directory.path().to_owned(),
             holder,
             root,
@@ -278,6 +282,7 @@ impl Home {
         holder: Holder,
         root: MasterKey,
         id: GroupId,
+        maintenance: OpenMaintenance,
     ) -> Result<Self, LocationError> {
         let storage = holder.storage(directory)?;
         let lock = VaultLock::home(&storage)?;
@@ -287,6 +292,7 @@ impl Home {
             settings,
         } = read_record(directory, &root)?.into_parts()?;
         let home = Self {
+            maintenance,
             directory: directory.to_owned(),
             holder,
             root: Arc::new(root),
@@ -296,6 +302,9 @@ impl Home {
             settings,
             lock,
         };
+        if maintenance == OpenMaintenance::Defer {
+            return Ok(home);
+        }
         let taken: BTreeSet<_> = home.shared.values().map(|shared| shared.slot).collect();
         for slot in SharedSlot::all().filter(|slot| !taken.contains(slot)) {
             home.discard_shared(slot)?;
@@ -573,6 +582,7 @@ impl Home {
             self.id,
             self.root.clone(),
             provider,
+            self.maintenance,
         )
     }
 
@@ -596,6 +606,7 @@ impl Home {
             *group,
             shared.key(&self.root, self.id)?,
             provider,
+            self.maintenance,
         )
         .map(Some)
     }
@@ -983,13 +994,14 @@ fn open_vault(
     group: GroupId,
     key: Arc<MasterKey>,
     provider: Provider,
+    maintenance: OpenMaintenance,
 ) -> Result<LocalVault, LocationError> {
     let mut local = LocalVault::at(database, group);
     local
         .state()
         .locked()
         .ok_or(LocalVaultError::SessionExpired)
-        .and_then(|locked| locked.unlock(key, provider))
+        .and_then(|locked| locked.unlock_with_maintenance(key, provider, maintenance))
         .map_err(|error| match error {
             LocalVaultError::Vault(VaultError::AlreadyOpen) => {
                 LocationError::Vault(VaultError::AlreadyOpen)

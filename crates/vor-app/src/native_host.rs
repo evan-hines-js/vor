@@ -186,12 +186,14 @@ impl NativeHost {
         host
     }
 
-    /// Every host starts here: before it serves anything, it finishes each
+    /// Before serving commands, a writable host finishes each
     /// erasure an earlier run left, in Vor's folder and on every mounted
     /// drive. One that cannot finish now stays journaled, and the next
-    /// start, unlock or new home finishes it.
-    fn start(app: Application, access: HostAccess) -> Self {
-        if app.resume_erasures().is_err() {
+    /// writable start, unlock or new home finishes it.
+    fn start(mut app: Application, access: HostAccess) -> Self {
+        if matches!(access, HostAccess::ReadOnly) {
+            app.maintenance = vor_vault::location::OpenMaintenance::Defer;
+        } else if app.resume_erasures().is_err() {
             tracing::warn!(target: "vor_app", "an unfinished erasure waits for the next start");
         }
         Self {
@@ -328,10 +330,8 @@ impl NativeHost {
         })
     }
 
-    /// Run `request` on the application. A security key's touch it waits
-    /// for is waited for with the application let go, so every other
-    /// command, a lock included, runs meanwhile; the request finishes once
-    /// the application is held again.
+    /// Release the application mutex while waiting for a security key or
+    /// reading import files so a lock can complete during either operation.
     fn ran_held(&self, request: Request) -> Result<Ran, AppError> {
         if matches!(
             (&self.access, &request),
@@ -357,6 +357,13 @@ impl NativeHost {
         let (held, result) = match held.app.begin(request) {
             Ok(crate::Step::Done(reply)) => (held, Ok(reply)),
             Err(error) => (held, Err(error)),
+            Ok(crate::Step::ReadImport(request)) => {
+                drop(held);
+                let files = request.read();
+                let mut held = self.held()?;
+                let reply = held.app.finish_import(&request, files);
+                (held, reply)
+            }
             Ok(crate::Step::Touch(touch)) => {
                 drop(held);
                 let touched = touch.wait();

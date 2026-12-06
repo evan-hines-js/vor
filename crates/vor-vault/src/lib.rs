@@ -384,7 +384,14 @@ impl Vault {
     ) -> Result<Self, VaultError> {
         let lock = lock::VaultLock::acquire(path)?;
         let store = EntryStore::open(path, group_id, &master_key)?;
-        match Self::load_store(lock, store, group_id, master_key, provider)? {
+        match Self::load_store(
+            lock,
+            store,
+            group_id,
+            master_key,
+            provider,
+            location::OpenMaintenance::Apply,
+        )? {
             Loaded::Member(vault) => Ok(*vault),
             Loaded::Copied(_) => Err(VaultError::Copied),
         }
@@ -399,6 +406,7 @@ impl Vault {
         group_id: GroupId,
         master_key: Arc<MasterKey>,
         provider: vor_crypto::Provider,
+        maintenance: location::OpenMaintenance,
     ) -> Result<Loaded, VaultError> {
         let (epoch, sealed) = match store.crypto_state()? {
             Some(crate::store::vault::CryptoState::Member { epoch, sealed, .. }) => (epoch, sealed),
@@ -462,7 +470,9 @@ impl Vault {
         let generation = current.epoch();
         let mut vault = Self::assemble(lock, store, material, None, generation);
         vault.settle_keys()?;
-        vault.settle_history()?;
+        if maintenance == location::OpenMaintenance::Apply {
+            vault.settle_history()?;
+        }
         Ok(Loaded::Member(Box::new(vault)))
     }
 

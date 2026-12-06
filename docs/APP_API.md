@@ -26,6 +26,7 @@ start nothing:
 `computer_check`, `file_job_status`, `computers`, `bundles`, `show_bundle`,
 `shortcuts` and `about`, plus `open` and `lock`.
 
+- Opening a home read-only defers expired-history removal and pending home erasures until a writable session.
 - A home opened read-only stays offline, whatever its "Go online when I open
   this vault" setting says.
 - Every other command, from `sync`, `go_online` and `go_offline` to

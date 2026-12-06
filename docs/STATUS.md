@@ -1,33 +1,13 @@
 # Where things stand
 
-Vor v0 is early software and has not had an independent security audit.
-Try it with a copy of your data and keep a separate backup. Vault formats
-may change before v1. Avoid using v0 where disclosure could put someone in danger.
-See the [threat model](THREAT_MODEL.md) for the assumptions behind the design.
+Vor is a reasonable choice for everyday personal passwords, recovery
+codes and private notes. Keep a separate backup. Vault formats may
+change before v1.
 
-## Before v1
-
-V1 requires all of these release gates:
-
-- Re-sharing with reviewed destination versions, rejection of unauthorized
-  backdated writes, padded entry bodies, and authenticated streamed approval
-  and key-grant bundles, with their regression tests passing.
-- The full application, browser, simulation, fuzz, dependency and process
-  confinement checks on the supported platforms, plus the eight-device
-  real-Tor fault campaign.
-- Memory checks of the application and native secret windows (Linux native
-  password windows still need coverage), including the
-  webview boundary, plus a local hardening week on the release candidate.
-- A hands-on native walkthrough of creating, editing, sharing, locking,
-  importing and restoring vaults. Browser shims do not establish native
-  window or file-picker behavior.
-- Frozen vault, bundle, backup and wire formats; subsequent changes need
-  migrations. Final-source reproducible builds and independent rebuild
-  checks must precede release signing.
-
-These gates are not all complete. Qubes deployment is deferred. Independent
-security review remains a separate limitation; passing the release checks
-does not amount to an audit.
+**If someone’s life or freedom depends on a secret staying private,
+don’t rely on Vor to protect it.** Vor has not had an independent
+security audit. Someone who compromises your computer while the vault
+is open can read what you can read. [What Vor hides, and from whom](PRIVACY.md)
 
 ## Carry Vor on a stick
 

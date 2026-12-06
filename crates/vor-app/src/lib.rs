@@ -71,6 +71,7 @@ pub use network::{
 };
 
 pub struct Application {
+    maintenance: vor_vault::location::OpenMaintenance,
     /// The home this application holds; only [`Application::hold`]
     /// changes it.
     local: Slot,
@@ -1245,6 +1246,8 @@ pub(crate) enum Step<T = Reply> {
     Done(T),
     /// It waits for a security key's touch.
     Touch(security_keys::Touch),
+    /// Read the import source files outside the application mutex.
+    ReadImport(keepass::ReadImport),
 }
 
 impl Step<Option<Reply>> {
@@ -1279,6 +1282,8 @@ pub(crate) struct OpenHome {
     home: Home,
     protection: security_keys::Protecting,
     private: private::PrivateVault,
+    /// The home owns credentials until each pending import returns or the home locks.
+    imports: Vec<std::sync::Arc<keepass::Credentials>>,
     bundles: bundles::Bundles,
     /// The one plan shown for approval, waiting for its person's proof.
     shown: Option<approve::ShownPlan>,
@@ -1939,6 +1944,7 @@ impl Application {
         runtime: tokio::runtime::Handle,
     ) -> Self {
         Self {
+            maintenance: vor_vault::location::OpenMaintenance::Apply,
             local: Slot::Empty,
             touches: std::sync::Arc::default(),
             provider,
@@ -2061,6 +2067,7 @@ impl Application {
             home,
             protection,
             private,
+            imports: Vec::new(),
             bundles: bundles::Bundles::default(),
             shown: None,
             #[cfg(feature = "networked")]
@@ -2110,11 +2117,14 @@ impl Application {
         match self.begin(request)? {
             Step::Done(reply) => Ok(reply),
             Step::Touch(touch) => self.touched(touch.wait()),
+            Step::ReadImport(request) => {
+                let files = request.read();
+                self.finish_import(&request, files)
+            }
         }
     }
 
-    /// Carry out `request` as far as it goes without a security key: to
-    /// its reply, or to the touch it waits for.
+    /// Run until the request finishes or needs external input.
     pub(crate) fn begin(&mut self, request: Request) -> Result<Step, AppError> {
         self.lock_if_store_lost()?;
         let answered = match request {
@@ -2141,6 +2151,7 @@ impl Application {
             Request::Change(change) => match self.change(*change)? {
                 Step::Done(answered) => answered,
                 Step::Touch(touch) => return Ok(Step::Touch(touch)),
+                Step::ReadImport(request) => return Ok(Step::ReadImport(request)),
             },
         };
         self.answer(answered).map(Step::Done)
@@ -2476,7 +2487,7 @@ impl Application {
                 return self.cancel_file_job(vault, job).map(Step::reply)
             }
             C::ForgetFileJob { vault, job } => self.forget_file_job(vault, job)?,
-            C::ImportKeepass(import) => return self.import_keepass(&import).map(Step::from),
+            C::ImportKeepass(import) => return self.begin_import(import).map(Step::ReadImport),
         }
         Ok(Step::Done(None))
     }
@@ -2591,6 +2602,7 @@ impl Application {
                     protection,
                     private,
                     bundles,
+                    imports: _,
                     shown,
                     #[cfg(feature = "networked")]
                     shared,
@@ -2901,7 +2913,10 @@ impl Application {
     /// unlocks opens now; one with security keys waits for a key or its
     /// recovery code, and any bridges to save wait with it.
     fn open(&mut self, password: &vor_keys::Password) -> Result<(), AppError> {
-        let found = self.vaults().unlock(password).map_err(AppError::from)?;
+        let found = self
+            .vaults()
+            .unlock_with_maintenance(password, self.maintenance)
+            .map_err(AppError::from)?;
         match found {
             vor_vault::location::Unlocking::Open(opened) => self.finish_open(*opened),
             vor_vault::location::Unlocking::NeedsFactor(unlock) => {
@@ -4364,6 +4379,7 @@ mod tests {
             home,
             protection: password_only(),
             private,
+            imports: Vec::new(),
             bundles: bundles::Bundles::default(),
             shown: None,
             #[cfg(feature = "networked")]

@@ -8,7 +8,7 @@ the curious (she'd approve).
 
 | Page | What's inside |
 |---|---|
-| [Where things stand](STATUS.md) | What v0 is good for today, and what's still baking. |
+| [Where things stand](STATUS.md) | Using Vor for personal secrets and when the stakes are too high. |
 | [How Vor works](HOW_IT_WORKS.md) | Vaults, invitations, sync and files. |
 | [What Vor hides, and from whom](PRIVACY.md) | Who can see what. |
 | [Sharing carefully](SHARING_CAREFULLY.md) | A checklist for when it really matters. |
