@@ -1125,16 +1125,8 @@ impl Files {
                     FileName::new(filename).map_err(|_| AppError::InvalidFileName)?,
                 )
             }
-            FileSource::Bytes { name, bytes } => {
-                let size = u64::try_from(bytes.len())
-                    .ok()
-                    .and_then(|length| vor_files::record::FileSize::new(length).ok())
-                    .ok_or(AppError::FileTooLarge)?;
-                (
-                    vor_files::transfer::Source::new(Box::new(std::io::Cursor::new(bytes)), size),
-                    name,
-                )
-            }
+            FileSource::Bytes { name, bytes } => (memory_source(bytes)?, name),
+            FileSource::Attachment { name, bytes } => (memory_source(bytes)?, name),
             FileSource::Copied { name, source } => (source, name),
         })
     }
@@ -1557,6 +1549,19 @@ impl SetFile {
     }
 }
 
+fn memory_source(
+    bytes: impl AsRef<[u8]> + Send + 'static,
+) -> Result<vor_files::transfer::Source, AppError> {
+    let size = u64::try_from(bytes.as_ref().len())
+        .ok()
+        .and_then(|length| vor_files::record::FileSize::new(length).ok())
+        .ok_or(AppError::FileTooLarge)?;
+    Ok(vor_files::transfer::Source::new(
+        Box::new(std::io::Cursor::new(bytes)),
+        size,
+    ))
+}
+
 /// What a shared file holds.
 pub enum FileSource {
     /// The local file a person chose.
@@ -1566,6 +1571,11 @@ pub enum FileSource {
     Bytes {
         name: FileName,
         bytes: zeroize::Zeroizing<Vec<u8>>,
+    },
+    /// A shared, wiped backing buffer from a `KeePass` database.
+    Attachment {
+        name: FileName,
+        bytes: crate::keepass::AttachmentBytes,
     },
     /// A file an entry copy bundle carries, read from the bundle one
     /// record at a time as it is encrypted again into this vault, with no

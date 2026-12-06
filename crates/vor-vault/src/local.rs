@@ -295,6 +295,19 @@ impl LockedVault<'_> {
     /// Propagates lock, database, checkpoint authentication, and membership loading
     /// errors. Rejects missing state or a checkpoint for another vault.
     pub fn unlock(self, key: Arc<MasterKey>, provider: Provider) -> Result<(), LocalVaultError> {
+        self.unlock_with_maintenance(key, provider, crate::location::OpenMaintenance::Apply)
+    }
+
+    /// Unlock with the caller's policy for on-open erasure of expired history.
+    ///
+    /// # Errors
+    /// Returns the same authentication and storage errors as [`Self::unlock`].
+    pub fn unlock_with_maintenance(
+        self,
+        key: Arc<MasterKey>,
+        provider: Provider,
+        maintenance: crate::location::OpenMaintenance,
+    ) -> Result<(), LocalVaultError> {
         let lock = VaultLock::acquire(self.path)?;
         let store = EntryStore::open(self.path, self.group, &key).map_err(VaultError::from)?;
         *self.state = match store.crypto_state().map_err(VaultError::from)? {
@@ -314,7 +327,7 @@ impl LockedVault<'_> {
                 }))
             }
             Some(CryptoState::Member { .. } | CryptoState::Copied { .. }) => {
-                match Vault::load_store(lock, store, self.group, key, provider)? {
+                match Vault::load_store(lock, store, self.group, key, provider, maintenance)? {
                     crate::Loaded::Member(mut vault) => {
                         vault.watch_services(self.services_changed.clone());
                         State::Unlocked {

@@ -579,6 +579,20 @@ async fn activity(desktop: tauri::State<'_, Desktop>) -> Result<(), String> {
     Ok(())
 }
 
+/// Register before the clipboard manager. Tauri delivers Exit to plugins
+/// in registration order, then calls the application's event handler.
+fn clipboard_exit() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("vor-clipboard-exit")
+        .on_event(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(desktop) = app.try_state::<Desktop>() {
+                    desktop.clipboard.shutdown();
+                }
+            }
+        })
+        .build()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let footprint = footprint::detect().inspect_err(|refusal| eprintln!("{refusal}"))?;
     let home = vor_app::diagnostics::home()?;
@@ -618,6 +632,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let host = Arc::new(host);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(clipboard_exit())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
             let window = DesktopWindow::open(app.handle().clone(), data_directory.clone())?;

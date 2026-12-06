@@ -42,9 +42,17 @@ struct Copied {
     mark: Mark,
 }
 
+#[derive(Default)]
+enum Ownership {
+    #[default]
+    Empty,
+    Copied(Copied),
+    Closed,
+}
+
 pub struct Clipboard<B> {
     board: B,
-    copied: Mutex<Option<Copied>>,
+    copied: Mutex<Ownership>,
 }
 
 fn digest(salt: &[u8; 16], text: &str) -> [u8; 32] {
@@ -59,7 +67,7 @@ impl<B: Board> Clipboard<B> {
     pub fn new(board: B) -> Self {
         Self {
             board,
-            copied: Mutex::new(None),
+            copied: Mutex::new(Ownership::Empty),
         }
     }
 
@@ -79,19 +87,28 @@ impl<B: Board> Clipboard<B> {
     ) -> Result<(), String> {
         let salt: [u8; 16] = rand::random();
         let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*copied, Ownership::Closed) {
+            return Err("Vor is closing".to_owned());
+        }
         let text = text()?;
         self.board.write_secret(&text)?;
         let mark = match self.board.change_count() {
             Some(count) => Mark::Change(count),
             None => Mark::Digest(digest(&salt, &text)),
         };
-        *copied = Some(Copied { salt, mark });
+        *copied = Ownership::Copied(Copied { salt, mark });
         drop(copied);
         drop(text);
         let clipboard = Arc::clone(self);
         let due = tokio::time::Instant::now() + CLEAR_AFTER;
         tokio::spawn(async move {
             tokio::time::sleep_until(due).await;
+            for delay in [1, 2, 4, 8, 16] {
+                if clipboard.clear_when(|copied| copied.salt == salt) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
             clipboard.clear_when(|copied| copied.salt == salt);
         });
         Ok(())
@@ -102,25 +119,53 @@ impl<B: Board> Clipboard<B> {
         self.clear_when(|_| true);
     }
 
-    fn clear_when(&self, current: impl FnOnce(&Copied) -> bool) {
-        let mut copied = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
-        if !copied.as_ref().is_some_and(current) {
-            return;
+    /// Finish using the system clipboard before its plugin releases the handle.
+    /// A racing copy or timer observes Closed under this same mutex.
+    pub fn shutdown(&self) {
+        let mut state = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ownership::Copied(ours) = &*state {
+            for attempt in 0..3 {
+                if self.clear_copy(ours) {
+                    break;
+                }
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
         }
-        let Some(ours) = copied.take() else {
-            return;
+        *state = Ownership::Closed;
+    }
+
+    fn clear_when(&self, current: impl FnOnce(&Copied) -> bool) -> bool {
+        let mut state = self.copied.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ownership::Copied(ours) = &*state else {
+            return true;
         };
+        if !current(ours) {
+            return true;
+        }
+        if self.clear_copy(ours) {
+            *state = Ownership::Empty;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A failed ownership check or clear is retryable. Every retry checks
+    /// ownership again, since the person may have copied something meanwhile.
+    fn clear_copy(&self, ours: &Copied) -> bool {
         let still_ours = match ours.mark {
-            Mark::Change(count) => self.board.change_count() == Some(count),
+            Mark::Change(count) => self.board.change_count().map(|current| current == count),
             Mark::Digest(expected) => self
                 .board
                 .read()
-                .is_some_and(|text| digest(&ours.salt, &text) == expected),
+                .map(|text| digest(&ours.salt, &text) == expected),
         };
-        if still_ours {
-            // A failed clear leaves nothing more to try; the copy stays
-            // marked out of clipboard history.
-            let _ = self.board.clear();
+        match still_ours {
+            Some(true) => self.board.clear().is_ok(),
+            Some(false) => true,
+            None => false,
         }
     }
 }
@@ -138,6 +183,7 @@ mod tests {
         changes: Mutex<isize>,
         counts: bool,
         reads: Mutex<usize>,
+        fail_clear: std::sync::atomic::AtomicBool,
     }
     impl Board for Arc<Fake> {
         fn write_secret(&self, text: &str) -> Result<(), String> {
@@ -149,6 +195,12 @@ mod tests {
             self.text.lock().unwrap().clone().map(Zeroizing::new)
         }
         fn clear(&self) -> Result<(), String> {
+            if self
+                .fail_clear
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err("busy".into());
+            }
             self.set(None);
             Ok(())
         }
@@ -182,6 +234,32 @@ mod tests {
     }
     fn secret(text: &str) -> Zeroizing<String> {
         Zeroizing::new(text.to_owned())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_clear_is_retried_and_shutdown_ends_board_access() {
+        let board = Arc::new(Fake::default());
+        let clipboard = Arc::new(Clipboard::new(board.clone()));
+        clipboard.copy(secret("first")).unwrap();
+        board
+            .fail_clear
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::advance(CLEAR_AFTER).await;
+        settle().await;
+        assert_eq!(board.holds().as_deref(), Some("first"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(board.holds(), None);
+
+        clipboard.copy(secret("second")).unwrap();
+        clipboard.shutdown();
+        assert_eq!(board.holds(), None);
+        let reads = *board.reads.lock().unwrap();
+        assert!(clipboard.copy(secret("late")).is_err());
+        clipboard.clear_if_ours();
+        tokio::time::advance(CLEAR_AFTER).await;
+        settle().await;
+        assert_eq!(*board.reads.lock().unwrap(), reads);
     }
 
     #[tokio::test(start_paused = true)]

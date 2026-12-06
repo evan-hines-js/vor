@@ -38,7 +38,8 @@ use crate::values::Kind;
 use keepass::db::{EntryId, GroupId, Value};
 use secrecy::ExposeSecretMut;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 use vor_core::vault::{EntryPath, EntryValue, MAX_SECRET_NAME_BYTES};
 use vor_files::payload::FileName;
@@ -113,7 +114,18 @@ pub(crate) struct Planned {
 pub(crate) struct PlannedFile {
     pub(crate) field: crate::values::Text,
     pub(crate) name: FileName,
-    pub(crate) bytes: Zeroizing<Vec<u8>>,
+    pub(crate) bytes: AttachmentBytes,
+}
+
+/// A KDBX binary may be referenced by several entries. Each reader has
+/// its own cursor over the same allocation, wiped when the last one drops.
+#[derive(Clone)]
+pub struct AttachmentBytes(Arc<Zeroizing<Vec<u8>>>);
+
+impl AsRef<[u8]> for AttachmentBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
 }
 
 /// The keys an import may use.
@@ -471,6 +483,7 @@ pub(super) fn plan(
         ..Summary::default()
     };
     let mut planned = Vec::new();
+    let mut attachments = HashMap::new();
     for (id, folders) in found {
         let Some(mut entry) = database.entry_mut(id) else {
             continue;
@@ -483,13 +496,18 @@ pub(super) fn plan(
         {
             summary.with_history += 1;
         }
-        let mut files: Vec<(String, Zeroizing<Vec<u8>>)> = entry
+        let mut files: Vec<_> = entry
             .as_ref()
             .attachments_named()
             .map(|(name, attachment)| {
                 (
                     name.to_owned(),
-                    Zeroizing::new(attachment.data.get().clone()),
+                    attachments
+                        .entry(attachment.id())
+                        .or_insert_with(|| {
+                            AttachmentBytes(Arc::new(Zeroizing::new(attachment.data.get().clone())))
+                        })
+                        .clone(),
                 )
             })
             .collect();
@@ -545,6 +563,28 @@ pub(super) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_binary_references_share_one_wiped_buffer() {
+        let credentials = super::super::Credentials::Password(super::super::KeepassPassword(
+            Zeroizing::new("a friendly KeePass password".to_owned()),
+        ));
+        let plan = super::super::open(
+            include_bytes!("../../tests/fixtures/keepass/attachments.kdbx"),
+            &credentials,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        let copies: Vec<_> = plan
+            .entries
+            .iter()
+            .flat_map(|entry| &entry.files)
+            .filter(|file| !file.bytes.as_ref().is_empty())
+            .map(|file| &file.bytes.0)
+            .collect();
+        assert_eq!(copies.len(), 3);
+        assert!(copies.iter().all(|bytes| Arc::ptr_eq(copies[0], bytes)));
+    }
 
     #[test]
     fn a_name_becomes_one_visible_segment() {

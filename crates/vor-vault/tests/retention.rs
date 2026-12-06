@@ -353,6 +353,23 @@ fn a_device_offline_past_the_period_sweeps_before_it_goes_online() {
     } = world;
     drop(reader);
     assert!(clock.advance(DAY * 3));
+    {
+        let mut inspection =
+            vor_vault::local::LocalVault::at(&directory.path().join("reader.db"), group);
+        inspection
+            .state()
+            .locked()
+            .unwrap()
+            .unlock_with_maintenance(
+                vor_test_fixtures::test_master_key_arc(),
+                vor_test_fixtures::provider(seed, "reader-inspect", &clock),
+                vor_vault::location::OpenMaintenance::Defer,
+            )
+            .unwrap();
+        let inspected = inspection.view().member().unwrap();
+        assert_eq!(history(inspected, "Bank"), written);
+        assert_eq!(removals(inspected, "Bank"), (0, 0));
+    }
     let reader = Vault::open(
         &directory.path().join("reader.db"),
         group,

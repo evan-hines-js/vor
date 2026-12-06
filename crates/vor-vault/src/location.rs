@@ -131,6 +131,13 @@ impl Workers for Threads {
     }
 }
 
+/// Whether opening a home may finish pending erasures and apply retention.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenMaintenance {
+    Apply,
+    Defer,
+}
+
 /// Where this device looks for homes, and where it makes them.
 pub struct Homes {
     roots: Roots,
@@ -226,7 +233,21 @@ impl Homes {
     /// Returns `NoVault` when no home matches or `PasswordShared` for multiple
     /// matches. Propagates erasure, discovery, derivation, and home-opening errors.
     pub fn unlock(&self, password: &Password) -> Result<Unlocking, LocationError> {
-        self.resume_erasures()?;
+        self.unlock_with_maintenance(password, OpenMaintenance::Apply)
+    }
+
+    /// Open a home with the selected erasure and history policy.
+    ///
+    /// # Errors
+    /// Returns the same discovery and authentication errors as [`Self::unlock`].
+    pub fn unlock_with_maintenance(
+        &self,
+        password: &Password,
+        maintenance: OpenMaintenance,
+    ) -> Result<Unlocking, LocationError> {
+        if maintenance == OpenMaintenance::Apply {
+            self.resume_erasures()?;
+        }
         let password = password.clone();
         let vaults = self.vaults()?;
         let workers = derivation_workers(vaults.len());
@@ -238,9 +259,10 @@ impl Homes {
         };
         Ok(match opening {
             Opening::Unlocked(unlocked) => {
-                Unlocking::Open(Box::new(location.unlock_with(unlocked)?))
+                Unlocking::Open(Box::new(location.unlock_with(unlocked, maintenance)?))
             }
             Opening::NeedsFactor(challenge) => Unlocking::NeedsFactor(PendingUnlock {
+                maintenance,
                 location,
                 challenge,
             }),
@@ -1147,6 +1169,7 @@ pub struct Opened {
 /// A home the password found, waiting for one of its security keys or its
 /// recovery code. It holds the password secret until it drops.
 pub struct PendingUnlock {
+    maintenance: OpenMaintenance,
     location: VaultLocation,
     challenge: FactorChallenge,
 }
@@ -1165,7 +1188,8 @@ impl PendingUnlock {
         &self,
         factor: impl FnOnce(&FactorChallenge) -> Result<Unlocked, KeyError>,
     ) -> Result<Opened, LocationError> {
-        self.location.unlock_with(factor(&self.challenge)?)
+        self.location
+            .unlock_with(factor(&self.challenge)?, self.maintenance)
     }
     /// The keys that unlock the vault with the password.
     #[must_use]
@@ -1229,14 +1253,18 @@ impl VaultLocation {
         self.holder.storage(&self.directory)
     }
 
-    fn unlock_with(&self, unlocked: Unlocked) -> Result<Opened, LocationError> {
+    fn unlock_with(
+        &self,
+        unlocked: Unlocked,
+        maintenance: OpenMaintenance,
+    ) -> Result<Opened, LocationError> {
         let Unlocked {
             master,
             vault,
             protection,
         } = unlocked;
         Ok(Opened {
-            home: Home::open(&self.directory, self.holder, master, vault)?,
+            home: Home::open(&self.directory, self.holder, master, vault, maintenance)?,
             protection,
         })
     }
