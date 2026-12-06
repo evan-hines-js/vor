@@ -642,9 +642,9 @@ npm ci --ignore-scripts && npx playwright install chromium && npm run test:uat
 scripts/fuzz.sh replay
 ```
 
-These are the commands CI runs (`.github/workflows/ci.yml`), beside the
-supply-chain gates and the reproducible build
-([SUPPLY_CHAIN.md](SUPPLY_CHAIN.md)).
+Use these commands to run the checks locally. The [CI workflow](../.github/workflows/ci.yml)
+defines which checks run on each platform. Release builds also go through
+the [supply-chain and reproducibility checks](SUPPLY_CHAIN.md).
 
 ### Native macOS breadcrumb rendering
 

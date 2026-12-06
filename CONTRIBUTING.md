@@ -43,8 +43,7 @@ checked in one central place that all callers share. Admission lives in
 ([the design](docs/DESIGN.md) names each owner).
 
 When a change replaces a path, it deletes the old one in the same commit.
-No vaults are deployed yet, so formats change in place, with no migrations,
-shims or aliases.
+Before v1, formats may change in place.
 
 ### A failing test first
 
@@ -133,6 +132,22 @@ Two longer runs stay out of CI:
 scripts/mutants.sh    # cargo mutants, with a lighter property-test sweep
 VOR_UAT_TOR=1 VOR_UAT_BIN=scripts/tor-uat.sh npx playwright test tests/uat/group.spec.mjs    # the group walkthrough over real Tor
 ```
+
+## Cutting v1
+
+- Run the application, browser, simulation, fuzz, dependency and confinement
+  checks on the supported platforms, including the eight-device real-Tor
+  campaign. Include the regressions for re-sharing over reviewed versions,
+  unauthorized backdated writes, entry padding and streamed approval and
+  key-grant bundles. [Testing](docs/SIMULATION.md)
+- Spend a week hardening the release candidate. Check memory in the app,
+  native secret windows and web view. On each supported desktop, walk
+  through creating, editing, sharing, locking, importing and restoring
+  a vault with the native controls and file pickers.
+- Freeze the vault, bundle, backup and wire formats. Subsequent changes
+  need migrations. Build reproducibly from the final source and confirm
+  the artifacts with an independent rebuild before signing the release
+  checksums. [Release signing](docs/SUPPLY_CHAIN.md#release-signing)
 
 ## Dependencies and patches
 
