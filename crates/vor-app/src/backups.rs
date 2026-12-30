@@ -172,14 +172,17 @@ mod tests {
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
+    /// Holds its next job once a thread has it: tells the sender so, then
+    /// waits for the receiver. Locking drops a job no thread has yet.
     #[derive(Default)]
-    struct HeldPool(Mutex<Option<mpsc::Receiver<()>>>);
+    struct HeldPool(Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>);
 
     impl BlockingPool for HeldPool {
         fn spawn(&self, runtime: &tokio::runtime::Handle, job: Job) -> tokio::task::JoinHandle<()> {
-            let release = self.0.lock().unwrap().take();
+            let hold = self.0.lock().unwrap().take();
             runtime.spawn_blocking(move || {
-                if let Some(release) = release {
+                if let Some((held, release)) = hold {
+                    held.send(()).unwrap();
                     release
                         .recv_timeout(Duration::from_secs(5))
                         .expect("release queued job");
@@ -209,7 +212,8 @@ mod tests {
             serde_json::json!({"kind":"create", "password":"pw"}),
         );
         let (release, wait) = mpsc::channel();
-        *pool.0.lock().unwrap() = Some(wait);
+        let (held, holding) = mpsc::channel();
+        *pool.0.lock().unwrap() = Some((held, wait));
         let job = command(
             &mut app,
             serde_json::json!({
@@ -222,6 +226,9 @@ mod tests {
             &mut app,
             serde_json::json!({"kind":"cancel_file_job", "vault":"private", "job":job}),
         );
+        holding
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a thread has the backup");
         let (finished, result) = mpsc::channel();
         let locking = std::thread::spawn(move || {
             let reply = command(&mut app, serde_json::json!({"kind":"lock"}));
