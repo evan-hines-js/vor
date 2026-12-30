@@ -16,7 +16,7 @@ jobs:
       contents: read
       security-events: write
       pull-requests: write
-    uses: evan-hines-js/rust-pipeline/.github/workflows/update-watch.yml@c9072a290f10cd116fda1486d41f2ec4382d2773
+    uses: evan-hines-js/rust-pipeline/.github/workflows/update-watch.yml@6bf7048cf256e1ec243f90f48d4bdc9c188ee848
     with:
       # The vault's simulations take longer than an update may, the forensics
       # need root, and vor-fs tests the system's own sandbox. ci.yml runs all

@@ -177,7 +177,9 @@ async function show(page, field, text) {
 }
 
 // The check sees the renderer: a canary in a plain input, still there, is
-// found in its raw memory.
+// found in its raw memory, as one of the two forms Blink keeps text in, one
+// byte or two a character. Its JSON form proves nothing: that is the browser
+// being told to type it.
 test('a canary in a plain input is found in the renderer, which proves the check sees the page', async ({browser}) => {
   const context = await browser.newContext();
   try {
@@ -185,7 +187,7 @@ test('a canary in a plain input is found in the renderer, which proves the check
     await page.setContent('<input aria-label="Control">');
     const value = canary();
     await page.getByLabel('Control').fill(value);
-    expect(await found(page, {control: value})).toContainEqual(expect.stringMatching(/^control as Raw in renderer /));
+    expect(await found(page, {control: value})).toContainEqual(expect.stringMatching(/^control as (Raw|Utf16Le) in renderer /));
   } finally { await context.close(); }
 });
 
