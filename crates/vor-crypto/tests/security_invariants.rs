@@ -94,5 +94,6 @@ fn rustcrypto_key_state_is_wiped_on_drop() {
     fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
     wiped_on_drop::<sha2::Sha256>();
     wiped_on_drop::<chacha20poly1305::ChaCha20Poly1305>();
-    wiped_on_drop::<mls_aes::Aes128>();
+    wiped_on_drop::<aes_gcm::aes::Aes128>();
+    wiped_on_drop::<aes_gcm::Aes128Gcm>();
 }

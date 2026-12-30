@@ -32,10 +32,10 @@ yet run in an upstream checkout.
  5 files changed, 185 insertions(+), 13 deletions(-)
 
 diff --git a/src/handshakestate.rs b/src/handshakestate.rs
-index a5a4ad26..77df2a73 100644
+index 3be5e0c..f974561 100644
 --- a/src/handshakestate.rs
 +++ b/src/handshakestate.rs
-@@ -280,7 +280,7 @@ impl HandshakeState {
+@@ -296,7 +296,7 @@ impl HandshakeState {
                          return Err(Error::Input);
                      }
  
@@ -44,7 +44,7 @@ index a5a4ad26..77df2a73 100644
                      byte_index += self
                          .symmetricstate
                          .encrypt_and_mix_hash(kem.pubkey(), &mut message[byte_index..])?;
-@@ -298,15 +298,25 @@ impl HandshakeState {
+@@ -315,15 +315,25 @@ impl HandshakeState {
                      let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
                      let ciphertext = &mut ciphertext_buf[..kem.ciphertext_len()];
                      let pubkey = &self.kem_re.as_ref().unwrap()[..kem.pub_len()];
@@ -75,7 +75,7 @@ index a5a4ad26..77df2a73 100644
                  },
              }
          }
-@@ -435,8 +445,12 @@ impl HandshakeState {
+@@ -451,8 +461,12 @@ impl HandshakeState {
                      self.symmetricstate.decrypt_and_mix_hash(&ptr[..read_len], ciphertext)?;
                      let mut kem_output_buf = [0; MAXKEMSSLEN];
                      let kem_output = &mut kem_output_buf[..kem.shared_secret_len()];
@@ -91,10 +91,10 @@ index a5a4ad26..77df2a73 100644
                  },
              }
 diff --git a/src/params/mod.rs b/src/params/mod.rs
-index 3a941a56..c2f1ddb8 100644
+index 325fd82..951a475 100644
 --- a/src/params/mod.rs
 +++ b/src/params/mod.rs
-@@ -128,6 +128,8 @@ impl FromStr for HashChoice {
+@@ -133,6 +133,8 @@ impl FromStr for HashChoice {
  pub enum KemChoice {
      /// The 1024-bit Kyber variant.
      Kyber1024,
@@ -103,7 +103,7 @@ index 3a941a56..c2f1ddb8 100644
  }
  
  #[cfg(feature = "hfs")]
-@@ -138,6 +140,7 @@ impl FromStr for KemChoice {
+@@ -143,6 +145,7 @@ impl FromStr for KemChoice {
          use self::KemChoice::*;
          match s {
              "Kyber1024" => Ok(Kyber1024),
@@ -111,7 +111,7 @@ index 3a941a56..c2f1ddb8 100644
              _ => Err(PatternProblem::UnsupportedKemType.into()),
          }
      }
-@@ -313,6 +316,19 @@ mod tests {
+@@ -318,6 +321,19 @@ mod tests {
          }
      }
  
@@ -132,10 +132,10 @@ index 3a941a56..c2f1ddb8 100644
      fn test_multi_psk_mod() {
          use self::HandshakeModifier::*;
 diff --git a/src/resolvers/default.rs b/src/resolvers/default.rs
-index d693ab92..2c517f2d 100644
+index 3431f47..93fc0b5 100644
 --- a/src/resolvers/default.rs
 +++ b/src/resolvers/default.rs
-@@ -119,6 +119,7 @@ impl CryptoResolver for DefaultResolver {
+@@ -130,6 +130,7 @@ impl CryptoResolver for DefaultResolver {
      fn resolve_kem(&self, choice: &KemChoice) -> Option<Box<dyn Kem>> {
          match *choice {
              KemChoice::Kyber1024 => Some(Box::new(Kyber1024::default())),
@@ -143,7 +143,7 @@ index d693ab92..2c517f2d 100644
          }
      }
  }
-@@ -610,11 +611,12 @@ impl Kem for Kyber1024 {
+@@ -671,11 +672,12 @@ impl Kem for Kyber1024 {
          kyber1024::shared_secret_bytes()
      }
  
@@ -157,7 +157,7 @@ index d693ab92..2c517f2d 100644
      }
  
      fn pubkey(&self) -> &[u8] {
-@@ -624,9 +626,11 @@ impl Kem for Kyber1024 {
+@@ -685,9 +687,11 @@ impl Kem for Kyber1024 {
      fn encapsulate(
          &self,
          pubkey: &[u8],
@@ -170,10 +170,10 @@ index d693ab92..2c517f2d 100644
          let (shared_secret, ciphertext) = kyber1024::encapsulate(&public_key);
          shared_secret_out.copy_from_slice(shared_secret.as_bytes());
 diff --git a/src/types.rs b/src/types.rs
-index 57015ab7..82c98e39 100644
+index afe3cae..018971e 100644
 --- a/src/types.rs
 +++ b/src/types.rs
-@@ -195,20 +195,25 @@ pub trait Kem: Send + Sync {
+@@ -203,20 +203,25 @@ pub trait Kem: Send + Sync {
      /// Shared secret length in bytes that this Kem encapsulates.
      fn shared_secret_len(&self) -> usize;
  
@@ -204,11 +204,23 @@ index 57015ab7..82c98e39 100644
          ciphertext_out: &mut [u8],
      ) -> Result<(usize, usize), Error>;
 diff --git a/tests/general.rs b/tests/general.rs
-index 32d651ec..ba29edab 100644
+index a5e9130..1f4e6c3 100644
 --- a/tests/general.rs
 +++ b/tests/general.rs
-@@ -955,3 +955,136 @@ fn test_stateful_nonce_increment_behavior() -> TestResult {
-     assert!(h_r.read_message(&buffer_msg[..len], &mut buffer_out).is_err());
+@@ -8,6 +8,11 @@ use hex::FromHex;
+ use snow::{Builder, Error};
+ 
+ use snow::params::*;
++#[cfg(feature = "hfs")]
++use snow::{
++    resolvers::{CryptoResolver, DefaultResolver},
++    types::*,
++};
+ use x25519_dalek as x25519;
+ 
+ type TestResult = Result<(), Box<dyn core::error::Error>>;
+@@ -1399,3 +1404,162 @@ fn test_builder_rejects_bad_key_lengths_unused_by_pattern() -> TestResult {
+     }
      Ok(())
  }
 +
@@ -268,25 +280,51 @@ index 32d651ec..ba29edab 100644
 +    }
 +}
 +
++/// Randomness that counts up from its seed. It is not secure.
 +#[cfg(feature = "hfs")]
-+struct KemTestResolver(TestResolver);
++struct CountingRandom(u8);
++
++#[cfg(feature = "hfs")]
++impl Random for CountingRandom {
++    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Error> {
++        for byte in dest {
++            self.0 = self.0.wrapping_add(1);
++            *byte = self.0;
++        }
++        Ok(())
++    }
++}
++
++/// The default resolver, but for randomness from a seed and [`XorKem`].
++#[cfg(feature = "hfs")]
++struct KemTestResolver {
++    seed: u8,
++    parent: DefaultResolver,
++}
++
++#[cfg(feature = "hfs")]
++impl KemTestResolver {
++    fn new(seed: u8) -> Self {
++        Self { seed, parent: DefaultResolver }
++    }
++}
 +
 +#[cfg(feature = "hfs")]
 +impl CryptoResolver for KemTestResolver {
 +    fn resolve_rng(&self) -> Option<Box<dyn Random>> {
-+        self.0.resolve_rng()
++        Some(Box::new(CountingRandom(self.seed)))
 +    }
 +
 +    fn resolve_dh(&self, choice: &DHChoice) -> Option<Box<dyn Dh>> {
-+        self.0.resolve_dh(choice)
++        self.parent.resolve_dh(choice)
 +    }
 +
 +    fn resolve_hash(&self, choice: &HashChoice) -> Option<Box<dyn Hash>> {
-+        self.0.resolve_hash(choice)
++        self.parent.resolve_hash(choice)
 +    }
 +
 +    fn resolve_cipher(&self, choice: &CipherChoice) -> Option<Box<dyn Cipher>> {
-+        self.0.resolve_cipher(choice)
++        self.parent.resolve_cipher(choice)
 +    }
 +
 +    fn resolve_kem(&self, choice: &KemChoice) -> Option<Box<dyn Kem>> {
@@ -303,14 +341,14 @@ index 32d651ec..ba29edab 100644
 +    let responder_public = x25519::x25519(responder_key, x25519::X25519_BASEPOINT_BYTES);
 +    let psk = get_inc_key(9);
 +    let mut h_i =
-+        Builder::with_resolver(params.clone(), Box::new(KemTestResolver(TestResolver::new(seed))))
++        Builder::with_resolver(params.clone(), Box::new(KemTestResolver::new(seed)))
 +            .local_private_key(&get_inc_key(0))?
 +            .remote_public_key(&responder_public)?
 +            .psk(0, &psk)?
 +            .build_initiator()?;
 +    let mut h_r = Builder::with_resolver(
 +        params,
-+        Box::new(KemTestResolver(TestResolver::new(seed.wrapping_add(100)))),
++        Box::new(KemTestResolver::new(seed.wrapping_add(100))),
 +    )
 +    .local_private_key(&responder_key)?
 +    .build_responder()?;

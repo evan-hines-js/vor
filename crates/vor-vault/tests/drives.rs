@@ -300,7 +300,7 @@ fn only_a_mounted_drive_can_hold_a_new_vault() {
         ),
         Err(LocationError::DriveGone)
     ));
-    assert!(paths(&elsewhere).is_empty());
+    assert_eq!(paths(&elsewhere).len(), 0);
 }
 
 /// The folder of the vault whose database is at `database`.

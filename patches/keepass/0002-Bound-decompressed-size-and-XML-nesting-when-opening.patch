@@ -42,6 +42,43 @@ limit and its value, whatever the format version.
  tests/broken_files.rs      |  26 +++++++
  11 files changed, 352 insertions(+), 35 deletions(-)
 
+diff --git a/tests/broken_files.rs b/tests/broken_files.rs
+index 947424c..0936677 100644
+--- a/tests/broken_files.rs
++++ b/tests/broken_files.rs
+@@ -159,6 +159,32 @@ fn mutation_keyfile_mismatch() {
+     );
+ }
+ 
++#[test]
++fn payload_past_the_limit_is_refused() {
++    let combo = combo_by_label("aes256+gz+inner-chacha20+aeskdf");
++    let mut db = combo.minimal_database();
++    db.root_mut().add_entry().edit(|e| {
++        // gzip shrinks this to a few hundred bytes; decompressed it is 1 MiB.
++        e.set_unprotected(keepass::db::fields::NOTES, "a".repeat(1 << 20));
++    });
++    let blob = common::save_to_vec(&db, combo.get_key());
++    assert!(blob.len() < 64 * 1024);
++
++    let limits = keepass::db::OpenLimits::default().with_max_payload_size(512 * 1024);
++    let res = Database::parse_with_limits(&blob, combo.get_key(), limits);
++    assert!(
++        matches!(
++            res,
++            Err(DatabaseOpenError::Limit(
++                keepass::error::LimitExceeded::PayloadSize { limit: 524288 }
++            ))
++        ),
++        "unexpected result: {:?}",
++        res
++    );
++    assert!(Database::parse(&blob, combo.get_key()).is_ok());
++}
++
+ fn locate_header_end(blob: &[u8]) -> Option<usize> {
+     let mut off = 12usize;
+     while off + 5 <= blob.len() {
 diff --git a/src/compression.rs b/src/compression.rs
 index 9ef4fa4..6578537 100644
 --- a/src/compression.rs
@@ -107,11 +144,11 @@ index 9ef4fa4..6578537 100644
      }
  }
 diff --git a/src/db/mod.rs b/src/db/mod.rs
-index 94778e0..620d537 100644
+index 47ba580..c54d956 100644
 --- a/src/db/mod.rs
 +++ b/src/db/mod.rs
 @@ -63,7 +63,7 @@ mod save;
- pub use crate::db::save::DatabaseSaveError;
+ pub use crate::db::save::{DatabaseSaveError, DatabaseUpgradeError};
  
  pub use crate::db::{
 -    open::{DatabaseFormatError, DatabaseOpenError},
@@ -276,7 +313,7 @@ index 4d0e042..d14e4d0 100644
      format::{
          hmac_block_stream::BlockStreamError,
 diff --git a/src/format/kdbx3.rs b/src/format/kdbx3.rs
-index 9161d9a..cf6a41e 100644
+index 0e4ab59..2ba68de 100644
 --- a/src/format/kdbx3.rs
 +++ b/src/format/kdbx3.rs
 @@ -1,7 +1,7 @@
@@ -318,7 +355,7 @@ index 9161d9a..cf6a41e 100644
  ) -> Result<(DatabaseConfig, Box<dyn Cipher>, Vec<u8>), DatabaseOpenError> {
      let version = DatabaseVersion::parse(data)?;
      let header = parse_outer_header(data)
-@@ -317,7 +323,7 @@ pub(crate) fn decrypt_kdbx3(
+@@ -321,7 +327,7 @@ pub(crate) fn decrypt_kdbx3(
          block_index += 1;
      }
  
@@ -420,7 +457,7 @@ index 47eb461..ad11912 100644
      // KDBX4 has inner header, too - parse it
      let (header_attachments, inner_header, body_start) = parse_inner_header(&payload)
 diff --git a/src/format/xml_db/entry.rs b/src/format/xml_db/entry.rs
-index 9d86643..278a52c 100644
+index 7d05b9f..b614382 100644
 --- a/src/format/xml_db/entry.rs
 +++ b/src/format/xml_db/entry.rs
 @@ -262,6 +262,21 @@ pub enum UnprotectError {
@@ -446,18 +483,17 @@ index 9d86643..278a52c 100644
  
  #[derive(Debug, Serialize, Deserialize)]
 diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
-index 691d072..4960fef 100644
+index 9d35774..66ace58 100644
 --- a/src/format/xml_db/meta.rs
 +++ b/src/format/xml_db/meta.rs
-@@ -217,6 +217,7 @@ impl Binary {
-     pub(crate) fn xml_to_db(
-         self,
-         inner_decryptor: &mut dyn crate::crypt::ciphers::Cipher,
-+        limits: &crate::db::OpenLimits,
-     ) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
+@@ -214,13 +214,13 @@ pub struct Binary {
+ }
+ 
+ impl Binary {
+-    pub(crate) fn xml_to_db(self) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
++    pub(crate) fn xml_to_db(self, limits: &crate::db::OpenLimits) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
          let mut data = base64_engine::STANDARD.decode(self.value)?;
          let protected = self.protected.unwrap_or(false);
-@@ -227,7 +228,7 @@ impl Binary {
  
          // A self-closing element carries no gzip stream even when marked Compressed.
          if self.compressed.unwrap_or(false) && !data.is_empty() {
@@ -467,10 +503,10 @@ index 691d072..4960fef 100644
  
          let data = if protected {
 diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
-index 7cb135a..3698f94 100644
+index afddc54..21eaf90 100644
 --- a/src/format/xml_db/mod.rs
 +++ b/src/format/xml_db/mod.rs
-@@ -22,7 +22,7 @@ use uuid::Uuid;
+@@ -23,7 +23,7 @@ use uuid::Uuid;
  
  use crate::{
      crypt::ciphers::Cipher,
@@ -479,16 +515,17 @@ index 7cb135a..3698f94 100644
      format::xml_db::{
          custom_serde::cs_opt_string, entry::UnprotectError, group::Group, meta::Meta, timestamp::Timestamp,
      },
-@@ -34,9 +34,36 @@ pub fn parse_xml(
+@@ -35,10 +35,37 @@ pub fn parse_xml(
      data: &[u8],
      header_attachments: &[Value<Vec<u8>>],
      inner_decryptor: &mut dyn Cipher,
 +    limits: &OpenLimits,
  ) -> Result<crate::db::Database, ParseXmlError> {
 +    check_depth(data, limits.max_xml_depth())?;
-     let kdbx: KeePassFile = quick_xml::de::from_reader(data)?;
--    Ok(kdbx.xml_to_db(inner_decryptor, header_attachments)?)
-+    Ok(kdbx.xml_to_db(inner_decryptor, header_attachments, limits)?)
+     let data = protected::unprotect_xml(data, inner_decryptor)?;
+     let kdbx: KeePassFile = quick_xml::de::from_reader(data.as_slice())?;
+-    kdbx.xml_to_db(header_attachments)
++    kdbx.xml_to_db(header_attachments, limits)
 +}
 +
 +/// Refuse a document that nests deeper than `limit` elements.
@@ -517,7 +554,7 @@ index 7cb135a..3698f94 100644
  }
  
  /// Errors that can occur during parsing of the inner XML database of a KDBX file
-@@ -47,12 +74,36 @@ pub enum ParseXmlError {
+@@ -49,6 +76,14 @@ pub enum ParseXmlError {
      #[error("Error parsing XML inside KDBX: {0}")]
      Xml(#[from] quick_xml::DeError),
  
@@ -532,7 +569,8 @@ index 7cb135a..3698f94 100644
      /// Errors related to unprotecting entries, such as decryption failures or unsupported
      /// encryption methods.
      #[error("Error unprotecting entry: {0}")]
-     Unprotect(#[from] UnprotectError),
+@@ -60,6 +95,22 @@ pub enum ParseXmlError {
+     DuplicateAttachmentId(usize),
  }
  
 +impl ParseXmlError {
@@ -554,24 +592,24 @@ index 7cb135a..3698f94 100644
  #[cfg(feature = "save_kdbx4")]
  #[allow(clippy::type_complexity)]
  pub fn to_xml(
-@@ -99,6 +150,7 @@ impl KeePassFile {
+@@ -106,6 +157,7 @@ impl KeePassFile {
+     fn xml_to_db(
          mut self,
-         inner_decryptor: &mut dyn Cipher,
          header_attachments: &[Value<Vec<u8>>],
 +        limits: &OpenLimits,
-     ) -> Result<crate::db::Database, UnprotectError> {
+     ) -> Result<crate::db::Database, ParseXmlError> {
          let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
  
-@@ -120,7 +172,7 @@ impl KeePassFile {
-                 // Entries point at the pool by the ID attribute (`<Value Ref="N"/>`),
-                 // so the attachment has to keep that ID.
-                 let id = crate::db::AttachmentId::new(binary.id);
--                let data = binary.xml_to_db(inner_decryptor)?;
-+                let data = binary.xml_to_db(inner_decryptor, limits)?;
+@@ -130,7 +182,7 @@ impl KeePassFile {
+                 if attachments.contains_key(&id) {
+                     return Err(ParseXmlError::DuplicateAttachmentId(binary.id));
+                 }
+-                let data = binary.xml_to_db()?;
++                let data = binary.xml_to_db(limits)?;
  
                  attachments.insert(
                      id,
-@@ -331,7 +383,12 @@ mod tests {
+@@ -350,7 +402,12 @@ mod tests {
               </Group></Root></KeePassFile>",
              history
          );
@@ -585,7 +623,7 @@ index 7cb135a..3698f94 100644
      }
  
      #[test]
-@@ -348,8 +405,90 @@ mod tests {
+@@ -367,8 +424,90 @@ mod tests {
          assert_eq!(entry.get_title(), Some("current"));
          let history = entry.history.as_ref().unwrap().get_entries();
          assert_eq!(history.len(), 1);
@@ -678,7 +716,7 @@ index 7cb135a..3698f94 100644
      }
  
      #[test]
-@@ -412,7 +551,7 @@ mod tests {
+@@ -515,7 +654,7 @@ mod tests {
              </Root>
          </KeePassFile>"#;
          let mut cipher = crate::config::InnerCipherConfig::Plain.get_cipher(&[]).unwrap();
@@ -687,43 +725,6 @@ index 7cb135a..3698f94 100644
          let kdbx = KeePassFile::db_to_xml(&db, &mut *cipher).unwrap();
          let xml = quick_xml::se::to_string_with_root("DeletedObjects", &kdbx.root.deleted_objects).unwrap();
          assert!(xml.contains("<DeletionTime>io8Y4g4AAAA=</DeletionTime>"));
-diff --git a/tests/broken_files.rs b/tests/broken_files.rs
-index 947424c..0936677 100644
---- a/tests/broken_files.rs
-+++ b/tests/broken_files.rs
-@@ -159,6 +159,32 @@ fn mutation_keyfile_mismatch() {
-     );
- }
- 
-+#[test]
-+fn payload_past_the_limit_is_refused() {
-+    let combo = combo_by_label("aes256+gz+inner-chacha20+aeskdf");
-+    let mut db = combo.minimal_database();
-+    db.root_mut().add_entry().edit(|e| {
-+        // gzip shrinks this to a few hundred bytes; decompressed it is 1 MiB.
-+        e.set_unprotected(keepass::db::fields::NOTES, "a".repeat(1 << 20));
-+    });
-+    let blob = common::save_to_vec(&db, combo.get_key());
-+    assert!(blob.len() < 64 * 1024);
-+
-+    let limits = keepass::db::OpenLimits::default().with_max_payload_size(512 * 1024);
-+    let res = Database::parse_with_limits(&blob, combo.get_key(), limits);
-+    assert!(
-+        matches!(
-+            res,
-+            Err(DatabaseOpenError::Limit(
-+                keepass::error::LimitExceeded::PayloadSize { limit: 524288 }
-+            ))
-+        ),
-+        "unexpected result: {:?}",
-+        res
-+    );
-+    assert!(Database::parse(&blob, combo.get_key()).is_ok());
-+}
-+
- fn locate_header_end(blob: &[u8]) -> Option<usize> {
-     let mut off = 12usize;
-     while off + 5 <= blob.len() {
 -- 
 2.39.5 (Apple Git-154)
 

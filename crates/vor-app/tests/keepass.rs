@@ -521,7 +521,7 @@ fn a_key_file_opens_its_database_and_wrong_credentials_are_told_apart() {
         .unwrap_err(),
         KeepassError::WrongPassword.to_string()
     );
-    assert!(keys(&mut app).is_empty());
+    assert_eq!(keys(&mut app).len(), 0);
     let summary = import(
         &mut app,
         &database,
@@ -717,7 +717,7 @@ fn a_gzip_bomb_and_endless_nesting_are_refused_without_harm() {
         import(&mut app, &fixture("deep.kdbx"), password).unwrap_err(),
         KeepassError::TooDeep.to_string()
     );
-    assert!(keys(&mut app).is_empty());
+    assert_eq!(keys(&mut app).len(), 0);
 }
 
 #[test]
@@ -758,7 +758,7 @@ fn other_files_are_refused_plainly() {
             path.display()
         );
     }
-    assert!(keys(&mut app).is_empty());
+    assert_eq!(keys(&mut app).len(), 0);
 }
 
 #[test]
@@ -778,7 +778,7 @@ fn a_locked_home_imports_nothing() {
         &mut app,
         &serde_json::json!({"kind": "open", "password": "vor vault password"}),
     );
-    assert!(keys(&mut app).is_empty());
+    assert_eq!(keys(&mut app).len(), 0);
 }
 
 /// Shared imports keep their attachments as private originals without

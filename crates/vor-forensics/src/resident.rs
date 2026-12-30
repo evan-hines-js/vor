@@ -167,9 +167,7 @@ mod tests {
     #[test]
     fn an_untouched_reservation_has_no_run() {
         let map = pagemap(&[0; 300]);
-        assert!(runs(map.as_slice(), PAGE, 0, 300 * PAGE)
-            .unwrap()
-            .is_empty());
+        assert_eq!(runs(map.as_slice(), PAGE, 0, 300 * PAGE).unwrap().len(), 0);
     }
 
     #[test]

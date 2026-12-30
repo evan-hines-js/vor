@@ -1,12 +1,13 @@
 # HPKE provider patches
 
-Base: published hpke-rs 0.7.0, libcrux commit
-`c5fb80f37530ee9b2df9501ae5ff8cb4a973a4bd`.
+Base: published hpke-rs 0.8.3, libcrux commit
+`ba253df469d83ff57f7bf2b94a17547fbb49f862`.
 Upstream: https://github.com/celabshq/libcrux.git, under
 `crates/protocols/hpke`. Apply this series with `git am` from the stated base.
 
 1. `bdef2afec` (local, unsigned; not pushed): random-provider injection. Adds
-   `Hpke::with_prng`, `HpkeRustCryptoPrng::from_rng`, and `from_seed`.
+   `HpkeRustCryptoPrng::from_rng` and `from_seed`, for the generator that
+   0.8's own `Hpke::new_with_rng` takes.
    Existing constructors retain secure entropy defaults. No test-only
    deterministic randomness feature is enabled in production. The algorithms
    are unchanged.

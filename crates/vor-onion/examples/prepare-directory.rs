@@ -31,6 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Exclusive creation avoids touching another client's files.
     vor_fs::create_private_dir(&directory)?;
     // Arti's runtime uses Rustls's process provider.
+    #[expect(deprecated, reason = "as `vor_onion::real`'s client does")]
     let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     let config = arti_client::config::TorClientConfigBuilder::from_directories(
         directory.join("state"),

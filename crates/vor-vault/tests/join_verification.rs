@@ -345,13 +345,16 @@ fn an_unchecked_held_request_ends_with_its_bound_lifetime() {
         .unwrap()
         .expire_invitations()
         .unwrap();
-    assert!(world
-        .owner
-        .access()
-        .unwrap()
-        .open_invitations()
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        world
+            .owner
+            .access()
+            .unwrap()
+            .open_invitations()
+            .unwrap()
+            .len(),
+        0
+    );
     assert!(world
         .owner
         .access()

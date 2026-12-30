@@ -170,8 +170,7 @@ fn current(vault: &Vault, name: &str) -> BTreeSet<RevisionId> {
         .unwrap()
         .into_iter()
         .find(|row| row.name() == name)
-        .map(|row| row.revisions())
-        .unwrap_or_default()
+        .map_or_default(|row| row.revisions())
 }
 
 /// `name` edited `count` times by `vault`, each edit replacing the last.
@@ -272,7 +271,7 @@ fn a_deleted_entry_closes_on_every_device_and_the_mailbox() {
     vor_test_fixtures::sync(&mut world.reader, &mut world.owner).unwrap();
     for vault in world.readers() {
         assert!(!listed(vault, "Taxes/2024"));
-        assert!(history(vault, "Taxes/2024").is_empty());
+        assert_eq!(history(vault, "Taxes/2024").len(), 0);
     }
     assert_eq!(world.mailbox_keeps(), 0);
 }
@@ -295,15 +294,15 @@ fn a_closed_deletion_never_comes_back_from_a_lagging_peer() {
     assert_eq!(world.mailbox_keeps(), 2);
     assert!(world.clock.advance(DAY / 2));
     world.owner_approves();
-    assert!(history(&world.owner, "Old").is_empty());
+    assert_eq!(history(&world.owner, "Old").len(), 0);
     vor_test_fixtures::sync(&mut world.mailbox, &mut world.owner).unwrap();
-    assert!(history(&world.owner, "Old").is_empty());
+    assert_eq!(history(&world.owner, "Old").len(), 0);
     assert_eq!(world.mailbox_keeps(), 0);
     vor_test_fixtures::sync(&mut world.writer, &mut world.mailbox).unwrap();
     vor_test_fixtures::sync(&mut world.writer, &mut world.owner).unwrap();
     for vault in [&world.owner, &world.writer] {
         assert!(!listed(vault, "Old"));
-        assert!(history(vault, "Old").is_empty());
+        assert_eq!(history(vault, "Old").len(), 0);
     }
 }
 
@@ -535,6 +534,6 @@ fn setting_a_period_removes_what_is_already_due() {
     world.sync();
     for vault in world.readers() {
         assert_eq!(history(vault, "Bank"), written[2..]);
-        assert!(history(vault, "Gone").is_empty());
+        assert_eq!(history(vault, "Gone").len(), 0);
     }
 }

@@ -315,7 +315,7 @@ fn an_admission_approval_admits_its_device_once() {
         .add_access_request(&verified, &approval)
         .is_err());
     assert_eq!(sessions[0].epoch(), after_removal);
-    assert!(!removed.is_empty());
+    assert_ne!(removed.len(), 0);
 }
 
 /// The commit admitting `verified` at read-write under its own approval,

@@ -25,7 +25,7 @@ use crate::{
         MlsGroupStateError, OutgoingWireFormatPolicy, PublicGroup, RatchetTreeExtension,
         RequiredCapabilitiesExtension, SetPastEpochDeletionPolicyError, StagedCommit,
     },
-    key_packages::KeyPackageBundle,
+    key_packages::{InitKey, KeyPackageBundle},
     messages::{
         group_info::{GroupInfo, GroupInfoTBS, VerifiableGroupInfo},
         proposals::*,
@@ -33,7 +33,7 @@ use crate::{
     },
     schedule::{
         message_secrets::MessageSecrets,
-        psk::{load_psks, store::ResumptionPskStore, PskSecret},
+        psk::{store::ResumptionPskStore, PskSecret},
         GroupEpochSecrets, JoinerSecret, KeySchedule,
     },
     storage::{OpenMlsProvider, StorageProvider},
@@ -50,6 +50,18 @@ use openmls_traits::{
 #[cfg(feature = "extensions-draft")]
 use crate::schedule::{application_export_tree::ApplicationExportTree, ApplicationExportSecret};
 
+#[cfg(all(feature = "virtual-clients-draft", not(target_arch = "wasm32")))]
+use std::time::SystemTime;
+
+#[cfg(all(feature = "virtual-clients-draft", target_arch = "wasm32"))]
+use web_time::SystemTime;
+
+#[cfg(feature = "virtual-clients-draft")]
+use crate::group::{
+    VcDerivationEpochDeletion, VcDerivationEpochDeletionResult, VcDerivationEpochDeletionTime,
+    VcDerivationEpochRetentionPolicy,
+};
+
 // Private
 mod application;
 mod exporting;
@@ -60,11 +72,19 @@ pub(crate) mod migration_import;
 
 #[cfg(feature = "virtual-clients-draft")]
 pub use application::UnconfirmedMessage;
+pub use branch::BranchInfo;
+pub use exporting::{
+    ExportedSecret, GroupExport, ProcessedWelcomeExport, StagedCommitExport, StagedWelcomeExport,
+};
+#[cfg(feature = "extensions-draft")]
+pub use exporting::{GroupSafeExport, PendingSafeExport, StagedCommitSafeExport};
 pub use proposal::Propose;
+pub use reinit::ReInitInfo;
 
 use config::*;
 
 // Crate
+pub(crate) mod branch;
 pub(crate) mod builder;
 pub(crate) mod commit_builder;
 pub(crate) mod config;
@@ -75,6 +95,7 @@ pub(crate) mod past_secrets;
 pub(crate) mod processing;
 pub(crate) mod proposal;
 pub(crate) mod proposal_store;
+pub(crate) mod reinit;
 pub(crate) mod staged_commit;
 
 #[cfg(feature = "extensions-draft")]
@@ -82,6 +103,9 @@ pub(crate) mod app_ephemeral;
 
 #[cfg(feature = "targeted-messages-draft")]
 mod targeted_messages;
+
+#[cfg(feature = "virtual-clients-draft")]
+mod vc_application_secret;
 
 // Tests
 #[cfg(test)]
@@ -292,6 +316,35 @@ pub struct MlsGroup {
     // `None` on import — it initializes on the next merged commit.
     #[cfg_attr(feature = "migration-import", serde(default))]
     application_export_tree: Option<ApplicationExportTree>,
+    /// Whether this group is an emulation group of a virtual client. Not
+    /// persisted on its own: [`MlsGroup::load`] recovers it from the presence of
+    /// the group's derivation-epoch registration record.
+    #[cfg(feature = "virtual-clients-draft")]
+    // Migration bridge (see the note on the struct): a group migrated in from a
+    // version without `virtual-clients-draft` is never an emulation group.
+    #[cfg_attr(feature = "migration-import", serde(default))]
+    emulation_group: bool,
+}
+
+/// Whether deleting a group's state also deletes its virtual-clients
+/// derivation-epoch log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DerivationEpochLog {
+    Delete,
+    #[cfg(feature = "virtual-clients-draft")]
+    Keep,
+}
+
+#[cfg(feature = "virtual-clients-draft")]
+impl DerivationEpochLog {
+    /// What happens to a replaced group's derivation-epoch log.
+    pub(super) fn of_replaced_group(new_group_is_emulation_group: bool) -> Self {
+        if new_group_is_emulation_group {
+            Self::Keep
+        } else {
+            Self::Delete
+        }
+    }
 }
 
 impl MlsGroup {
@@ -303,21 +356,34 @@ impl MlsGroup {
     }
 
     /// Sets the configuration.
-    pub fn set_configuration<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn set_configuration<Storage: StorageProvider>(
         &mut self,
         storage: &Storage,
         mls_group_config: &MlsGroupJoinConfig,
     ) -> Result<(), Storage::Error> {
         let policy_changed = self.mls_group_config.past_epoch_deletion_policy()
             != mls_group_config.past_epoch_deletion_policy();
+        #[cfg(feature = "virtual-clients-draft")]
+        let retention_changed = self.mls_group_config.vc_derivation_epoch_retention_policy()
+            != mls_group_config.vc_derivation_epoch_retention_policy();
 
         self.mls_group_config = mls_group_config.clone();
-        storage.write_mls_join_config(self.group_id(), mls_group_config)?;
+        storage
+            .write_mls_join_config(self.group_id(), mls_group_config)
+            .await?;
 
         if policy_changed {
             // Resize the store to adhere to the new policy.
             self.resize_message_secrets_store(mls_group_config.past_epoch_deletion_policy());
-            storage.write_message_secrets(self.group_id(), &self.message_secrets_store)?;
+            storage
+                .write_message_secrets(self.group_id(), &self.message_secrets_store)
+                .await?;
+        }
+
+        #[cfg(feature = "virtual-clients-draft")]
+        if retention_changed {
+            self.apply_vc_derivation_epoch_retention(storage).await?;
         }
 
         Ok(())
@@ -442,7 +508,8 @@ impl MlsGroup {
     /// the pending commit will not be used in the group. In particular, if a
     /// pending commit is later accepted by the group, this client will lack the
     /// key material to encrypt or decrypt group messages.
-    pub fn clear_pending_commit<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn clear_pending_commit<Storage: StorageProvider>(
         &mut self,
         storage: &Storage,
     ) -> Result<(), Storage::Error> {
@@ -450,7 +517,9 @@ impl MlsGroup {
             MlsGroupState::PendingCommit(ref pending_commit_state) => {
                 if let PendingCommitState::Member(_) = **pending_commit_state {
                     self.group_state = MlsGroupState::Operational;
-                    storage.write_group_state(self.group_id(), &self.group_state)
+                    storage
+                        .write_group_state(self.group_id(), &self.group_state)
+                        .await
                 } else {
                     Ok(())
                 }
@@ -465,7 +534,8 @@ impl MlsGroup {
     /// a Commit message that references those proposals. Only use this
     /// function as a last resort, e.g. when a call to
     /// `MlsGroup::commit_to_pending_proposals` fails.
-    pub fn clear_pending_proposals<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn clear_pending_proposals<Storage: StorageProvider>(
         &mut self,
         storage: &Storage,
     ) -> Result<(), Storage::Error> {
@@ -475,9 +545,52 @@ impl MlsGroup {
             self.proposal_store_mut().empty();
 
             // Clear proposals in storage
-            storage.clear_proposal_queue::<GroupId, ProposalRef>(self.group_id())?;
+            storage
+                .clear_proposal_queue::<GroupId, ProposalRef>(self.group_id())
+                .await?;
         }
 
+        if !self.own_leaf_nodes.is_empty() {
+            self.delete_own_leaf_nodes_and_key_pairs(storage).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Delete our own update leaf nodes and their encryption key pairs, both
+    /// from memory and from storage.
+    #[openmls_traits::maybe_async]
+    pub(crate) async fn delete_own_leaf_nodes_and_key_pairs<Storage: StorageProvider>(
+        &mut self,
+        storage: &Storage,
+    ) -> Result<(), Storage::Error> {
+        Self::delete_stored_own_leaf_nodes_and_key_pairs(
+            storage,
+            self.group_id(),
+            &self.own_leaf_nodes,
+        )
+        .await?;
+        self.own_leaf_nodes.clear();
+        Ok(())
+    }
+
+    /// Delete the stored own leaf nodes of the group with ID `group_id` and the
+    /// encryption key pairs of `own_leaf_nodes`.
+    #[openmls_traits::maybe_async]
+    async fn delete_stored_own_leaf_nodes_and_key_pairs<Storage: StorageProvider>(
+        storage: &Storage,
+        group_id: &GroupId,
+        own_leaf_nodes: &[LeafNode],
+    ) -> Result<(), Storage::Error> {
+        // Delete the stored leaf nodes before their key pairs: if a later
+        // delete fails, a key pair leaks, but no stored leaf node is left
+        // without its key pair, which would break processing commits.
+        storage.delete_own_leaf_nodes(group_id).await?;
+        for leaf_node in own_leaf_nodes {
+            storage
+                .delete_encryption_key_pair(leaf_node.encryption_key())
+                .await?;
+        }
         Ok(())
     }
 
@@ -497,20 +610,30 @@ impl MlsGroup {
     // === Storage Methods ===
 
     /// Loads the state of the group with given id from persisted state.
-    pub fn load<Storage: crate::storage::StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn load<Storage: crate::storage::StorageProvider>(
         storage: &Storage,
         group_id: &GroupId,
     ) -> Result<Option<MlsGroup>, Storage::Error> {
-        let public_group = PublicGroup::load(storage, group_id)?;
-        let group_epoch_secrets = storage.group_epoch_secrets(group_id)?;
-        let own_leaf_index = storage.own_leaf_index(group_id)?;
-        let message_secrets_store = storage.message_secrets(group_id)?;
-        let resumption_psk_store = storage.resumption_psk_store(group_id)?;
-        let mls_group_config = storage.mls_group_join_config(group_id)?;
-        let own_leaf_nodes = storage.own_leaf_nodes(group_id)?;
-        let group_state = storage.group_state(group_id)?;
+        let public_group = PublicGroup::load(storage, group_id).await?;
+        let group_epoch_secrets = storage.group_epoch_secrets(group_id).await?;
+        let own_leaf_index = storage.own_leaf_index(group_id).await?;
+        let message_secrets_store = storage.message_secrets(group_id).await?;
+        let resumption_psk_store = storage.resumption_psk_store(group_id).await?;
+        let mls_group_config = storage.mls_group_join_config(group_id).await?;
+        let own_leaf_nodes = storage.own_leaf_nodes(group_id).await?;
+        let group_state = storage.group_state(group_id).await?;
         #[cfg(feature = "extensions-draft")]
-        let application_export_tree = storage.application_export_tree(group_id)?;
+        let application_export_tree = storage.application_export_tree(group_id).await?;
+        // A group has a derivation-epoch registration record for exactly as long
+        // as it is an emulation group. The record is written by the initial
+        // registration at creation or Welcome join. It is removed by `delete`
+        // and when a group that isn't an emulation group replaces this one.
+        #[cfg(feature = "virtual-clients-draft")]
+        let emulation_group =
+            crate::components::vc_derivation_info::newest_vc_derivation_epoch(storage, group_id)
+                .await?
+                .is_some();
 
         let build = || -> Option<Self> {
             Some(Self {
@@ -527,6 +650,8 @@ impl MlsGroup {
                 group_state: group_state?,
                 #[cfg(feature = "extensions-draft")]
                 application_export_tree,
+                #[cfg(feature = "virtual-clients-draft")]
+                emulation_group,
             })
         };
 
@@ -536,39 +661,61 @@ impl MlsGroup {
     /// Remove the persisted state of this group from storage. Note that
     /// signature key material is not managed by OpenMLS and has to be removed
     /// from the storage provider separately (if desired).
-    pub fn delete<Storage: crate::storage::StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn delete<Storage: crate::storage::StorageProvider>(
         &mut self,
         storage: &Storage,
     ) -> Result<(), Storage::Error> {
-        PublicGroup::delete(storage, self.group_id())?;
-        storage.delete_own_leaf_index(self.group_id())?;
-        storage.delete_group_epoch_secrets(self.group_id())?;
-        storage.delete_message_secrets(self.group_id())?;
-        storage.delete_all_resumption_psk_secrets(self.group_id())?;
-        storage.delete_group_config(self.group_id())?;
-        storage.delete_own_leaf_nodes(self.group_id())?;
-        storage.delete_group_state(self.group_id())?;
-        storage.clear_proposal_queue::<GroupId, ProposalRef>(self.group_id())?;
+        Self::delete_stored_state(
+            storage,
+            self.group_id(),
+            &self.own_leaf_nodes,
+            DerivationEpochLog::Delete,
+        )
+        .await?;
+        Self::delete_unreferenced_vc_derivation_epochs(storage).await?;
+        self.own_leaf_nodes.clear();
+        self.proposal_store_mut().empty();
+        Ok(())
+    }
+
+    /// Delete the stored state of the group with ID `group_id`, including the
+    /// encryption key pairs of all its epochs and of `own_leaf_nodes`. Keep or
+    /// delete the group's virtual-clients derivation-epoch log as
+    /// `derivation_epoch_log` says.
+    #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_variables))]
+    #[openmls_traits::maybe_async]
+    async fn delete_stored_state<Storage: crate::storage::StorageProvider>(
+        storage: &Storage,
+        group_id: &GroupId,
+        own_leaf_nodes: &[LeafNode],
+        derivation_epoch_log: DerivationEpochLog,
+    ) -> Result<(), Storage::Error> {
+        PublicGroup::delete(storage, group_id).await?;
+        storage.delete_own_leaf_index(group_id).await?;
+        storage.delete_group_epoch_secrets(group_id).await?;
+        storage.delete_message_secrets(group_id).await?;
+        storage.delete_all_resumption_psk_secrets(group_id).await?;
+        storage.delete_group_config(group_id).await?;
+        Self::delete_stored_own_leaf_nodes_and_key_pairs(storage, group_id, own_leaf_nodes).await?;
+        storage.delete_group_state(group_id).await?;
+        storage
+            .clear_proposal_queue::<GroupId, ProposalRef>(group_id)
+            .await?;
 
         #[cfg(feature = "extensions-draft")]
-        storage.delete_application_export_tree::<_, ApplicationExportTree>(self.group_id())?;
+        storage
+            .delete_application_export_tree::<_, ApplicationExportTree>(group_id)
+            .await?;
 
-        // Drop this group's emulation-epoch bindings and its registration
-        // record. `EmulationEpochState` and the operation secret tree are
-        // keyed on the emulation epoch and may still be referenced by other
-        // higher-level groups, so they're not deleted here.
+        // The derivation-epoch state itself is keyed on the epoch rather than on
+        // this group. Callers sweep the epochs that lost their last reference.
         #[cfg(feature = "virtual-clients-draft")]
-        {
-            storage.delete_vc_emulation_bindings(self.group_id())?;
-            storage.delete_registered_vc_emulation_epoch(self.group_id())?;
-        }
+        Self::drop_vc_derivation_epoch_references(storage, group_id, derivation_epoch_log).await?;
 
-        self.proposal_store_mut().empty();
-        storage.delete_encryption_epoch_key_pairs(
-            self.group_id(),
-            &self.epoch(),
-            self.own_leaf_index().u32(),
-        )?;
+        storage
+            .delete_all_encryption_epoch_key_pairs(group_id)
+            .await?;
 
         Ok(())
     }
@@ -581,20 +728,20 @@ impl MlsGroup {
     }
 }
 
-/// Error resolving the [`EmulationEpochState`] bound to a group at a given
-/// epoch via [`MlsGroup::vc_emulation_state_at_epoch`]. Callers map it to
+/// Error resolving the [`VcDerivationEpochState`] bound to a group at a given
+/// epoch via [`MlsGroup::vc_derivation_state_at_epoch`]. Callers map it to
 /// their own error type.
 ///
-/// [`EmulationEpochState`]: crate::components::vc_derivation_info::EmulationEpochState
+/// [`VcDerivationEpochState`]: crate::components::vc_derivation_info::VcDerivationEpochState
 #[cfg(feature = "virtual-clients-draft")]
 #[derive(thiserror::Error, Debug, PartialEq, Clone)]
-pub(crate) enum VcEmulationStateError<StorageError> {
-    /// Reading the binding or the emulation-epoch state from storage failed.
-    #[error("Error reading the binding or emulation-epoch state from storage: {0}")]
+pub(crate) enum VcDerivationStateError<StorageError> {
+    /// Reading the binding or the derivation-epoch state from storage failed.
+    #[error("Error reading the binding or derivation-epoch state from storage: {0}")]
     Storage(StorageError),
-    /// The group is bound to an emulation epoch, but its state is missing.
-    #[error("The group is bound to an emulation epoch, but its state is missing.")]
-    MissingEmulationEpochState,
+    /// The group is bound to a derivation epoch, but its state is missing.
+    #[error("The group is bound to a derivation epoch, but its state is missing.")]
+    MissingDerivationEpochState,
 }
 
 // Crate-public functions
@@ -627,7 +774,8 @@ impl MlsGroup {
     }
 
     /// Set the past epoch secret deletion policy for the group.
-    pub fn set_past_epoch_deletion_policy<Provider: OpenMlsProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn set_past_epoch_deletion_policy<Provider: OpenMlsProvider>(
         &mut self,
         provider: &Provider,
         policy: PastEpochDeletionPolicy,
@@ -641,14 +789,40 @@ impl MlsGroup {
         // persist the join config
         provider
             .storage()
-            .write_mls_join_config(self.group_id(), &self.mls_group_config)?;
+            .write_mls_join_config(self.group_id(), &self.mls_group_config)
+            .await?;
 
         // update the message secrets store in storage
         provider
             .storage()
-            .write_message_secrets(self.group_id(), &self.message_secrets_store)?;
+            .write_message_secrets(self.group_id(), &self.message_secrets_store)
+            .await?;
 
         Ok(())
+    }
+
+    /// Get the derivation-epoch retention policy for the group.
+    #[cfg(feature = "virtual-clients-draft")]
+    pub fn vc_derivation_epoch_retention_policy(&self) -> &VcDerivationEpochRetentionPolicy {
+        self.mls_group_config.vc_derivation_epoch_retention_policy()
+    }
+
+    /// Set the derivation-epoch retention policy for the group and apply it
+    /// right away. See [`VcDerivationEpochRetentionPolicy`].
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    pub async fn set_vc_derivation_epoch_retention_policy<Provider: OpenMlsProvider>(
+        &mut self,
+        provider: &Provider,
+        policy: VcDerivationEpochRetentionPolicy,
+    ) -> Result<(), Provider::StorageError> {
+        self.mls_group_config.vc_derivation_epoch_retention_policy = policy;
+        provider
+            .storage()
+            .write_mls_join_config(self.group_id(), &self.mls_group_config)
+            .await?;
+        self.apply_vc_derivation_epoch_retention(provider.storage())
+            .await
     }
 
     /// Get the message secrets. Either from the secrets store or from the group.
@@ -736,62 +910,252 @@ impl MlsGroup {
         .map_err(|e| e.into())
     }
 
-    /// Load the [`EmulationEpochState`] this group is bound to at `epoch`, if
-    /// any. Returns `None` when the group has no virtual-clients binding for
+    /// Load the [`VcDerivationEpochState`] this group is bound to at `epoch`,
+    /// if any. Returns `None` when the group has no virtual-clients binding for
     /// that epoch. The binding is resolved at the epoch a message was sent in,
     /// so a delayed message from a past epoch deprotects with the state that
     /// was bound then, not the latest one.
     ///
-    /// [`EmulationEpochState`]: crate::components::vc_derivation_info::EmulationEpochState
+    /// [`VcDerivationEpochState`]: crate::components::vc_derivation_info::VcDerivationEpochState
     #[cfg(feature = "virtual-clients-draft")]
-    pub(crate) fn vc_emulation_state_at_epoch<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub(crate) async fn vc_derivation_state_at_epoch<Storage: StorageProvider>(
         &self,
         storage: &Storage,
         epoch: GroupEpoch,
     ) -> Result<
-        Option<crate::components::vc_derivation_info::EmulationEpochState>,
-        VcEmulationStateError<Storage::Error>,
+        Option<crate::components::vc_derivation_info::VcDerivationEpochState>,
+        VcDerivationStateError<Storage::Error>,
     > {
-        let bindings: Option<crate::components::vc_derivation_info::VcEmulationBindings> = storage
-            .vc_emulation_bindings(self.group_id())
-            .map_err(VcEmulationStateError::Storage)?;
-        let Some(epoch_id) = bindings.and_then(|bindings| bindings.get(epoch).cloned()) else {
+        let binding: Option<crate::components::vc_derivation_info::VcEmulationBinding> = storage
+            .vc_emulation_binding(self.group_id(), &epoch)
+            .await
+            .map_err(VcDerivationStateError::Storage)?;
+        let Some(epoch_id) = binding.map(|binding| binding.into_epoch_id()) else {
             return Ok(None);
         };
         let state = storage
-            .vc_emulation_epoch_state(&epoch_id)
-            .map_err(VcEmulationStateError::Storage)?
+            .vc_derivation_epoch_state(&epoch_id)
+            .await
+            .map_err(VcDerivationStateError::Storage)?
             .ok_or_else(|| {
-                log::error!("vc: group is bound to emulation epoch, but state is missing");
-                VcEmulationStateError::MissingEmulationEpochState
+                log::error!("vc: group is bound to derivation epoch, but state is missing");
+                VcDerivationStateError::MissingDerivationEpochState
             })?;
         Ok(Some(state))
     }
 
+    /// Returns the [`EpochId`] of the derivation epoch this group is bound to
+    /// at `epoch`, or `None` if the group has no virtual-clients binding for
+    /// that epoch.
+    ///
+    /// [`EpochId`]: crate::components::vc_derivation_info::EpochId
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    pub async fn vc_derivation_epoch_at<Storage: StorageProvider>(
+        &self,
+        storage: &Storage,
+        epoch: GroupEpoch,
+    ) -> Result<Option<crate::components::vc_derivation_info::EpochId>, Storage::Error> {
+        let binding: Option<crate::components::vc_derivation_info::VcEmulationBinding> = storage
+            .vc_emulation_binding(self.group_id(), &epoch)
+            .await?;
+        Ok(binding.map(|binding| binding.into_epoch_id()))
+    }
+
+    /// Returns whether this group is an emulation group of a virtual client.
+    ///
+    /// The flag is set when the application creates the group as an emulation
+    /// group or joins one, and it is restored from storage when the group is
+    /// loaded. See [`MlsGroupCreateConfigBuilder::emulation_group`].
+    ///
+    /// [`MlsGroupCreateConfigBuilder::emulation_group`]: crate::group::MlsGroupCreateConfigBuilder::emulation_group
+    #[cfg(feature = "virtual-clients-draft")]
+    pub fn is_emulation_group(&self) -> bool {
+        self.emulation_group
+    }
+
+    /// Returns the [`EpochId`] of the newest derivation epoch of this emulation
+    /// group, or `None` if none was registered yet.
+    ///
+    /// All virtual-client operations resolve to this derivation epoch. It is
+    /// sourced from the newest group epoch that was a derivation epoch, which
+    /// may be older than the group's current epoch: only commits that change
+    /// membership or that carry a `new_derivation_epoch` action create one.
+    ///
+    /// The sender-side operation entry points take the emulation group and
+    /// resolve the epoch themselves, so this getter is for inspection only.
+    ///
+    /// Returns `None` for groups that are not emulation groups.
+    ///
+    /// [`EpochId`]: crate::components::vc_derivation_info::EpochId
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    pub async fn newest_vc_derivation_epoch<Storage: StorageProvider>(
+        &self,
+        storage: &Storage,
+    ) -> Result<Option<crate::components::vc_derivation_info::EpochId>, Storage::Error> {
+        crate::components::vc_derivation_info::newest_vc_derivation_epoch(storage, self.group_id())
+            .await
+    }
+
+    /// Delete the derivation epochs of this emulation group that `deletion`
+    /// selects, unless something else still references them. See
+    /// [`VcDerivationEpochDeletion`] and [`VcDerivationEpochDeletionResult`].
+    ///
+    /// Performs several storage writes, so wrap the call in a storage
+    /// transaction.
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    pub async fn delete_vc_derivation_epochs<Provider: OpenMlsProvider>(
+        &self,
+        provider: &Provider,
+        deletion: VcDerivationEpochDeletion,
+    ) -> Result<VcDerivationEpochDeletionResult, Provider::StorageError> {
+        use crate::components::vc_derivation_info::VcDerivationEpochLog;
+
+        let storage = provider.storage();
+        let mut log = VcDerivationEpochLog::load(storage, self.group_id()).await?;
+        if log.is_empty() {
+            return Ok(VcDerivationEpochDeletionResult::default());
+        }
+        let cutoff = match deletion.time {
+            VcDerivationEpochDeletionTime::BeforeTimestamp(timestamp) => timestamp,
+            // A duration longer than the time since the epoch leaves nothing
+            // superseded before the cutoff, which is what an unreachably long
+            // retention window should mean.
+            VcDerivationEpochDeletionTime::OlderThanDuration(duration) => SystemTime::now()
+                .checked_sub(duration)
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+        };
+        let mut dropped = log.drop_superseded_before(cutoff);
+        if let Some(max_epochs) = deletion.max_epochs {
+            dropped.extend(log.shrink_to(max_epochs));
+        }
+        self.release_vc_derivation_epochs(storage, dropped).await
+    }
+
+    /// Shrink this group's derivation-epoch log to its retention policy and
+    /// release the epochs that dropped out.
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    async fn apply_vc_derivation_epoch_retention<Storage: StorageProvider>(
+        &self,
+        storage: &Storage,
+    ) -> Result<(), Storage::Error> {
+        use crate::components::vc_derivation_info::VcDerivationEpochLog;
+
+        let mut log = VcDerivationEpochLog::load(storage, self.group_id()).await?;
+        let max_epochs = self
+            .mls_group_config
+            .vc_derivation_epoch_retention_policy()
+            .max_epochs()
+            .unwrap_or(usize::MAX);
+        let dropped = log.shrink_to(max_epochs);
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        self.release_vc_derivation_epochs(storage, dropped).await?;
+        Ok(())
+    }
+
+    /// Delete this group's log entries for the `dropped` epochs and sweep,
+    /// reporting which of them were deleted and which were kept. Epochs whose
+    /// state was already absent appear in neither list.
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    async fn release_vc_derivation_epochs<Storage: StorageProvider>(
+        &self,
+        storage: &Storage,
+        dropped: Vec<crate::components::vc_derivation_info::EpochId>,
+    ) -> Result<VcDerivationEpochDeletionResult, Storage::Error> {
+        use crate::components::vc_derivation_info::{EpochId, VcDerivationEpochState};
+
+        storage
+            .delete_vc_derivation_epoch_log_entries(self.group_id(), &dropped)
+            .await?;
+        let swept: Vec<EpochId> = storage
+            .delete_unreferenced_vc_derivation_epoch_states()
+            .await?;
+        let mut result = VcDerivationEpochDeletionResult::default();
+        for epoch_id in dropped {
+            if swept.contains(&epoch_id) {
+                result.deleted.push(epoch_id);
+                continue;
+            }
+            // The sweep reports only what it deleted, so an epoch it left
+            // alone is either still referenced or was already gone.
+            let state: Option<VcDerivationEpochState> =
+                storage.vc_derivation_epoch_state(&epoch_id).await?;
+            if state.is_some() {
+                result.kept.push(epoch_id);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Drop the references that the group with ID `group_id` holds to
+    /// derivation epochs: its emulation bindings and, if
+    /// `derivation_epoch_log` says so, its own derivation-epoch log. This
+    /// doesn't delete the epochs that are now unreferenced.
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    async fn drop_vc_derivation_epoch_references<Storage: StorageProvider>(
+        storage: &Storage,
+        group_id: &GroupId,
+        derivation_epoch_log: DerivationEpochLog,
+    ) -> Result<(), Storage::Error> {
+        storage.delete_all_vc_emulation_bindings(group_id).await?;
+        match derivation_epoch_log {
+            DerivationEpochLog::Delete => storage.delete_vc_derivation_epoch_log(group_id).await?,
+            DerivationEpochLog::Keep => {}
+        }
+        Ok(())
+    }
+
+    /// Delete the state of every virtual-clients derivation epoch that no
+    /// group references. Does nothing without the `virtual-clients-draft`
+    /// feature.
+    #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_variables))]
+    #[openmls_traits::maybe_async]
+    pub(super) async fn delete_unreferenced_vc_derivation_epochs<Storage: StorageProvider>(
+        storage: &Storage,
+    ) -> Result<(), Storage::Error> {
+        #[cfg(feature = "virtual-clients-draft")]
+        storage
+            .delete_unreferenced_vc_derivation_epoch_states::<
+                crate::components::vc_derivation_info::EpochId,
+            >()
+            .await?;
+        Ok(())
+    }
+
     // Encrypt an AuthenticatedContent into an PrivateMessage
-    pub(crate) fn encrypt<Provider: OpenMlsProvider>(
+    #[openmls_traits::maybe_async]
+    pub(crate) async fn encrypt<Provider: OpenMlsProvider>(
         &mut self,
         public_message: AuthenticatedContent,
         provider: &Provider,
     ) -> Result<EncryptionOutput, MessageEncryptionError<Provider::StorageError>> {
         let padding_size = self.configuration().padding_size();
 
-        // If this group is bound to an emulation epoch at its current epoch,
+        // If this group is bound to a derivation epoch at its current epoch,
         // load the state so the framing layer can derive a deterministic
         // reuse guard.
         #[cfg(feature = "virtual-clients-draft")]
-        let emulation_state = self
-            .vc_emulation_state_at_epoch(provider.storage(), self.epoch())
+        let derivation_state = self
+            .vc_derivation_state_at_epoch(provider.storage(), self.epoch())
+            .await
             .map_err(|e| match e {
-                VcEmulationStateError::Storage(e) => MessageEncryptionError::StorageError(e),
-                VcEmulationStateError::MissingEmulationEpochState => {
+                VcDerivationStateError::Storage(e) => MessageEncryptionError::StorageError(e),
+                VcDerivationStateError::MissingDerivationEpochState => {
                     MessageEncryptionError::VirtualClientsError(
-                        crate::components::vc_derivation_info::VirtualClientsError::MissingEmulationEpochState,
+                        crate::components::vc_derivation_info::VirtualClientsError::MissingDerivationEpochState,
                     )
                 }
             })?;
         #[cfg(feature = "virtual-clients-draft")]
-        let emulator_ctx: Option<crate::framing::EmulatorReuseGuardCtx<'_>> = emulation_state
+        let emulator_ctx: Option<crate::framing::EmulatorReuseGuardCtx<'_>> = derivation_state
             .as_ref()
             .map(|state| state.reuse_guard_inputs());
 
@@ -806,7 +1170,7 @@ impl MlsGroup {
             emulator_ctx.as_ref(),
         )?;
 
-        // When the group is bound to an emulation epoch, derive the generation
+        // When the group is bound to a derivation epoch, derive the generation
         // ID the application hands to the DS to detect generation collisions
         // between siblings. Application content draws it from the application
         // ratchet, proposals and commits from the handshake ratchet.
@@ -814,7 +1178,7 @@ impl MlsGroup {
         let msg = {
             use crate::components::vc_derivation_info::RatchetType;
             let mut msg = msg;
-            if let Some(state) = &emulation_state {
+            if let Some(state) = &derivation_state {
                 let ratchet_type = match public_message.content().content_type() {
                     ContentType::Application => RatchetType::Application,
                     ContentType::Proposal | ContentType::Commit => RatchetType::Handshake,
@@ -836,6 +1200,7 @@ impl MlsGroup {
         provider
             .storage()
             .write_message_secrets(self.group_id(), &self.message_secrets_store)
+            .await
             .map_err(MessageEncryptionError::StorageError)?;
 
         Ok(msg)
@@ -878,7 +1243,8 @@ impl MlsGroup {
     /// Delete all past epoch secrets.
     ///
     /// For more information on the arguments to this method, see [`PastEpochDeletion`].
-    pub fn delete_past_epoch_secrets<Provider: OpenMlsProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn delete_past_epoch_secrets<Provider: OpenMlsProvider>(
         &mut self,
         provider: &Provider,
         policy: PastEpochDeletion,
@@ -893,7 +1259,8 @@ impl MlsGroup {
         // update the message secrets store in storage
         provider
             .storage()
-            .write_message_secrets(self.group_id(), &self.message_secrets_store)?;
+            .write_message_secrets(self.group_id(), &self.message_secrets_store)
+            .await?;
 
         Ok(())
     }
@@ -939,7 +1306,7 @@ impl MlsGroup {
 ///
 /// Pass `epoch` and `generation` to [`MlsGroup::confirm_handshake_message`]
 /// once the DS has accepted the message, to delete the retained handshake
-/// secret. `generation_id` is present when the group is bound to an emulation
+/// secret. `generation_id` is present when the group is bound to a derivation
 /// epoch and is attached to the fanned-out message so a strongly-consistent DS
 /// can detect generation collisions between siblings; it is `None` otherwise.
 ///
@@ -953,7 +1320,7 @@ pub struct HandshakeConfirmationData {
     /// The handshake-ratchet generation used for encryption.
     pub generation: u32,
     /// The [`GenerationId`] to attach to the fanned-out message, present when
-    /// the group is bound to an emulation epoch and `None` otherwise.
+    /// the group is bound to a derivation epoch and `None` otherwise.
     ///
     /// [`GenerationId`]: crate::components::vc_derivation_info::GenerationId
     pub generation_id: Option<crate::components::vc_derivation_info::GenerationId>,
@@ -978,32 +1345,38 @@ impl MlsGroup {
     /// indexed by this group's [`GroupId`] and [`GroupEpoch`].
     ///
     /// Returns an error if access to the key store fails.
-    pub(super) fn store_epoch_keypairs<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub(super) async fn store_epoch_keypairs<Storage: StorageProvider>(
         &self,
         store: &Storage,
         keypair_references: &[EncryptionKeyPair],
     ) -> Result<(), Storage::Error> {
-        store.write_encryption_epoch_key_pairs(
-            self.group_id(),
-            &self.context().epoch(),
-            self.own_leaf_index().u32(),
-            keypair_references,
-        )
+        store
+            .write_encryption_epoch_key_pairs(
+                self.group_id(),
+                &self.context().epoch(),
+                self.own_leaf_index().u32(),
+                keypair_references,
+            )
+            .await
     }
 
     /// Read the [`EncryptionKeyPair`]s of this group and its current
     /// [`GroupEpoch`] from the `provider`'s storage.
     ///
     /// Returns an error if the lookup in the [`StorageProvider`] fails.
-    pub(super) fn read_epoch_keypairs<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub(super) async fn read_epoch_keypairs<Storage: StorageProvider>(
         &self,
         store: &Storage,
     ) -> Result<Vec<EncryptionKeyPair>, Storage::Error> {
-        store.encryption_epoch_key_pairs(
-            self.group_id(),
-            &self.context().epoch(),
-            self.own_leaf_index().u32(),
-        )
+        store
+            .encryption_epoch_key_pairs(
+                self.group_id(),
+                &self.context().epoch(),
+                self.own_leaf_index().u32(),
+            )
+            .await
     }
 
     /// Delete the [`EncryptionKeyPair`]s from the previous [`GroupEpoch`] from
@@ -1011,19 +1384,23 @@ impl MlsGroup {
     ///
     /// Returns an error if access to the key store fails.
     #[cfg(not(feature = "virtual-clients-draft"))]
-    pub(super) fn delete_previous_epoch_keypairs<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub(super) async fn delete_previous_epoch_keypairs<Storage: StorageProvider>(
         &self,
         store: &Storage,
     ) -> Result<(), Storage::Error> {
-        store.delete_encryption_epoch_key_pairs(
-            self.group_id(),
-            &GroupEpoch::from(self.context().epoch().as_u64() - 1),
-            self.own_leaf_index().u32(),
-        )
+        store
+            .delete_encryption_epoch_key_pairs(
+                self.group_id(),
+                &GroupEpoch::from(self.context().epoch().as_u64() - 1),
+                self.own_leaf_index().u32(),
+            )
+            .await
     }
 
     #[cfg(feature = "virtual-clients-draft")]
-    pub(super) fn delete_previous_epoch_keypairs<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub(super) async fn delete_previous_epoch_keypairs<Storage: StorageProvider>(
         &self,
         store: &Storage,
         previous_own_leaf_index: LeafNodeIndex,
@@ -1033,29 +1410,77 @@ impl MlsGroup {
         // keypairs. Previous-epoch keypairs are still stored under the leaf
         // index from that previous epoch, so the caller must pass that index
         // explicitly instead of having this helper read `self.own_leaf_index()`.
-        store.delete_encryption_epoch_key_pairs(
-            self.group_id(),
-            &GroupEpoch::from(self.context().epoch().as_u64() - 1),
-            previous_own_leaf_index.u32(),
-        )
+        store
+            .delete_encryption_epoch_key_pairs(
+                self.group_id(),
+                &GroupEpoch::from(self.context().epoch().as_u64() - 1),
+                previous_own_leaf_index.u32(),
+            )
+            .await
+    }
+
+    /// Delete the stored state of the group with the given ID, including the
+    /// encryption key pairs of all its epochs.
+    ///
+    /// When the `virtual-clients-draft` feature is enabled, the group's
+    /// derivation-epoch log is kept if `new_group_is_emulation_group` is true
+    /// (see [`DerivationEpochLog::of_replaced_group`]). The retention policy of
+    /// the group that takes over the group ID drops a kept log's epochs over
+    /// time.
+    ///
+    /// Returns an error if deleting from storage fails.
+    #[openmls_traits::maybe_async]
+    pub(super) async fn delete_replaced_group<Storage: StorageProvider>(
+        storage: &Storage,
+        group_id: &GroupId,
+        #[cfg(feature = "virtual-clients-draft")] new_group_is_emulation_group: bool,
+    ) -> Result<(), Storage::Error> {
+        #[cfg(feature = "virtual-clients-draft")]
+        let derivation_epoch_log =
+            DerivationEpochLog::of_replaced_group(new_group_is_emulation_group);
+        #[cfg(not(feature = "virtual-clients-draft"))]
+        let derivation_epoch_log = DerivationEpochLog::Delete;
+        let own_leaf_nodes = match storage.own_leaf_nodes(group_id).await {
+            Ok(own_leaf_nodes) => own_leaf_nodes,
+            Err(e) => {
+                log::warn!("Can't load the own leaf nodes of replaced group {group_id:?}, so their key pairs stay in storage: {e:?}");
+                Vec::new()
+            }
+        };
+        Self::delete_stored_state(storage, group_id, &own_leaf_nodes, derivation_epoch_log).await
     }
 
     /// Stores the state of this group. Only to be called from constructors to
     /// store the initial state of the group.
-    pub(super) fn store<Storage: crate::storage::StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub(super) async fn store<Storage: crate::storage::StorageProvider>(
         &self,
         storage: &Storage,
     ) -> Result<(), Storage::Error> {
-        self.public_group.store(storage)?;
-        storage.write_group_epoch_secrets(self.group_id(), &self.group_epoch_secrets)?;
-        storage.write_own_leaf_index(self.group_id(), &self.own_leaf_index)?;
-        storage.write_message_secrets(self.group_id(), &self.message_secrets_store)?;
-        storage.write_resumption_psk_store(self.group_id(), &self.resumption_psk_store)?;
-        storage.write_mls_join_config(self.group_id(), &self.mls_group_config)?;
-        storage.write_group_state(self.group_id(), &self.group_state)?;
+        self.public_group.store(storage).await?;
+        storage
+            .write_group_epoch_secrets(self.group_id(), &self.group_epoch_secrets)
+            .await?;
+        storage
+            .write_own_leaf_index(self.group_id(), &self.own_leaf_index)
+            .await?;
+        storage
+            .write_message_secrets(self.group_id(), &self.message_secrets_store)
+            .await?;
+        storage
+            .write_resumption_psk_store(self.group_id(), &self.resumption_psk_store)
+            .await?;
+        storage
+            .write_mls_join_config(self.group_id(), &self.mls_group_config)
+            .await?;
+        storage
+            .write_group_state(self.group_id(), &self.group_state)
+            .await?;
         #[cfg(feature = "extensions-draft")]
         if let Some(application_export_tree) = &self.application_export_tree {
-            storage.write_application_export_tree(self.group_id(), application_export_tree)?;
+            storage
+                .write_application_export_tree(self.group_id(), application_export_tree)
+                .await?;
         }
 
         Ok(())
@@ -1064,7 +1489,8 @@ impl MlsGroup {
     /// Converts PublicMessage to MlsMessage. Depending on whether handshake
     /// message should be encrypted, PublicMessage messages are encrypted to
     /// PrivateMessage first.
-    fn content_to_mls_message(
+    #[openmls_traits::maybe_async]
+    async fn content_to_mls_message(
         &mut self,
         mls_auth_content: AuthenticatedContent,
         provider: &impl OpenMlsProvider,
@@ -1095,6 +1521,7 @@ impl MlsGroup {
                 let epoch = self.epoch();
                 let encryption_output = self
                     .encrypt(mls_auth_content, provider)
+                    .await
                     // We can be sure the encryption will work because the plaintext was created by us
                     .map_err(|_| LibraryError::custom("Malformed plaintext"))?;
                 let message = MlsMessageOut::from_private_message(
@@ -1179,8 +1606,13 @@ impl MlsGroup {
     }
 
     #[cfg(any(test, feature = "test-utils"))]
-    pub fn ensure_persistence(&self, storage: &impl StorageProvider) -> Result<(), LibraryError> {
+    #[openmls_traits::maybe_async]
+    pub async fn ensure_persistence(
+        &self,
+        storage: &impl StorageProvider,
+    ) -> Result<(), LibraryError> {
         let loaded = MlsGroup::load(storage, self.group_id())
+            .await
             .map_err(|_| LibraryError::custom("Failed to load group from storage"))?;
         let other = loaded.ok_or_else(|| LibraryError::custom("Group not found in storage"))?;
 
@@ -1248,6 +1680,13 @@ impl MlsGroup {
                     self.application_export_tree, other.application_export_tree
                 ));
             }
+            #[cfg(feature = "virtual-clients-draft")]
+            if self.emulation_group != other.emulation_group {
+                diagnostics.push(format!(
+                    "emulation_group:\n  Current: {:?}\n  Loaded:  {:?}",
+                    self.emulation_group, other.emulation_group
+                ));
+            }
 
             log::error!(
                 "Loaded group does not match current group! Differing fields ({}):\n\n{}",
@@ -1298,6 +1737,11 @@ pub struct StagedWelcome {
 
     /// If we got a path secret, these are the derived path keys.
     path_keypairs: Option<Vec<EncryptionKeyPair>>,
+
+    /// Whether to join the group as an emulation group of a virtual client. Set
+    /// by [`Self::emulation_group`].
+    #[cfg(feature = "virtual-clients-draft")]
+    emulation_group: bool,
 }
 
 /// A `Welcome` message that has been processed but not staged yet.
@@ -1321,67 +1765,119 @@ pub struct ProcessedWelcome {
 }
 
 /// The key material a client uses to process a [`Welcome`] message.
+#[derive(Debug)]
+pub struct WelcomeKeyMaterial {
+    inner: WelcomeKeyMaterialInner,
+}
+
+/// The inner data of a [`WelcomeKeyMaterial`].
 ///
 /// A regular member holds a local [`KeyPackageBundle`]. A sibling emulator
 /// joining a higher-level group as a virtual client has no local bundle: it
 /// derives the init and leaf-encryption keys from the operation secret tree of
-/// the emulation epoch the KeyPackage belongs to.
+/// the derivation epoch the KeyPackage belongs to.
 ///
 /// [`Welcome`]: crate::messages::Welcome
 #[derive(Debug)]
-pub(crate) enum WelcomeKeyMaterial {
+pub(crate) enum WelcomeKeyMaterialInner {
     /// A locally stored [`KeyPackageBundle`]. Boxed to keep the enum small,
     /// since the virtual-client variant is much smaller.
     KeyPackage(Box<KeyPackageBundle>),
-    /// Virtual-client material derived from an emulation epoch's operation
+    /// Virtual-client material derived from a derivation epoch's operation
     /// secret tree.
     #[cfg(feature = "virtual-clients-draft")]
     VirtualClient(crate::components::vc_derivation_info::VcWelcomeMaterial),
 }
 
 impl WelcomeKeyMaterial {
+    /// Create a new [`WelcomeKeyMaterial`] from a [`KeyPackageBundle`].
+    pub(crate) fn with_key_package_bundle(key_package: KeyPackageBundle) -> Self {
+        Self {
+            inner: WelcomeKeyMaterialInner::KeyPackage(Box::new(key_package)),
+        }
+    }
+
+    /// Create a new [`WelcomeKeyMaterial`] from a [`VcWelcomeMaterial`].
+    ///
+    /// [`VcWelcomeMaterial`]: crate::components::vc_derivation_info::VcWelcomeMaterial
+    #[cfg(feature = "virtual-clients-draft")]
+    pub(crate) fn with_vc_welcome_material(
+        material: crate::components::vc_derivation_info::VcWelcomeMaterial,
+    ) -> Self {
+        Self {
+            inner: WelcomeKeyMaterialInner::VirtualClient(material),
+        }
+    }
+
+    pub(crate) fn inner(&self) -> &WelcomeKeyMaterialInner {
+        &self.inner
+    }
+
     /// The [`KeyPackageRef`] addressed by the welcome's encrypted group
     /// secrets. The bundle computes it from its KeyPackage, the virtual-client
     /// material carries the ref it was matched on.
     ///
     /// [`KeyPackageRef`]: crate::ciphersuite::hash_ref::KeyPackageRef
-    fn key_package_ref(
+    pub fn key_package_ref(
         &self,
         crypto: &impl OpenMlsCrypto,
     ) -> Result<crate::ciphersuite::hash_ref::KeyPackageRef, LibraryError> {
-        match self {
-            WelcomeKeyMaterial::KeyPackage(bundle) => bundle.key_package().hash_ref(crypto),
+        match &self.inner {
+            WelcomeKeyMaterialInner::KeyPackage(bundle) => bundle.key_package().hash_ref(crypto),
             #[cfg(feature = "virtual-clients-draft")]
-            WelcomeKeyMaterial::VirtualClient(material) => Ok(material.key_package_ref.clone()),
+            WelcomeKeyMaterialInner::VirtualClient(material) => {
+                Ok(material.key_package_ref.clone())
+            }
         }
     }
 
     /// The init private key used to decrypt the encrypted group secrets.
-    fn init_private_key(&self) -> &crate::ciphersuite::HpkePrivateKey {
-        match self {
-            WelcomeKeyMaterial::KeyPackage(bundle) => bundle.init_private_key(),
+    pub fn init_private_key(&self) -> &crate::ciphersuite::HpkePrivateKey {
+        match &self.inner {
+            WelcomeKeyMaterialInner::KeyPackage(bundle) => bundle.init_private_key(),
             #[cfg(feature = "virtual-clients-draft")]
-            WelcomeKeyMaterial::VirtualClient(material) => &material.init_private_key,
+            WelcomeKeyMaterialInner::VirtualClient(material) => &material.init_private_key,
+        }
+    }
+
+    /// The public init key the encrypted group secrets are encrypted to.
+    pub fn hpke_init_key(&self) -> &InitKey {
+        match &self.inner {
+            WelcomeKeyMaterialInner::KeyPackage(bundle) => bundle.key_package().hpke_init_key(),
+            #[cfg(feature = "virtual-clients-draft")]
+            WelcomeKeyMaterialInner::VirtualClient(material) => &material.init_key,
         }
     }
 
     /// The local [`KeyPackageBundle`] on the regular path, or `None` on the
     /// virtual-client path. Checks that only apply when there is a local
-    /// KeyPackage to compare against branch on this.
-    fn key_package_bundle(&self) -> Option<&KeyPackageBundle> {
-        match self {
-            WelcomeKeyMaterial::KeyPackage(bundle) => Some(bundle),
+    /// KeyPackage to compare against branch on this value.
+    pub fn key_package_bundle(&self) -> Option<&KeyPackageBundle> {
+        match &self.inner {
+            WelcomeKeyMaterialInner::KeyPackage(bundle) => Some(bundle),
             #[cfg(feature = "virtual-clients-draft")]
-            WelcomeKeyMaterial::VirtualClient(_) => None,
+            WelcomeKeyMaterialInner::VirtualClient(_) => None,
+        }
+    }
+
+    /// The virtual-client material on the virtual-client path, or `None` on
+    /// the regular path.
+    #[cfg(feature = "virtual-clients-draft")]
+    pub(crate) fn vc_welcome_material(
+        &self,
+    ) -> Option<&crate::components::vc_derivation_info::VcWelcomeMaterial> {
+        match &self.inner {
+            WelcomeKeyMaterialInner::KeyPackage(_) => None,
+            WelcomeKeyMaterialInner::VirtualClient(material) => Some(material),
         }
     }
 
     /// The joiner's leaf encryption keypair.
     fn encryption_key_pair(&self) -> EncryptionKeyPair {
-        match self {
-            WelcomeKeyMaterial::KeyPackage(bundle) => bundle.encryption_key_pair(),
+        match &self.inner {
+            WelcomeKeyMaterialInner::KeyPackage(bundle) => bundle.encryption_key_pair(),
             #[cfg(feature = "virtual-clients-draft")]
-            WelcomeKeyMaterial::VirtualClient(material) => material.encryption_keypair.clone(),
+            WelcomeKeyMaterialInner::VirtualClient(material) => material.encryption_keypair.clone(),
         }
     }
 }

@@ -377,8 +377,7 @@ pub fn run_test_vector(
                     ciphersuite,
                     provider.crypto(),
                     ProtocolVersion::Mls10,
-                    provider.clock(),
-                    LeafNodeLifetimePolicy::Verify,
+                    crate::group::LeafNodeLifetimePolicy::Verify,
                 )
                 .unwrap()
                 .content;

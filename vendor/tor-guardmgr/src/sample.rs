@@ -10,6 +10,7 @@ use crate::{
     ExternalActivity, GuardParams, GuardUsage, GuardUsageKind, PickGuardError, ids::GuardId,
 };
 use crate::{FirstHop, GuardSetSelector};
+use saturating_time::SaturatingTime as _;
 use tor_basic_utils::iter::{FilterCount, IteratorExt as _};
 use tor_basic_utils::onionperf_types::{OnionperfEvent, OnionperfGuardStatus};
 use tor_error::{internal, warn_report};
@@ -847,9 +848,9 @@ impl GuardSet {
         // _rather_ use are either down, or have had their circuit
         // attempts pending for too long.
 
-        let cutoff = now
-            .checked_sub(params.np_connect_timeout)
-            .expect("Can't subtract connect timeout from now.");
+        // We treat a more-preferred guard with an exploratory circuit created
+        // _after_ this cutoff as preventing us from using `guard_id`.
+        let cutoff = now.saturating_sub(params.np_connect_timeout);
 
         for (src, guard) in self.preference_order() {
             if guard.guard_id() == guard_id {
@@ -1068,7 +1069,7 @@ mod test {
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use tor_linkspec::{HasRelayIds, RelayIdType};
     use tor_netdir::NetDir;
-    use tor_netdoc::doc::netstatus::RelayWeight;
+    use tor_netdoc::doc::netstatus::RelayBandwidth;
     use tor_netdoc::types::relay_flags::RelayFlag;
     use web_time_compat::{InstantExt, SystemTimeExt};
 
@@ -1089,7 +1090,7 @@ mod test {
         // too tricky.
         let netdir = tor_netdir::testnet::construct_custom_netdir(|idx, builder, _| {
             // Give every node equal bandwidth.
-            builder.rs.weight(RelayWeight::Measured(1000));
+            builder.rs.weight(RelayBandwidth::Measured(1000));
             // The default network has 40 relays, and the first 10 are
             // not Guard by default.
             if idx >= 10 {

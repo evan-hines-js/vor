@@ -771,8 +771,7 @@ fn current(device: &Device, key: &str) -> BTreeSet<vor_core::vault::RevisionId> 
         .unwrap()
         .into_iter()
         .find(|row| *row.name() == key)
-        .map(|row| row.revisions())
-        .unwrap_or_default()
+        .map_or_default(|row| row.revisions())
 }
 
 fn reconcile(sharer: &TestAgent, vault: &vor_vault::Vault) {

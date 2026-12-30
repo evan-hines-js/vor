@@ -3,7 +3,7 @@ use hpke_rs_crypto::types::{AeadAlgorithm, KdfAlgorithm, KemAlgorithm};
 use hpke_rs_rust_crypto::{HpkeRustCrypto, HpkeRustCryptoPrng};
 
 fn sender(seed: [u8; 32]) -> Hpke<HpkeRustCrypto> {
-    Hpke::with_prng(
+    Hpke::new_with_rng(
         Mode::Base,
         KemAlgorithm::DhKem25519,
         KdfAlgorithm::HkdfSha256,

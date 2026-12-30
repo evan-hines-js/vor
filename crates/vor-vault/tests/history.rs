@@ -78,8 +78,7 @@ fn current(vault: &Vault, name: &str) -> BTreeSet<RevisionId> {
         .unwrap()
         .into_iter()
         .find(|row| row.name() == name)
-        .map(|row| row.revisions())
-        .unwrap_or_default();
+        .map_or_default(|row| row.revisions());
     let marked: BTreeSet<_> = access
         .history(&path(name))
         .unwrap()

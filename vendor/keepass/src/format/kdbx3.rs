@@ -260,10 +260,10 @@ pub(crate) fn decrypt_kdbx3(
     let master_key = secret(calculate_sha256(&[header.master_seed.as_ref(), &transformed_key]));
 
     // Decrypt payload
-    let payload = config
+    let mut outer_cipher = config
         .outer_cipher_config
-        .get_cipher(&master_key, header.outer_iv.as_ref())?
-        .decrypt(payload_encrypted)?;
+        .get_cipher(&master_key, header.outer_iv.as_ref())?;
+    let mut payload = outer_cipher.decrypt_keep_padding(payload_encrypted)?;
 
     // Check if we decrypted correctly
     let payload_start = payload
@@ -272,6 +272,10 @@ pub(crate) fn decrypt_kdbx3(
     if payload_start != header.stream_start.as_slice() {
         return Err(DatabaseKeyError::IncorrectKey.into());
     }
+
+    // A wrong key nearly always leaves invalid padding too, so the padding is only checked once the key is
+    // known to be right: an error here means that the file is damaged.
+    outer_cipher.remove_padding(&mut payload)?;
 
     // the blocks hold the compressed plaintext; they fit in the payload's length, so the buffer
     // never grows and leaves no copy behind

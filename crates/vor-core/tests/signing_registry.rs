@@ -8,7 +8,7 @@ fn every_domain_has_one_unique_versioned_vor_tag() {
         assert!(seen.insert(tag), "duplicate domain {tag}");
         let purpose = tag.strip_prefix("vor.").unwrap();
         let (purpose, version) = purpose.rsplit_once(".v").unwrap();
-        assert!(!purpose.is_empty());
+        assert_ne!(purpose, "");
         assert!(purpose
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'.'));

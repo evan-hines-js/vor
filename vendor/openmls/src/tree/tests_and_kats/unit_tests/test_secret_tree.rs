@@ -22,6 +22,7 @@ fn test_boundaries() {
         TreeSize::from_leaf_count(3u32),
         LeafNodeIndex::new(2u32),
     );
+    assert_eq!(secret_tree.own_index(), LeafNodeIndex::new(2u32));
     let secret_type = SecretType::ApplicationSecret;
     assert!(secret_tree
         .secret_for_decryption(
@@ -168,7 +169,7 @@ fn prepare_decryption_leaves_ratchet_unchanged() {
     let sender = LeafNodeIndex::new(0u32);
     let secret_type = SecretType::ApplicationSecret;
 
-    let (first_secret, _) = secret_tree
+    let (first_secret, first_update) = secret_tree
         .prepare_decryption(
             ciphersuite,
             provider.crypto(),
@@ -178,6 +179,7 @@ fn prepare_decryption_leaves_ratchet_unchanged() {
             configuration,
         )
         .unwrap();
+    assert!(first_update.is_some());
     let ratchet = secret_tree.sender_ratchet(sender, secret_type).cloned();
     assert_eq!(secret_tree.generation(sender, secret_type), 0);
 
@@ -228,12 +230,9 @@ fn prepare_and_apply_match_sender_ratchet() {
     // Current, forward, current, window, reuse, window, forward, too old and
     // too far ahead.
     for generation in [0, 3, 4, 1, 1, 2, 10, 2, 2_000] {
-        let expected = sender_ratchet.secret_for_decryption(
-            ciphersuite,
-            provider.crypto(),
-            generation,
-            configuration,
-        );
+        let expected = sender_ratchet
+            .secret_for_decryption(ciphersuite, provider.crypto(), generation, configuration)
+            .map(DecryptionSecret::Available);
         let actual = secret_tree.secret_for_decryption(
             ciphersuite,
             provider.crypto(),
@@ -269,7 +268,7 @@ fn prepare_decryption_leaves_own_dual_use_ratchet_unchanged() {
     let ratchet = secret_tree.sender_ratchet(own_index, secret_type).cloned();
 
     for generation in [0, 5] {
-        secret_tree
+        let (_, update) = secret_tree
             .prepare_decryption(
                 ciphersuite,
                 provider.crypto(),
@@ -279,6 +278,7 @@ fn prepare_decryption_leaves_own_dual_use_ratchet_unchanged() {
                 configuration,
             )
             .unwrap();
+        assert!(update.is_some());
         assert_eq!(
             secret_tree.sender_ratchet(own_index, secret_type),
             ratchet.as_ref()
@@ -295,7 +295,7 @@ fn prepare_decryption_leaves_own_dual_use_ratchet_unchanged() {
             configuration,
         )
         .unwrap();
-    assert_eq!(decryption_secret, sent_secret);
+    assert_eq!(decryption_secret, DecryptionSecret::Available(sent_secret));
 }
 
 // This tests if the generation gets incremented correctly and that the returned
@@ -338,7 +338,9 @@ fn increment_generation() {
                     i as u32,
                     &SenderRatchetConfiguration::default(),
                 )
-                .expect("Index out of bounds.");
+                .expect("Index out of bounds.")
+                .available()
+                .expect("Expected key material of another member.");
             assert_eq!(next_gen, i as u32);
             assert!(unique_values
                 .insert(handshake_key.as_slice().to_vec(), true)
@@ -357,7 +359,9 @@ fn increment_generation() {
                     i as u32,
                     &SenderRatchetConfiguration::default(),
                 )
-                .expect("Index out of bounds.");
+                .expect("Index out of bounds.")
+                .available()
+                .expect("Expected key material of another member.");
             assert_eq!(next_gen, i as u32);
             assert!(unique_values
                 .insert(application_key.as_slice().to_vec(), true)
@@ -396,7 +400,9 @@ fn secret_tree() {
             generation,
             configuration,
         )
-        .expect("Error getting decryption secret");
+        .expect("Error getting decryption secret")
+        .available()
+        .expect("Expected key material of another member.");
     println!(
         "application_secret_key: {:x?}",
         application_secret_key.as_slice()

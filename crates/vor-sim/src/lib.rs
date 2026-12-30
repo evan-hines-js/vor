@@ -15,14 +15,9 @@ impl Seed {
     /// entropy. Labels must uniquely identify the world component/device.
     #[must_use]
     pub fn stream(self, label: &str) -> ChaCha20Rng {
-        ChaCha20Rng::from_seed(self.stream_seed(label))
-    }
-
-    /// The `ChaCha20` seed of stream `label`, for a generator of another
-    /// `rand_chacha` version that must draw the same stream.
-    #[must_use]
-    pub fn stream_seed(self, label: &str) -> [u8; 32] {
-        vor_ids::sign::HashDomain::SimStream.digest(&[&self.0.to_le_bytes(), label.as_bytes()])
+        ChaCha20Rng::from_seed(
+            vor_ids::sign::HashDomain::SimStream.digest(&[&self.0.to_le_bytes(), label.as_bytes()]),
+        )
     }
 
     /// Draw a typed, parameterized action list from the scheduler stream.

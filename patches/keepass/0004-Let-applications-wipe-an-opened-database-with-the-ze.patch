@@ -42,7 +42,7 @@ index 0a74f50..1de1b4e 100644
  ### Use developer tools
  
 diff --git a/src/db/types/mod.rs b/src/db/types/mod.rs
-index 98f4b30..05cb6e7 100644
+index db134f4..aef342e 100644
 --- a/src/db/types/mod.rs
 +++ b/src/db/types/mod.rs
 @@ -9,6 +9,8 @@ pub(crate) mod icon;
@@ -52,7 +52,7 @@ index 98f4b30..05cb6e7 100644
 +#[cfg(feature = "zeroize")]
 +mod wipe;
  
- use std::collections::HashMap;
+ use std::collections::{HashMap, HashSet};
  
 diff --git a/src/db/types/wipe.rs b/src/db/types/wipe.rs
 new file mode 100644

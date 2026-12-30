@@ -670,14 +670,12 @@ impl Vault {
             let Some(name) = held.first().map(|version| version.name().clone()) else {
                 continue;
             };
-            let due: BTreeSet<(RevisionId, Ending)> = self
-                .due_in(entry, rules, now)?
-                .map(|(_, due)| {
+            let due: BTreeSet<(RevisionId, Ending)> =
+                self.due_in(entry, rules, now)?.map_or_default(|(_, due)| {
                     due.into_iter()
                         .map(|(version, ending)| (version.revision(), ending))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             let erased = self.store.erased_only(entry)?;
             let mut versions = Vec::new();
             for (revision, ending) in ask.due() {

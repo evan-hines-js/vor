@@ -55,12 +55,12 @@ impl Consensus {
 
     /// Return a mapping from keywords to integers representing how
     /// to weight different kinds of relays in different path positions.
-    pub fn bandwidth_weights(&self) -> &NetParams<i32> {
+    pub fn bandwidth_weights(&self) -> &ParamValues<i32> {
         &self.footer.bandwidth_weights
     }
 
     /// Return the map of network parameters that this consensus advertises.
-    pub fn params(&self) -> &NetParams<i32> {
+    pub fn params(&self) -> &NetParams {
         &self.preamble.params
     }
 
@@ -385,6 +385,7 @@ impl Preamble {
         };
 
         let params = sec.maybe(PARAMS).args_as_str().unwrap_or("").parse()?;
+        let params = NetParams { params };
 
         let status: &str = sec.required(VOTE_STATUS)?.arg(0).unwrap_or("");
         if status != "consensus" {
@@ -589,14 +590,29 @@ impl NetworkStatusUnverified {
         trusted_authorities: &[RsaIdentity],
         certs: &[AuthCert],
     ) -> Result<TimeRangeBound<NetworkStatus>, ConsensusVerifyFailed> {
-        let (body, sigs) = self.unwrap_unverified();
+        self.verify_sophisticated(trusted_authorities, certs).map_err(|(e, _u)| e)
+    }
 
-        Self::verify_general(
-            &sigs,
+    /// Verify the signature, for sophisticated callers
+    ///
+    /// Like [`verify`](NetworkStatusUnverified::verify)
+    /// but returns the input again, on error.
+    pub fn verify_sophisticated(
+        self,
+        trusted_authorities: &[RsaIdentity],
+        certs: &[AuthCert],
+    ) -> Result<TimeRangeBound<NetworkStatus>, (ConsensusVerifyFailed, NetworkStatusUnverified)> {
+        let (_body, sigs) = self.inspect_unverified();
+
+        let body = match Self::verify_general(
+            sigs,
             trusted_authorities,
             certs,
             |tv| tv.verify().map_err(ConsensusVerifyFailed::InvalidSignature),
-        )?;
+        ) {
+            Ok(()) => self.unwrap_unverified().0,
+            Err(e) => return Err((e, self)), // map_err would consume self
+        };
 
         let time_range = body.preamble.validity_time_range();
         Ok(TimeRangeBound::new(

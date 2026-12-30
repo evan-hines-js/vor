@@ -33,9 +33,19 @@ diff --git a/crates/protocols/hpke/rust_crypto_provider/Cargo.toml b/crates/prot
  # DH-KEMs over the NIST P-256 and P-384 and the secp256k1 curves.
  # DH-KEM(X25519) is always built.
 diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
+index 043ce9c..b8ed0ce 100644
 --- a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
 +++ b/crates/protocols/hpke/rust_crypto_provider/src/lib.rs
-@@ -84,11 +84,32 @@
+@@ -36,6 +36,8 @@ use p384::{
+ };
+ 
+ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
++#[cfg(feature = "fast-key-erasure")]
++use zeroize::Zeroize;
+ 
+ mod aead;
+ mod hkdf;
+@@ -66,6 +68,22 @@ impl HpkeRustCryptoPrng {
      pub fn from_seed(seed: [u8; 32]) -> Self {
          Self::from_rng(rand_chacha::ChaCha20Rng::from_seed(seed))
      }
@@ -57,25 +67,29 @@ diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/prot
 +    }
  }
  
- impl Zeroize for HpkeRustCryptoPrng {
-     fn zeroize(&mut self) {
--        // ChaCha20Rng doesn't implement zeroize and fake_rng is just for testing.
-+        // With fast key erasure, overwrite the stream's key in place.
-+        // fake_rng is just for testing.
-+        #[cfg(feature = "fast-key-erasure")]
-+        {
-+            self.rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
-+        }
+ impl HpkeDefaultPrng for HpkeRustCrypto {
+@@ -76,6 +94,14 @@ impl HpkeDefaultPrng for HpkeRustCrypto {
      }
  }
  
-@@ -244,32 +265,28 @@
++#[cfg(feature = "fast-key-erasure")]
++impl Zeroize for HpkeRustCryptoPrng {
++    fn zeroize(&mut self) {
++        // Overwrite the stream's key in place.
++        self.rng = rand_chacha::ChaCha20Rng::from_seed([0; 32]);
++    }
++}
++
+ impl HpkeCrypto for HpkeRustCrypto {
+     fn name() -> String {
+         "RustCrypto".into()
+@@ -240,32 +266,28 @@ impl HpkeCrypto for HpkeRustCrypto {
      ) -> Result<(Vec<u8>, Vec<u8>), Error> {
          match alg {
              KemAlgorithm::DhKem25519 => {
 -                let rng = &mut prng.rng;
--                let sk = X25519StaticSecret::random_from_rng(RandShim(rng));
-+                let sk = X25519StaticSecret::random_from_rng(RandShim(prng));
+-                let sk = X25519StaticSecret::random_from_rng(rng);
++                let sk = X25519StaticSecret::random_from_rng(prng);
                  let pk = X25519PublicKey::from(&sk).as_bytes().to_vec();
                  let sk = sk.to_bytes().to_vec();
                  Ok((pk, sk))
@@ -83,30 +97,30 @@ diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/prot
              #[cfg(feature = "p256")]
              KemAlgorithm::DhKemP256 => {
 -                let rng = &mut prng.rng;
--                let sk = p256SecretKey::random(&mut RandShim(rng));
-+                let sk = p256SecretKey::random(&mut RandShim(prng));
-                 let pk = sk.public_key().to_encoded_point(false).as_bytes().into();
+-                let sk = p256SecretKey::generate_from_rng(rng);
++                let sk = p256SecretKey::generate_from_rng(prng);
+                 let pk = sk.public_key().to_sec1_point(false).as_bytes().into();
                  let sk = sk.to_bytes().as_slice().into();
                  Ok((pk, sk))
              }
              #[cfg(feature = "p384")]
              KemAlgorithm::DhKemP384 => {
 -                let rng = &mut prng.rng;
--                let sk = p384SecretKey::random(&mut RandShim(rng));
-+                let sk = p384SecretKey::random(&mut RandShim(prng));
-                 let pk = sk.public_key().to_encoded_point(false).as_bytes().into();
+-                let sk = p384SecretKey::generate_from_rng(rng);
++                let sk = p384SecretKey::generate_from_rng(prng);
+                 let pk = sk.public_key().to_sec1_point(false).as_bytes().into();
                  let sk = sk.to_bytes().as_slice().into();
                  Ok((pk, sk))
              }
              #[cfg(feature = "k256")]
              KemAlgorithm::DhKemK256 => {
 -                let rng = &mut prng.rng;
--                let sk = k256SecretKey::random(&mut RandShim(rng));
-+                let sk = k256SecretKey::random(&mut RandShim(prng));
-                 let pk = sk.public_key().to_encoded_point(false).as_bytes().into();
+-                let sk = k256SecretKey::generate_from_rng(rng);
++                let sk = k256SecretKey::generate_from_rng(prng);
+                 let pk = sk.public_key().to_sec1_point(false).as_bytes().into();
                  let sk = sk.to_bytes().as_slice().into();
                  Ok((pk, sk))
-@@ -377,15 +394,15 @@
+@@ -375,15 +397,15 @@ impl rand_core::TryRng for HpkeRustCryptoPrng {
      type Error = core::convert::Infallible;
  
      fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
@@ -125,18 +139,35 @@ diff --git a/crates/protocols/hpke/rust_crypto_provider/src/lib.rs b/crates/prot
          Ok(())
      }
  }
-@@ -410,8 +427,7 @@
+diff --git a/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs b/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs
+index 13b9a21..bc2e93b 100644
+--- a/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs
++++ b/crates/protocols/hpke/rust_crypto_provider/tests/kem_features.rs
+@@ -1,10 +1,10 @@
+-use hpke_rs_crypto::{types::KemAlgorithm, HpkeCrypto};
++use hpke_rs_crypto::{types::KemAlgorithm, HpkeCrypto, HpkeDefaultPrng};
+ use hpke_rs_rust_crypto::HpkeRustCrypto;
  
-     #[cfg(not(feature = "deterministic-prng"))]
-     fn try_fill_test_bytes(&mut self, dest: &mut [u8]) -> Result<(), HpkeTestRngError> {
--        use rand::Rng;
--        self.rng.fill_bytes(dest);
-+        self.draw(|rng| rng.fill_bytes(dest));
-         Ok(())
-     }
+ #[test]
+ fn x25519_is_always_supported() {
+     assert!(HpkeRustCrypto::supports_kem(KemAlgorithm::DhKem25519).is_ok());
+-    let mut prng = HpkeRustCrypto::prng();
++    let mut prng = HpkeRustCrypto::try_prng().unwrap();
+     assert!(HpkeRustCrypto::kem_key_gen(KemAlgorithm::DhKem25519, &mut prng).is_ok());
+ }
  
+@@ -16,7 +16,7 @@ fn each_curve_kem_is_supported_exactly_when_its_feature_is_enabled() {
+         (KemAlgorithm::DhKemK256, cfg!(feature = "k256")),
+     ] {
+         assert_eq!(HpkeRustCrypto::supports_kem(alg).is_ok(), enabled, "{alg:?}");
+-        let mut prng = HpkeRustCrypto::prng();
++        let mut prng = HpkeRustCrypto::try_prng().unwrap();
+         let generated = HpkeRustCrypto::kem_key_gen(alg, &mut prng);
+         assert_eq!(generated.is_ok(), enabled, "{alg:?}");
+         if let Ok((pk, sk)) = generated {
 diff --git a/crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs b/crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs
 new file mode 100644
+index 0000000..b97bee4
 --- /dev/null
 +++ b/crates/protocols/hpke/rust_crypto_provider/tests/prng_key_erasure.rs
 @@ -0,0 +1,34 @@

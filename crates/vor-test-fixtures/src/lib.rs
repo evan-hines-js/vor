@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-use openmls_chacha::rand_core::SeedableRng as _;
 use openmls_rust_crypto::RustCrypto;
 use vor_crypto::{GroupSession, Identity, Provider};
 use vor_ids::GroupId;
@@ -97,9 +96,7 @@ pub fn clock() -> Arc<Clock> {
 #[must_use]
 pub fn provider(seed: u64, label: &str, clock: &Arc<Clock>) -> Provider {
     Provider::new(
-        RustCrypto::with_rng(openmls_chacha::ChaCha20Rng::from_seed(
-            Seed(seed).stream_seed(label),
-        )),
+        RustCrypto::with_rng(Seed(seed).stream(label)),
         clock.clone(),
     )
 }

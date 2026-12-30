@@ -1,7 +1,7 @@
 # Onion services in memory, ending with their service, published reliably
 
-Base: published tor-hsservice 0.48.0, Arti commit
-`7c038125baef924a4bf287429c192c5af606f79c` (`crates/tor-hsservice`).
+Base: published tor-hsservice 0.49.0, Arti commit
+`1feb307b60d84e6e87d5477728d2465b785e2f42` (`crates/tor-hsservice`).
 Upstream: https://gitlab.torproject.org/tpo/core/arti (0001 towards #1186).
 Not yet submitted.
 

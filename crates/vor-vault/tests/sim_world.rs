@@ -1063,10 +1063,7 @@ impl<'a> Addresses<'a> {
                 .as_ref()
                 .and_then(|vault| vault.access().and_then(|grant| grant.service_plan()).ok());
             PlanRead {
-                served: plan
-                    .as_ref()
-                    .map(vor_test_fixtures::served_by)
-                    .unwrap_or_default(),
+                served: plan.as_ref().map_or_default(vor_test_fixtures::served_by),
                 facts: plan.map(|plan| PlanFacts {
                     current: plan.current().address(),
                     switch: plan
@@ -1116,19 +1113,15 @@ impl<'a> Addresses<'a> {
         if let Some(found) = self.candidates.borrow().get(&(slot, device)) {
             return found.clone();
         }
-        let found: Vec<OnionAddress> = self.slots[slot]
-            .vault
-            .as_ref()
-            .map(|vault| {
-                vault
-                    .access()
-                    .and_then(|grant| grant.dial_candidates(device))
-                    .unwrap_or_default()
-                    .iter()
-                    .map(vor_crypto::device::Contact::address)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let found: Vec<OnionAddress> = self.slots[slot].vault.as_ref().map_or_default(|vault| {
+            vault
+                .access()
+                .and_then(|grant| grant.dial_candidates(device))
+                .unwrap_or_default()
+                .iter()
+                .map(vor_crypto::device::Contact::address)
+                .collect()
+        });
         self.candidates
             .borrow_mut()
             .insert((slot, device), found.clone());
@@ -1297,8 +1290,7 @@ fn revisions_of(vault: &Vault, entry: &str) -> Result<BTreeSet<RevisionId>, Vaul
         .directory()?
         .into_iter()
         .find(|row| row.name() == entry)
-        .map(|row| row.revisions())
-        .unwrap_or_default())
+        .map_or_default(|row| row.revisions()))
 }
 
 /// `hello` with its epoch replaced and everything else, the fingerprint
@@ -8185,8 +8177,9 @@ fn a_long_chain_written_offline_reaches_everyone_and_accuses_no_one() {
             sim.step(&action)
                 .unwrap_or_else(|violation| panic!("seed {seed} {action:?}: {violation:?}"));
         }
-        for slot in 0..usize::from(INITIAL_MEMBERS) {
-            let vault = sim.slots[slot].vault.as_ref().expect("vault");
+        let members = sim.slots.iter().take(usize::from(INITIAL_MEMBERS));
+        for (slot, member) in members.enumerate() {
+            let vault = member.vault.as_ref().expect("vault");
             let shown: Vec<_> = current(vault)
                 .unwrap()
                 .into_iter()
@@ -8284,8 +8277,9 @@ fn a_flood_naming_unsent_versions_ends_the_same_on_every_device() {
             .iter()
             .map(EntryVersion::revision)
             .collect();
-        for slot in 1..usize::from(INITIAL_MEMBERS) {
-            let held: BTreeSet<RevisionId> = kept(sim.slots[slot].vault.as_ref().expect("vault"))
+        let members = sim.slots.iter().take(usize::from(INITIAL_MEMBERS));
+        for (slot, member) in members.enumerate().skip(1) {
+            let held: BTreeSet<RevisionId> = kept(member.vault.as_ref().expect("vault"))
                 .unwrap()
                 .iter()
                 .map(EntryVersion::revision)
@@ -10072,8 +10066,8 @@ fn concurrent_resolutions_keeping_one_version_agree_and_different_ones_conflict(
                 Action::Heal,
             ],
         );
-        for slot in 0..3 {
-            let stored = current(sim.slots[slot].vault.as_ref().expect("vault"))
+        for (slot, member) in sim.slots.iter().enumerate().take(3) {
+            let stored = current(member.vault.as_ref().expect("vault"))
                 .expect("current versions")
                 .into_iter()
                 .filter(|version| *version.name() == name(0))
@@ -10563,8 +10557,9 @@ fn a_committers_commit_without_the_approval_of_its_action_is_refused_by_every_me
         }
     }
     script(&mut sim, &[Action::Heal]);
-    for slot in 1..usize::from(INITIAL_MEMBERS) {
-        let vault = sim.slots[slot].vault.as_ref().expect("a member");
+    let members = sim.slots.iter().take(usize::from(INITIAL_MEMBERS));
+    for member in members.skip(1) {
+        let vault = member.vault.as_ref().expect("a member");
         assert_eq!(vault.epoch().get(), ahead);
         assert!(vault
             .membership_view()

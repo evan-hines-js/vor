@@ -1,4 +1,4 @@
-//! Wall-clock input used when validating time-bound MLS credentials.
+//! The wall clock a provider dates retained epoch secrets by.
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::time::SystemTime;
 #[cfg(not(target_arch = "wasm32"))]
@@ -9,7 +9,7 @@ pub use web_time::SystemTime;
 use web_time::UNIX_EPOCH;
 
 /// Supplies Unix time in seconds. Implementations must not return monotonic time.
-/// Returning `None` fails time-dependent validation closed.
+/// Returning `None` fails what depends on it.
 pub trait OpenMlsClock: Send + Sync {
     fn unix_seconds(&self) -> Option<u64>;
 

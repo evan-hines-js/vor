@@ -60,6 +60,10 @@ fn tor_client_builder() -> arti_client::TorClientBuilder<PreferredRuntime> {
     // Arti's runtime uses Rustls's process provider. Another dependency that
     // enables aws-lc would make feature-based auto-selection ambiguous. A
     // previously installed provider remains valid; Rustls installs only once.
+    #[expect(
+        deprecated,
+        reason = "Rustls would have aws-lc, for post-quantum key exchange. Vor builds one TLS backend, and Tor's own handshakes keep the circuits secret."
+    )]
     let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
     TorClient::builder()
 }
@@ -850,7 +854,7 @@ async fn run_accept_loop(
     while let Some(req) = streams.next().await {
         let req: StreamRequest = req;
         let port = match req.request() {
-            IncomingStreamRequest::Begin(begin) => ServicePort::from_number(begin.port()),
+            IncomingStreamRequest::Begin(begin) => ServicePort::from_number(begin.port().get()),
             _ => None,
         };
         let permit = match port {
@@ -1792,7 +1796,7 @@ mod bridge_tests {
         let config = tor_config(directory.path(), &TorEntry::Direct).unwrap();
         assert!(!config.bridges_enabled());
         let built: &[tor_guardmgr::bridge::BridgeConfig] = config.as_ref();
-        assert!(built.is_empty());
+        assert_eq!(built.len(), 0);
     }
 }
 

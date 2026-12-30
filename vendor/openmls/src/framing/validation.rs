@@ -33,7 +33,10 @@ use crate::{
     group::{
         errors::ValidationError, mls_group::staged_commit::StagedCommit, LeafNodeLifetimePolicy,
     },
-    tree::{secret_tree::PendingRatchetUpdate, sender_ratchet::SenderRatchetConfiguration},
+    tree::{
+        secret_tree::{DecryptionSecret, PendingRatchetUpdate, SecretType},
+        sender_ratchet::SenderRatchetConfiguration,
+    },
     versions::ProtocolVersion,
 };
 
@@ -42,10 +45,13 @@ use crate::{
     component::ComponentId,
     framing::safe_aad::SafeAad,
     group::{
-        errors::StageCommitError,
         mls_group::{errors::ResolveAppDataCommitError, processing::UnresolvedAppDataCommit},
+        ExportedSecret, StagedCommitSafeExport,
     },
 };
+
+#[cfg(feature = "virtual-clients-draft")]
+use crate::components::vc_commit_data::{VcCommitDataError, VirtualClientCommitData};
 
 use super::{
     mls_auth_content::AuthenticatedContent,
@@ -162,19 +168,32 @@ impl DecryptedMessage {
         let (message_secrets, _old_leaves) = group
             .message_secrets_and_leaves(ciphertext.epoch())
             .map_err(MessageDecryptionError::SecretTreeError)?;
+        let own_index = message_secrets.own_index();
         let sender_data = ciphertext.sender_data(message_secrets, crypto, ciphersuite)?;
-        let own_sender = sender_data.leaf_index == group.own_leaf_index();
+        let own_sender = sender_data.leaf_index == own_index;
         // If we are the sender, the content cannot be decrypted and the
         // signature cannot be verified: the own sender ratchet only produces
         // encryption keys. Return early before touching any ratchet state so
-        // no decryption counter is consumed. With the `virtual-clients-draft`
-        // feature, own-leaf messages are decryptable instead (sibling
-        // emulator clients share the leaf, and the dual-use ratchet retains
-        // the secrets of unconfirmed own sends), so decryption is attempted
-        // below and only its failure surfaces the message as an own private
-        // message.
+        // no decryption counter is consumed and no spurious "generation out
+        // of bounds" error is logged for an own echo.
+        //
+        // With the `virtual-clients-draft` feature, own-leaf messages are only
+        // decryptable when there is an emulator context for this epoch: a
+        // sibling emulator client shares the leaf, and the dual-use ratchet
+        // retains the secrets of unconfirmed own sends. In that case we still
+        // look up the secret below. The message only surfaces as an own
+        // private message when the lookup finds that this client confirmed
+        // the send.
+        //
+        // Without an emulator context the group does not use virtual clients
+        // (which is the case for the emulation group) so an own message is
+        // unambiguously our own echo and we short-circuit just like the non-VC
+        // path.
         #[cfg(not(feature = "virtual-clients-draft"))]
-        if own_sender {
+        let short_circuit_own = own_sender;
+        #[cfg(feature = "virtual-clients-draft")]
+        let short_circuit_own = own_sender && emulator_ctx.is_none();
+        if short_circuit_own {
             return Ok(InboundDecryptionResult::OwnPrivateMessage {
                 epoch: ciphertext.epoch(),
                 authenticated_data: ciphertext.aad().to_vec(),
@@ -188,35 +207,40 @@ impl DecryptedMessage {
         let message_secrets = group
             .message_secrets_for_epoch_mut(ciphertext.epoch())
             .map_err(|_| MessageDecryptionError::AeadError)?;
-        let decrypt_result = ciphertext.to_verifiable_content(
+        let generation = sender_data.generation;
+        let decryption_secret = message_secrets.secret_tree_mut().prepare_decryption(
             ciphersuite,
             crypto,
-            message_secrets,
             sender_data.leaf_index,
+            SecretType::from(&ciphertext.content_type()),
+            generation,
             sender_ratchet_configuration,
-            sender_data,
-            #[cfg(feature = "virtual-clients-draft")]
-            effective_emulator_ctx,
         );
-        #[cfg(not(feature = "virtual-clients-draft"))]
-        let decrypted = decrypt_result?;
-        #[cfg(feature = "virtual-clients-draft")]
-        let decrypted = match decrypt_result {
-            Ok(decrypted) => decrypted,
-            // In a group that does not use virtual clients (no emulator
-            // context resolved for the epoch), an own message that fails to
-            // decrypt is an echo of a send this client already confirmed or
-            // processed. In groups that do use virtual clients, failures
-            // keep surfacing as errors, since the message may come from a
-            // sibling emulator client.
-            Err(_) if own_sender && emulator_ctx.is_none() => {
+        let (ratchet_key_material, ratchet_update) = match decryption_secret {
+            Ok((DecryptionSecret::Available(ratchet_key_material), ratchet_update)) => {
+                (ratchet_key_material, ratchet_update)
+            }
+            #[cfg(feature = "virtual-clients-draft")]
+            Ok((DecryptionSecret::OwnMessageConfirmed, _)) => {
+                log::debug!("  Own generation {generation} was already confirmed.");
                 return Ok(InboundDecryptionResult::OwnPrivateMessage {
                     epoch: ciphertext.epoch(),
                     authenticated_data: ciphertext.aad().to_vec(),
                 });
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                log::error!("  Ciphertext generation out of bounds {generation}\n\t{e:?}");
+                return Err(MessageDecryptionError::SecretTreeError(e).into());
+            }
         };
+        let decrypted = ciphertext.to_verifiable_content(
+            crypto,
+            message_secrets,
+            ratchet_key_material,
+            sender_data,
+            #[cfg(feature = "virtual-clients-draft")]
+            effective_emulator_ctx,
+        )?;
         let message = Self::from_verifiable_content(
             decrypted.verifiable,
             #[cfg(feature = "virtual-clients-draft")]
@@ -224,7 +248,7 @@ impl DecryptedMessage {
         )?;
         Ok(InboundDecryptionResult::Decrypted {
             message,
-            ratchet_update: Some(decrypted.ratchet_update),
+            ratchet_update,
         })
     }
 
@@ -382,8 +406,7 @@ impl UnverifiedMessage {
         ciphersuite: Ciphersuite,
         crypto: &impl OpenMlsCrypto,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<VerifiedMessage, ValidationError> {
         let content: AuthenticatedContentIn = self
             .verifiable_content
@@ -396,8 +419,7 @@ impl UnverifiedMessage {
             crypto,
             self.sender_context,
             protocol_version,
-            clock,
-            lifetimes,
+            lifetime_policy,
         )?;
         Ok(VerifiedMessage {
             content,
@@ -457,24 +479,31 @@ impl ProcessedMessage {
         }
     }
 
-    /// Swaps an [`ProcessedMessageContent::UnresolvedAppDataCommit`] for the
-    /// [`StagedCommit`] produced by `stage`, keeping all other fields (sender,
-    /// credential, authenticated data, Safe AAD state) intact.
+    /// Splits off the [`UnresolvedAppDataCommit`] this message carries so the
+    /// caller can stage it. The returned function puts the [`StagedCommit`]
+    /// back as [`ProcessedMessageContent::StagedCommitMessage`] content and
+    /// keeps all other fields (sender, credential, authenticated data, Safe AAD
+    /// state) intact. Staging may be sync or async, so we return the pieces
+    /// rather than take a staging closure.
     ///
-    /// Returns an error if the content is not an unresolved app data commit;
-    /// the message is consumed either way.
+    /// Returns an error if the content is not an unresolved app data commit.
+    /// The message is consumed either way.
     #[cfg(feature = "extensions-draft")]
-    pub(crate) fn resolve_app_data_commit(
-        mut self,
-        stage: impl FnOnce(UnresolvedAppDataCommit) -> Result<StagedCommit, StageCommitError>,
-    ) -> Result<Self, ResolveAppDataCommitError> {
+    pub(crate) fn split_unresolved_app_data_commit(
+        self,
+    ) -> Result<
+        (UnresolvedAppDataCommit, impl FnOnce(StagedCommit) -> Self),
+        ResolveAppDataCommitError,
+    > {
         let ProcessedMessageContent::UnresolvedAppDataCommit(unresolved_commit) = self.content
         else {
             return Err(ResolveAppDataCommitError::NotAnUnresolvedAppDataCommit);
         };
-        let staged_commit = stage(*unresolved_commit)?;
-        self.content = ProcessedMessageContent::StagedCommitMessage(Box::new(staged_commit));
-        Ok(self)
+        let with_staged_commit = move |staged_commit: StagedCommit| Self {
+            content: ProcessedMessageContent::StagedCommitMessage(Box::new(staged_commit)),
+            ..self
+        };
+        Ok((*unresolved_commit, with_staged_commit))
     }
 
     /// Parse the Safe AAD prefix at the start of `authenticated_data` and
@@ -504,6 +533,21 @@ impl ProcessedMessage {
         self.safe_aad
             .as_ref()
             .and_then(|safe_aad| safe_aad.get(component_id))
+    }
+
+    /// Parse the virtual-clients commit data from this message's Safe AAD.
+    ///
+    /// Returns `Ok(None)` when the message carries no Safe AAD item under
+    /// [`VC_COMPONENT_ID`], which includes the case where Safe AAD was not
+    /// active for the group.
+    ///
+    /// [`VC_COMPONENT_ID`]: crate::components::vc_derivation_info::VC_COMPONENT_ID
+    #[cfg(feature = "virtual-clients-draft")]
+    pub fn vc_commit_data(&self) -> Result<Option<VirtualClientCommitData>, VcCommitDataError> {
+        let Some(safe_aad) = self.safe_aad.as_ref() else {
+            return Ok(None);
+        };
+        VirtualClientCommitData::from_safe_aad(safe_aad)
     }
 
     /// Returns the bytes of `authenticated_data` after any Safe AAD prefix.
@@ -562,7 +606,7 @@ impl ProcessedMessage {
         &mut self,
         crypto: &Crypto,
         component_id: ComponentId,
-    ) -> Result<Vec<u8>, ProcessedMessageSafeExportSecretError> {
+    ) -> Result<ExportedSecret<StagedCommitSafeExport>, ProcessedMessageSafeExportSecretError> {
         if let ProcessedMessageContent::StagedCommitMessage(ref mut staged_commit) =
             &mut self.content
         {
@@ -639,7 +683,7 @@ pub enum ProcessedMessageContent {
     /// match is checked before any sibling-commit (virtual clients) material is
     /// loaded, so an own Commit fanned back by the delivery service surfaces as
     /// `OwnPendingCommit` without consuming an operation-secret generation from
-    /// the emulation epoch's operation secret tree.
+    /// the derivation epoch's operation secret tree.
     OwnPendingCommit,
     /// A PrivateMessage whose sender data claims this client's own leaf index,
     /// i.e. a message this client authored that the delivery service fanned
@@ -656,11 +700,26 @@ pub enum ProcessedMessageContent {
     /// With the `virtual-clients-draft` feature, own-leaf messages are
     /// decryptable while their secrets are retained: unconfirmed own sends
     /// and messages from sibling emulator clients decrypt and process
-    /// normally. This variant is then only returned in groups that do not
-    /// use virtual clients (no emulation state registered for the message's
-    /// epoch), when decryption of an own message fails, e.g. because the
-    /// send was already confirmed via
-    /// `MlsGroup::confirm_application_message()`.
+    /// normally. This variant is then returned in two cases:
+    ///
+    /// - The group does not use virtual clients, i.e. no derivation epoch
+    ///   state is registered for the message's epoch.
+    /// - This client confirmed its own send at the message's generation via
+    ///   `MlsGroup::confirm_application_message()` or
+    ///   `MlsGroup::confirm_handshake_message()`, so the message is the echo
+    ///   of that send.
+    ///
+    /// The second case relies on the Delivery Service rejecting a second
+    /// message at a generation it already accepted from this leaf (see the
+    /// `generation_id` returned when creating unconfirmed messages). Other
+    /// own-leaf messages that cannot be decrypted fail instead. A generation
+    /// already used for a decryption attempt fails with
+    /// [`SecretTreeError::SecretReuseError`](crate::framing::errors::SecretTreeError::SecretReuseError),
+    /// like a duplicate from any other member, since that attempt may not
+    /// have succeeded. A generation that fell out of the receive window fails
+    /// with
+    /// [`SecretTreeError::TooDistantInThePast`](crate::framing::errors::SecretTreeError::TooDistantInThePast),
+    /// since it may be a sibling's message that was never processed.
     OwnPrivateMessage,
     /// A Commit message covering AppDataUpdate proposals.
     ///

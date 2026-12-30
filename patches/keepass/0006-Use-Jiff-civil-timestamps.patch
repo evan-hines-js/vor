@@ -6,42 +6,80 @@ and .NET calendar boundaries in timestamp round-trip regressions.
 
 Licensed under the keepass crate's MIT license.
 
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -25,7 +25,7 @@
+
+ [features]
+ utilities = ["anyhow", "clap", "rpassword", "serialization", "totp"]
+-serialization = ["serde_json", "chrono/serde"]
++serialization = ["serde_json", "jiff/serde"]
+ totp = ["totp-lite", "url", "base32"]
+ save_kdbx4 = []
+ challenge_response = ["sha1", "dep:challenge_response"]
+@@ -59,11 +59,7 @@
+ quick-xml = { version = "0.42", features = ["serialize"] }
+ hex-literal = "1"
+ secrecy = "0.10.3"
+-chrono = { version = "0.4.23", default-features = false, features = [
+-    "serde",
+-    "clock",
+-    "std",
+-] }
++jiff = { version = "0.2.43", default-features = false, features = ["std", "serde"] }
+
+ # cryptography
+ argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 diff --git a/src/db/merge.rs b/src/db/merge.rs
+index 0ebeffe..73b3a08 100644
 --- a/src/db/merge.rs
 +++ b/src/db/merge.rs
 @@ -6,7 +6,7 @@
-
- use std::{collections::HashSet, ops::Deref};
-
+ 
+ use std::collections::{HashMap, HashSet};
+ 
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
  use thiserror::Error;
-
- use crate::{
-@@ -55,7 +55,7 @@
+ use uuid::Uuid;
+ 
+@@ -82,7 +82,7 @@ pub struct MergeEvent {
  pub enum MergeError {
      /// An entry has two history items sharing the same timestamp, so their order is ambiguous.
      #[error("Found history entries with the same timestamp ({0}) for entry {1}.")]
 -    DuplicateHistoryEntries(NaiveDateTime, EntryId),
 +    DuplicateHistoryEntries(DateTime, EntryId),
-
+ 
      /// A group could not be moved to its merged location.
      #[error(transparent)]
-@@ -85,8 +85,11 @@
+@@ -135,7 +135,7 @@ impl Database {
  }
-
- /// Get the last update time (modification or location change) of a group, considering its entries and subgroups.
--fn get_last_update(group: GroupRef<'_>) -> Option<NaiveDateTime> {
--    let last_update = group.times.last_modification.or(group.times.location_changed);
-+fn get_last_update(group: GroupRef<'_>) -> Option<DateTime> {
-+    let last_update = group
-+        .times
-+        .last_modification
-+        .or(group.times.location_changed);
-
-     group
-         .entries()
-@@ -103,7 +106,11 @@
+ 
+ /// Whether an object deleted at `deletion_time` was changed afterwards, at `update_time`.
+-fn updated_after_deletion(deletion_time: Option<NaiveDateTime>, update_time: Option<NaiveDateTime>) -> bool {
++fn updated_after_deletion(deletion_time: Option<DateTime>, update_time: Option<DateTime>) -> bool {
+     match (deletion_time, update_time) {
+         (Some(deletion_time), Some(update_time)) => update_time > deletion_time,
+         (None, Some(_)) => true,
+@@ -143,14 +143,14 @@ fn updated_after_deletion(deletion_time: Option<NaiveDateTime>, update_time: Opt
+     }
+ }
+ 
+-fn group_last_update(group: &Group) -> Option<NaiveDateTime> {
++fn group_last_update(group: &Group) -> Option<DateTime> {
+     group.times.last_modification.max(group.times.location_changed)
+ }
+ 
+ fn deleted_group_times<'a>(
+     groups: impl IntoIterator<Item = &'a GroupId>,
+     db: &Database,
+-) -> HashMap<GroupId, Option<NaiveDateTime>> {
++) -> HashMap<GroupId, Option<DateTime>> {
+     groups
+         .into_iter()
+         .filter_map(|id| Some((*id, *db.deleted_objects.get(&id.uuid())?)))
+@@ -160,7 +160,11 @@ fn deleted_group_times<'a>(
  /// Merge groups from `source` into `dest`, appending to a log of the merge process.
  ///
  /// NOTE: this function will also call `merge_entries` to handle entries within the groups.
@@ -53,8 +91,8 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +) -> Result<(), MergeError> {
      let dest_groups = dest_db.groups.keys().cloned().collect::<HashSet<_>>();
      let source_groups = source_db.groups.keys().cloned().collect::<HashSet<_>>();
-
-@@ -174,7 +181,8 @@
+ 
+@@ -198,7 +202,8 @@ fn merge_groups(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog
          // does the parent exist in dest?
          if let Some(mut parent) = dest_db.group_mut(parent_id) {
              // yes - re-add the group
@@ -64,18 +102,7 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
              let mut dest_group = parent
                  .add_group_with_id(id)
                  .expect("group to be re-added should not exist yet");
-@@ -215,7 +223,9 @@
-         // was the group deleted in source?
-         if let Some(deletion_time) = source_db.deleted_objects.get(&id.uuid()) {
-             let dest_last_updated = get_last_update(dest.as_ref());
--            if let (Some(deletion_time), Some(dest_last_updated)) = (deletion_time, dest_last_updated) {
-+            if let (Some(deletion_time), Some(dest_last_updated)) =
-+                (deletion_time, dest_last_updated)
-+            {
-                 // if the group was deleted and then later modified in dest, do not delete it
-                 if *deletion_time < dest_last_updated {
-                     continue;
-@@ -344,7 +354,10 @@
+@@ -335,7 +340,10 @@ fn merge_groups(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog
          dest.tags = source.tags.clone();
          dest.icon = source.icon.clone();
          dest.custom_data = source.custom_data.clone();
@@ -87,9 +114,24 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
          dest.times.expiry = source.times.expiry;
          dest.times.expires = source.times.expires;
          dest.is_expanded = source.is_expanded;
-@@ -370,7 +383,11 @@
+@@ -367,11 +375,11 @@ fn merge_groups(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog
+ /// Pruning runs bottom-up so an entirely unused deleted subtree is removed as a whole.
+ fn prune_deleted_groups(
+     dest_db: &mut Database,
+-    provisionally_restored: &HashMap<GroupId, Option<NaiveDateTime>>,
+-    deleted_in_source: &HashMap<GroupId, Option<NaiveDateTime>>,
++    provisionally_restored: &HashMap<GroupId, Option<DateTime>>,
++    deleted_in_source: &HashMap<GroupId, Option<DateTime>>,
+     log: &mut MergeLog,
+ ) {
+-    let mut prunable: Vec<(GroupId, Option<NaiveDateTime>)> = provisionally_restored
++    let mut prunable: Vec<(GroupId, Option<DateTime>)> = provisionally_restored
+         .iter()
+         .chain(deleted_in_source)
+         .filter(|(id, deletion_time)| {
+@@ -505,7 +513,11 @@ impl<'a> AttachmentImport<'a> {
  }
-
+ 
  /// Merge entries from `source` into `dest`, appending to a log of the merge process.
 -fn merge_entries(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog) -> Result<(), MergeError> {
 +fn merge_entries(
@@ -99,40 +141,40 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +) -> Result<(), MergeError> {
      let dest_entries = dest_db.entries.keys().cloned().collect::<HashSet<_>>();
      let source_entries = source_db.entries.keys().cloned().collect::<HashSet<_>>();
-
-@@ -422,7 +439,8 @@
-             continue;
-         };
-
+     let mut attachments = AttachmentImport::new(source_db);
+@@ -563,7 +575,8 @@ fn merge_entries(dest_db: &mut Database, source_db: &Database, log: &mut MergeLo
+         #[allow(clippy::expect_used)] // the parent group exists, checked above
+         let mut parent = dest_db.group_mut(parent_id).expect("parent group exists");
+ 
 -        #[allow(clippy::expect_used)] // id was selected from source_entries.difference(dest_entries)
 +        #[allow(clippy::expect_used)]
 +        // id was selected from source_entries.difference(dest_entries)
          let mut entry = parent
              .add_entry_with_id(id)
              .expect("entry to be (re-)added should not exist yet");
-@@ -447,7 +465,8 @@
+@@ -591,7 +604,8 @@ fn merge_entries(dest_db: &mut Database, source_db: &Database, log: &mut MergeLo
                  .last_modification
                  .or(dest_entry.times.location_changed);
-
+ 
 -            if let (Some(deletion_time), Some(dest_update_time)) = (deletion_time, dest_update_time) {
 +            if let (Some(deletion_time), Some(dest_update_time)) = (deletion_time, dest_update_time)
 +            {
                  // if the entry was deleted and then later modified in dest, do not delete it
                  if *deletion_time < dest_update_time {
                      continue;
-@@ -538,7 +557,8 @@
+@@ -685,7 +699,8 @@ fn merge_entries(dest_db: &mut Database, source_db: &Database, log: &mut MergeLo
          }
-
+ 
          let source_history = source_entry.history.clone().unwrap_or_else(|| {
 -            log.warnings.push(format!("Source entry {} had no history.", id));
 +            log.warnings
 +                .push(format!("Source entry {} had no history.", id));
              History::default()
          });
-
-@@ -621,7 +641,11 @@
+ 
+@@ -776,7 +791,11 @@ fn insert_into_history(history: &mut History, entry: &Entry, log: &mut MergeLog)
  }
-
+ 
  /// Merge two histories together, returning the merged history.
 -fn merge_history(dest: &History, source: &History, log: &mut MergeLog) -> Result<History, MergeError> {
 +fn merge_history(
@@ -141,11 +183,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +    log: &mut MergeLog,
 +) -> Result<History, MergeError> {
      let mut entries: Vec<Entry> = Vec::new();
-
+ 
      let mut entries_dest: Vec<Entry> = dest.entries.to_vec();
-@@ -703,9 +727,17 @@
+@@ -858,9 +877,17 @@ fn merge_history(dest: &History, source: &History, log: &mut MergeLog) -> Result
  }
-
+ 
  /// Merge custom icons, returning the merged history
 -fn merge_icons(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog) -> Result<(), MergeError> {
 +fn merge_icons(
@@ -160,39 +202,48 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +        .keys()
 +        .cloned()
 +        .collect::<HashSet<_>>();
-
+ 
      // Handle icons that exist only in source and might need to be added.
      for &id in source_icons.difference(&dest_icons) {
-@@ -750,7 +782,8 @@
+@@ -905,7 +932,8 @@ fn merge_icons(dest_db: &mut Database, source_db: &Database, log: &mut MergeLog)
          if let Some(deletion_time) = source_db.deleted_objects.get(&id.uuid()) {
              let dest_last_modification = dest_icon.last_modification_time;
-
+ 
 -            if let (Some(deletion_time), Some(dest_last_modification)) = (deletion_time, dest_last_modification)
 +            if let (Some(deletion_time), Some(dest_last_modification)) =
 +                (deletion_time, dest_last_modification)
              {
                  // if the icon was deleted and then later modified in dest, do not delete it
                  if *deletion_time < dest_last_modification {
-@@ -867,7 +900,8 @@
-     use crate::db::{fields, EntryId, GroupId, History, Times};
+@@ -1139,7 +1167,7 @@ fn merge_deleted_objects(dest_db: &mut Database, source_db: &Database, log: &mut
+ }
+ 
+ /// Whether deletion time `a` is known and earlier than `b`, or `b` is unknown.
+-fn is_earlier(a: Option<NaiveDateTime>, b: Option<NaiveDateTime>) -> bool {
++fn is_earlier(a: Option<DateTime>, b: Option<DateTime>) -> bool {
+     match (a, b) {
+         (Some(a), Some(b)) => a < b,
+         (Some(_), None) => true,
+@@ -1199,7 +1227,8 @@ mod merge_tests {
+     use crate::db::{fields, CustomDataItem, CustomDataValue, EntryId, GroupId, History, Times};
      use crate::Database;
-
+ 
 -    const ROOT_GROUP_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000001"));
 +    const ROOT_GROUP_ID: GroupId =
 +        GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000001"));
      const GROUP1_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000002"));
      const GROUP2_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000003"));
      const SUBGROUP1_ID: GroupId = GroupId::from_uuid(uuid!("00000000-0000-0000-0000-000000000004"));
-@@ -926,7 +960,7 @@
+@@ -1258,7 +1287,7 @@ mod merge_tests {
      }
-
+ 
      fn assert_history_ordered(history: &History) {
 -        let mut last_modification_time: Option<&chrono::NaiveDateTime> = None;
 +        let mut last_modification_time: Option<&jiff::civil::DateTime> = None;
          for entry in &history.entries {
              if last_modification_time.is_none() {
                  last_modification_time = entry.times.last_modification.as_ref();
-@@ -1551,7 +1585,9 @@
+@@ -1883,7 +1912,9 @@ mod merge_tests {
          assert!(!destination_db
              .deleted_objects
              .contains_key(&deleted_group_id.uuid()));
@@ -201,10 +252,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .deleted_objects
 +            .contains_key(&new_entry_id.uuid()));
      }
-
+ 
      /// Test that a new entry in a non-root group in source is added to destination when merging.
-@@ -1690,7 +1726,10 @@
-
+@@ -2022,7 +2053,10 @@ mod merge_tests {
+ 
          let entry = destination_db.entry(ENTRY2_ID).unwrap();
          assert_eq!(entry.parent().id(), GROUP2_ID);
 -        assert_eq!(entry.times.location_changed, Some(location_changed_timestamp));
@@ -213,11 +264,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            Some(location_changed_timestamp)
 +        );
      }
-
+ 
      /// Test that an entry is relocated in source and modified in both source and destination
-@@ -1728,9 +1767,12 @@
+@@ -2060,9 +2094,12 @@ mod merge_tests {
          sleep();
-
+ 
          // perform second edit of entry in destination
 -        destination_db.entry_mut(ENTRY2_ID).unwrap().edit_tracking(|e| {
 -            e.set_unprotected("Title", "entry2_modified_in_destination");
@@ -228,10 +279,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|e| {
 +                e.set_unprotected("Title", "entry2_modified_in_destination");
 +            });
-
+ 
          let entry_modified_timestamp = destination_db
              .entry(ENTRY2_ID)
-@@ -1754,11 +1796,20 @@
+@@ -2086,11 +2123,20 @@ mod merge_tests {
          assert!(destination_db.entry(ENTRY2_ID).is_some());
          let entry = destination_db.entry(ENTRY2_ID).unwrap();
          assert_eq!(entry.parent().id(), GROUP2_ID);
@@ -240,7 +291,7 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            entry.times.location_changed,
 +            Some(location_changed_timestamp)
 +        );
-
+ 
          // check that content from destination is kept
 -        assert_eq!(entry.get(fields::TITLE), Some("entry2_modified_in_destination"));
 -        assert_eq!(entry.times.last_modification, Some(entry_modified_timestamp));
@@ -252,11 +303,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            entry.times.last_modification,
 +            Some(entry_modified_timestamp)
 +        );
-
+ 
          // and the source's edit is in the history
          let history = entry.history.clone().unwrap();
-@@ -1824,11 +1875,17 @@
-
+@@ -2156,11 +2202,17 @@ mod merge_tests {
+ 
          let entry = destination_db.entry(ENTRY2_ID).unwrap();
          assert_eq!(entry.parent().id(), GROUP2_ID);
 -        assert_eq!(entry.times.location_changed, Some(location_changed_timestamp));
@@ -264,7 +315,7 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            entry.times.location_changed,
 +            Some(location_changed_timestamp)
 +        );
-
+ 
          // check that content from source is kept
          assert_eq!(entry.get(fields::TITLE), Some("entry2_modified_in_source"));
 -        assert_eq!(entry.times.last_modification, Some(entry_modified_timestamp));
@@ -273,11 +324,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            Some(entry_modified_timestamp)
 +        );
      }
-
+ 
      /// Test that an entry can be relocated into a newly created group
-@@ -1858,9 +1915,12 @@
+@@ -2190,9 +2242,12 @@ mod merge_tests {
          sleep();
-
+ 
          // modify the entry in source
 -        source_db.entry_mut(new_entry_id).unwrap().edit_tracking(|e| {
 -            e.set_unprotected("Title", "new_entry_modified_in_source");
@@ -288,10 +339,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|e| {
 +                e.set_unprotected("Title", "new_entry_modified_in_source");
 +            });
-
+ 
          // relocate the entry to the new group in source
          source_db
-@@ -1883,7 +1943,10 @@
+@@ -2215,7 +2270,10 @@ mod merge_tests {
          assert!(destination_db.entry(new_entry_id).is_some());
          let entry = destination_db.entry(new_entry_id).unwrap();
          assert_eq!(entry.parent().id(), new_group_id);
@@ -301,10 +352,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            Some("new_entry_modified_in_source")
 +        );
      }
-
+ 
      /// Test that a group relocation in source is reflected in destination when merging.
-@@ -1944,7 +2007,10 @@
-
+@@ -2276,7 +2334,10 @@ mod merge_tests {
+ 
          let group = destination_db.group(SUBGROUP1_ID).unwrap();
          assert_eq!(group.parent().unwrap().id(), GROUP2_ID);
 -        assert_eq!(group.times.location_changed, Some(location_changed_timestamp));
@@ -313,11 +364,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            Some(location_changed_timestamp)
 +        );
      }
-
+ 
      /// Test that an entry updated in destination is not touched when merging.
-@@ -1959,9 +2025,12 @@
+@@ -2291,9 +2352,12 @@ mod merge_tests {
          sleep();
-
+ 
          // update entry in destination
 -        destination_db.entry_mut(ENTRY1_ID).unwrap().edit_tracking(|e| {
 -            e.set_unprotected("Title", "entry1_updated");
@@ -328,12 +379,12 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|e| {
 +                e.set_unprotected("Title", "entry1_updated");
 +            });
-
+ 
          // perform the merge - this should not change anything since source is older
          let merge_result = destination_db.merge(&source_db).unwrap();
-@@ -1969,7 +2038,12 @@
+@@ -2301,7 +2365,12 @@ mod merge_tests {
          assert_eq!(merge_result.events.len(), 0);
-
+ 
          // check that history is preserved
 -        let merged_history = destination_db.entry(ENTRY1_ID).unwrap().history.clone().unwrap();
 +        let merged_history = destination_db
@@ -344,10 +395,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .unwrap();
          assert_history_ordered(&merged_history);
          assert_eq!(merged_history.entries.len(), 1);
-
-@@ -2010,7 +2084,12 @@
+ 
+@@ -2342,7 +2411,12 @@ mod merge_tests {
          assert_eq!(merge_result.events.len(), 1);
-
+ 
          // check that history is preserved
 -        let merged_history = destination_db.entry(ENTRY1_ID).unwrap().history.clone().unwrap();
 +        let merged_history = destination_db
@@ -358,10 +409,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .unwrap();
          assert_history_ordered(&merged_history);
          assert_eq!(merged_history.entries.len(), 1);
-
-@@ -2042,9 +2121,12 @@
+ 
+@@ -2374,9 +2448,12 @@ mod merge_tests {
          sleep();
-
+ 
          // update entry in destination
 -        destination_db.entry_mut(ENTRY1_ID).unwrap().edit_tracking(|e| {
 -            e.set_unprotected("Title", "entry1_updated_from_destination");
@@ -372,12 +423,12 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|e| {
 +                e.set_unprotected("Title", "entry1_updated_from_destination");
 +            });
-
+ 
          sleep();
-
-@@ -2100,9 +2182,12 @@
+ 
+@@ -2432,9 +2509,12 @@ mod merge_tests {
          sleep();
-
+ 
          // update entry in destination
 -        destination_db.entry_mut(ENTRY1_ID).unwrap().edit_tracking(|e| {
 -            e.set_unprotected("Title", "entry1_updated_from_destination");
@@ -388,11 +439,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|e| {
 +                e.set_unprotected("Title", "entry1_updated_from_destination");
 +            });
-
+ 
          let merge_result = destination_db.merge(&source_db).unwrap();
          assert_eq!(merge_result.warnings.len(), 0);
-@@ -2110,7 +2195,10 @@
-
+@@ -2442,7 +2522,10 @@ mod merge_tests {
+ 
          // the newer destination change stays current
          let entry = destination_db.entry(ENTRY1_ID).unwrap();
 -        assert_eq!(entry.get(fields::TITLE), Some("entry1_updated_from_destination"));
@@ -400,10 +451,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            entry.get(fields::TITLE),
 +            Some("entry1_updated_from_destination")
 +        );
-
+ 
          // and the source change is kept in the history, next to the original
          let merged_history = entry.history.clone().unwrap();
-@@ -2131,7 +2219,10 @@
+@@ -2463,7 +2546,10 @@ mod merge_tests {
          let merge_result = source_db.merge(&destination_db).unwrap();
          assert_eq!(merge_result.warnings.len(), 0);
          let entry = source_db.entry(ENTRY1_ID).unwrap();
@@ -414,11 +465,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +        );
          assert_eq!(entry.history.clone().unwrap().entries.len(), 2);
      }
-
-@@ -2194,9 +2285,12 @@
-
+ 
+@@ -2526,9 +2612,12 @@ mod merge_tests {
+ 
          sleep();
-
+ 
 -        source_db.group_mut(SUBGROUP1_ID).unwrap().edit_tracking(|g| {
 -            g.name = "subgroup1_updated_name".to_string();
 -        });
@@ -428,10 +479,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|g| {
 +                g.name = "subgroup1_updated_name".to_string();
 +            });
-
+ 
          let modification_timestamp = source_db
              .group(SUBGROUP1_ID)
-@@ -2332,7 +2426,10 @@
+@@ -2664,7 +2753,10 @@ mod merge_tests {
          assert_eq!(group.name, "subgroup1_updated_name");
          assert_eq!(group.parent().unwrap().id(), GROUP2_ID);
          assert_eq!(group.times.last_modification, Some(modification_timestamp));
@@ -441,11 +492,11 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            Some(location_changed_timestamp)
 +        );
      }
-
+ 
      /// Test that a group updated in source and relocated in destionation is merged correctly.
-@@ -2347,9 +2444,12 @@
+@@ -2679,9 +2771,12 @@ mod merge_tests {
          sleep();
-
+ 
          // rename group in source
 -        source_db.group_mut(SUBGROUP1_ID).unwrap().edit_tracking(|g| {
 -            g.name = "subgroup1_updated_name".to_string();
@@ -456,10 +507,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .edit_tracking(|g| {
 +                g.name = "subgroup1_updated_name".to_string();
 +            });
-
+ 
          let modification_timestamp = source_db
              .group(SUBGROUP1_ID)
-@@ -2389,7 +2489,10 @@
+@@ -2721,7 +2816,10 @@ mod merge_tests {
          assert_eq!(group.name, "subgroup1_updated_name");
          assert_eq!(group.parent().unwrap().id(), GROUP2_ID);
          assert_eq!(group.times.last_modification, Some(modification_timestamp));
@@ -469,9 +520,9 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            Some(location_changed_timestamp)
 +        );
      }
-
+ 
      #[test]
-@@ -2431,8 +2534,16 @@
+@@ -2763,8 +2861,16 @@ mod merge_tests {
              .unwrap()
              .times
              .location_changed = None;
@@ -487,10 +538,10 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .unwrap()
 +            .times
 +            .location_changed = None;
-
+ 
          let merge_result = destination_db.merge(&source_db).unwrap();
          assert_eq!(merge_result.warnings.len(), 3);
-@@ -2489,14 +2600,27 @@
+@@ -2821,14 +2927,27 @@ mod merge_tests {
              .unwrap()
              .times
              .location_changed = None;
@@ -506,7 +557,7 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
 +            .unwrap()
 +            .times
 +            .location_changed = None;
-
+ 
          // the destination counts as newer, so the source's untimed edit is filed in the history
          let merge_result = destination_db.merge(&source_db).unwrap();
          assert_eq!(merge_result.warnings.len(), 4);
@@ -521,117 +572,160 @@ diff --git a/src/db/merge.rs b/src/db/merge.rs
          assert_eq!(
              history.entries[0].get(fields::TITLE),
              Some("entry1_updated_title")
+@@ -2923,8 +3042,11 @@ mod merge_tests {
+     }
+ 
+     /// A fixed point in time, `secs` seconds after the epoch.
+-    fn at(secs: i64) -> chrono::NaiveDateTime {
+-        chrono::DateTime::from_timestamp(secs, 0).unwrap().naive_utc()
++    fn at(secs: i64) -> jiff::civil::DateTime {
++        jiff::Timestamp::from_second(secs)
++            .unwrap()
++            .to_zoned(jiff::tz::TimeZone::UTC)
++            .datetime()
+     }
+ 
+     fn meta_events(log: &MergeLog) -> Vec<MetaField> {
+@@ -2937,7 +3059,7 @@ mod merge_tests {
+             .collect()
+     }
+ 
+-    fn custom_data_item(value: &str, last_modification_time: Option<chrono::NaiveDateTime>) -> CustomDataItem {
++    fn custom_data_item(value: &str, last_modification_time: Option<jiff::civil::DateTime>) -> CustomDataItem {
+         CustomDataItem {
+             value: Some(CustomDataValue::String(value.to_string())),
+             last_modification_time,
+@@ -3187,12 +3309,12 @@ mod merge_tests {
+ 
+     /// A point in time `secs` seconds from now, later than any timestamp in a database made by
+     /// `create_test_database`.
+-    fn later(secs: i64) -> chrono::NaiveDateTime {
+-        Times::now() + chrono::TimeDelta::seconds(secs)
++    fn later(secs: i64) -> jiff::civil::DateTime {
++        Times::now() + jiff::SignedDuration::from_secs(secs)
+     }
+ 
+     /// Set the time of every deletion recorded in `db`.
+-    fn set_deletion_times(db: &mut Database, time: chrono::NaiveDateTime) {
++    fn set_deletion_times(db: &mut Database, time: jiff::civil::DateTime) {
+         for deletion_time in db.deleted_objects.values_mut() {
+             *deletion_time = Some(time);
+         }
 diff --git a/src/db/types/custom_data.rs b/src/db/types/custom_data.rs
+index 30a81d4..95d8c92 100644
 --- a/src/db/types/custom_data.rs
 +++ b/src/db/types/custom_data.rs
 @@ -1,4 +1,4 @@
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
-
+ 
  /// Custom data field for an [Entry][crate::db::Entry] or [Meta][crate::db::Meta] for database-wide
  /// custom data
-@@ -9,7 +9,7 @@
+@@ -9,7 +9,7 @@ pub struct CustomDataItem {
      pub value: Option<CustomDataValue>,
-
+ 
      /// Time the custom data item was last modified
 -    pub last_modification_time: Option<NaiveDateTime>,
 +    pub last_modification_time: Option<DateTime>,
  }
-
+ 
  /// Value of a [CustomDataItem]
 diff --git a/src/db/types/icon.rs b/src/db/types/icon.rs
+index 6435f3c..b926d22 100644
 --- a/src/db/types/icon.rs
 +++ b/src/db/types/icon.rs
-@@ -3,7 +3,7 @@
+@@ -3,7 +3,7 @@ use std::{
      ops::{Deref, DerefMut},
  };
-
+ 
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
  use thiserror::Error;
  use uuid::Uuid;
-
-@@ -62,7 +62,7 @@
+ 
+@@ -62,7 +62,7 @@ pub struct CustomIcon {
      pub name: Option<String>,
-
+ 
      /// Last modification timestamp
 -    pub last_modification_time: Option<NaiveDateTime>,
 +    pub last_modification_time: Option<DateTime>,
-
+ 
      /// The raw image data
      pub data: Vec<u8>,
 diff --git a/src/db/types/meta.rs b/src/db/types/meta.rs
+index b6594f7..5c162e4 100644
 --- a/src/db/types/meta.rs
 +++ b/src/db/types/meta.rs
 @@ -1,6 +1,6 @@
  use std::collections::HashMap;
-
+ 
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
  use uuid::Uuid;
-
+ 
  use crate::db::{Color, CustomDataItem};
-@@ -16,19 +16,19 @@
+@@ -16,19 +16,19 @@ pub struct Meta {
      pub database_name: Option<String>,
-
+ 
      /// time the database name was last changed
 -    pub database_name_changed: Option<NaiveDateTime>,
 +    pub database_name_changed: Option<DateTime>,
-
+ 
      /// description of the database
      pub database_description: Option<String>,
-
+ 
      /// time the database description was last changed
 -    pub database_description_changed: Option<NaiveDateTime>,
 +    pub database_description_changed: Option<DateTime>,
-
+ 
      /// default username
      pub default_username: Option<String>,
-
+ 
      /// time the default username was last changed
 -    pub default_username_changed: Option<NaiveDateTime>,
 +    pub default_username_changed: Option<DateTime>,
-
+ 
      /// number of days of maintenance history to keep
      pub maintenance_history_days: Option<usize>,
-@@ -37,7 +37,7 @@
+@@ -37,7 +37,7 @@ pub struct Meta {
      pub color: Option<Color>,
-
+ 
      /// time the master key was last changed
 -    pub master_key_changed: Option<NaiveDateTime>,
 +    pub master_key_changed: Option<DateTime>,
-
+ 
      /// Number of days until a change of the master key is recommended. -1 means never.
      pub master_key_change_rec: Option<isize>,
-@@ -55,13 +55,13 @@
+@@ -55,13 +55,13 @@ pub struct Meta {
      pub recyclebin_uuid: Option<Uuid>,
-
+ 
      /// last time the recycle bin was changed
 -    pub recyclebin_changed: Option<NaiveDateTime>,
 +    pub recyclebin_changed: Option<DateTime>,
-
+ 
      /// UUID of the group containing entry templates
      pub entry_templates_group: Option<Uuid>,
-
+ 
      /// last time the group containing entry templates was changed
 -    pub entry_templates_group_changed: Option<NaiveDateTime>,
 +    pub entry_templates_group_changed: Option<DateTime>,
-
+ 
      /// UUID of the last selected group
      pub last_selected_group: Option<Uuid>,
-@@ -76,7 +76,7 @@
+@@ -76,7 +76,7 @@ pub struct Meta {
      pub history_max_size: Option<isize>,
-
+ 
      /// Last time the settings were changed
 -    pub settings_changed: Option<NaiveDateTime>,
 +    pub settings_changed: Option<DateTime>,
-
+ 
      /// Additional custom data fields
      pub custom_data: HashMap<String, CustomDataItem>,
 diff --git a/src/db/types/mod.rs b/src/db/types/mod.rs
+index aef342e..5fd8a81 100644
 --- a/src/db/types/mod.rs
 +++ b/src/db/types/mod.rs
-@@ -24,14 +24,16 @@
+@@ -24,14 +24,16 @@ pub use group::{
      MoveGroupError,
  };
  pub use history::History;
@@ -642,24 +736,24 @@ diff --git a/src/db/types/mod.rs b/src/db/types/mod.rs
  pub use meta::{MemoryProtection, Meta};
  pub use times::Times;
  pub use value::Value;
-
+ 
  use crate::config::DatabaseConfig;
-
+ 
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
  use uuid::Uuid;
-
+ 
  /// A decrypted KeePass database
-@@ -60,7 +62,7 @@
+@@ -60,7 +62,7 @@ pub struct Database {
      pub(crate) groups: HashMap<GroupId, Group>,
-
+ 
      /// References to previously-deleted objects and their deletion times.
 -    pub deleted_objects: HashMap<Uuid, Option<NaiveDateTime>>,
 +    pub deleted_objects: HashMap<Uuid, Option<DateTime>>,
  }
-
+ 
  impl Database {
-@@ -199,10 +201,15 @@
+@@ -253,10 +255,15 @@ impl Database {
              attachment.entries.clear();
          }
          for entry in self.entries.values() {
@@ -678,12 +772,13 @@ diff --git a/src/db/types/mod.rs b/src/db/types/mod.rs
                  if let Some(attachment) = self.attachments.get_mut(&id) {
                      attachment.entries.insert((entry.id, index));
 diff --git a/src/db/types/times.rs b/src/db/types/times.rs
+index 9835be1..56c1ad0 100644
 --- a/src/db/types/times.rs
 +++ b/src/db/types/times.rs
 @@ -1,27 +1,27 @@
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
-
+ 
  /// Timestamps for a [Group][crate::db::Group] or [Entry][crate::db::Entry]
  ///
  /// As the KeePass file format does not store time zone information and does not store sub-second
@@ -697,29 +792,29 @@ diff --git a/src/db/types/times.rs b/src/db/types/times.rs
      /// The time of creation
 -    pub creation: Option<NaiveDateTime>,
 +    pub creation: Option<DateTime>,
-
+ 
      /// The time of the last modification
 -    pub last_modification: Option<NaiveDateTime>,
 +    pub last_modification: Option<DateTime>,
-
+ 
      /// The time of the last access
 -    pub last_access: Option<NaiveDateTime>,
 +    pub last_access: Option<DateTime>,
-
+ 
      /// The time of expiration
 -    pub expiry: NaiveDateTime,
 +    pub expiry: DateTime,
-
+ 
      /// The time of the last location change, which is updated when an entry is moved to a different group.
 -    pub location_changed: Option<NaiveDateTime>,
 +    pub location_changed: Option<DateTime>,
-
+ 
      /// Whether the entry or group expires.
      ///
-@@ -32,16 +32,29 @@
+@@ -32,16 +32,29 @@ pub struct Times {
      pub usage_count: Option<usize>,
  }
-
+ 
 +impl Default for Times {
 +    fn default() -> Self {
 +        Self {
@@ -747,9 +842,9 @@ diff --git a/src/db/types/times.rs b/src/db/types/times.rs
 -    chrono::Utc::now().timestamp()
 +    jiff::Timestamp::now().as_second()
  }
-
+ 
  #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-@@ -54,15 +67,17 @@
+@@ -54,15 +67,17 @@ fn now_timestamp() -> i64 {
  impl Times {
      /// Returns the current time, without the nanoseconds since the last leap second.
      #[allow(clippy::unwrap_used, clippy::missing_panics_doc)] // current time should always be valid
@@ -762,7 +857,7 @@ diff --git a/src/db/types/times.rs b/src/db/types/times.rs
 +            .to_zoned(jiff::tz::TimeZone::UTC)
 +            .datetime()
      }
-
+ 
 -    /// Returns the epoch time (January 1, 1970, 00:00:00 UTC) as a `NaiveDateTime`.
 -    #[allow(clippy::unwrap_used, clippy::missing_panics_doc)] // epoch time is always valid
 -    pub fn epoch() -> NaiveDateTime {
@@ -771,12 +866,13 @@ diff --git a/src/db/types/times.rs b/src/db/types/times.rs
 +    pub fn epoch() -> DateTime {
 +        jiff::civil::date(1970, 1, 1).at(0, 0, 0, 0)
      }
-
+ 
      /// Creates a new `Times` instance with all timestamps set to the current time, `expires` set
 diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
+index 53fb080..fb5fa7f 100644
 --- a/src/format/xml_db/meta.rs
 +++ b/src/format/xml_db/meta.rs
-@@ -18,19 +18,39 @@
+@@ -18,19 +18,39 @@ use crate::{
  #[derive(Debug, Serialize, Deserialize)]
  #[serde(rename_all = "PascalCase")]
  pub struct Meta {
@@ -787,7 +883,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      generator: Option<String>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -795,7 +891,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      database_name: Option<String>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -803,7 +899,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      database_name_changed: Option<Timestamp>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -811,7 +907,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      database_description: Option<String>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -819,12 +915,12 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      database_description_changed: Option<Timestamp>,
-
+ 
      #[serde(
-@@ -49,19 +69,39 @@
+@@ -49,19 +69,39 @@ pub struct Meta {
      )]
      default_username_changed: Option<Timestamp>,
-
+ 
 -    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -832,7 +928,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      maintenance_history_days: Option<usize>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -840,7 +936,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      color: Option<Color>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -848,7 +944,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      master_key_changed: Option<Timestamp>,
-
+ 
 -    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -856,7 +952,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      master_key_change_rec: Option<isize>,
-
+ 
 -    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -864,12 +960,12 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      master_key_change_force: Option<isize>,
-
+ 
      #[serde(default, skip_serializing_if = "Option::is_none")]
-@@ -81,28 +121,60 @@
+@@ -81,28 +121,60 @@ pub struct Meta {
      )]
      recycle_bin_uuid: Option<UUID>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -877,7 +973,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      recycle_bin_changed: Option<Timestamp>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -885,7 +981,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      entry_templates_group: Option<UUID>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -893,7 +989,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      entry_templates_group_changed: Option<Timestamp>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -901,7 +997,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      last_selected_group: Option<UUID>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -909,7 +1005,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      last_top_visible_group: Option<UUID>,
-
+ 
 -    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -917,7 +1013,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      history_max_items: Option<isize>,
-
+ 
 -    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -925,7 +1021,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      history_max_size: Option<isize>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -933,9 +1029,9 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      settings_changed: Option<Timestamp>,
-
+ 
      #[serde(default, skip_serializing_if = "Option::is_none")]
-@@ -156,7 +228,10 @@
+@@ -156,7 +228,10 @@ impl From<crate::db::Meta> for Meta {
              database_name: db.database_name.clone(),
              database_name_changed: db.database_name_changed.as_ref().map(|t| (*t).into()),
              database_description: db.database_description.clone(),
@@ -947,7 +1043,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
              default_username: db.default_username.clone(),
              default_username_changed: db.default_username_changed.as_ref().map(|t| (*t).into()),
              maintenance_history_days: db.maintenance_history_days,
-@@ -170,7 +245,10 @@
+@@ -170,7 +245,10 @@ impl From<crate::db::Meta> for Meta {
              recycle_bin_uuid: db.recyclebin_uuid.map(UUID),
              recycle_bin_changed: db.recyclebin_changed.as_ref().map(|t| (*t).into()),
              entry_templates_group: db.entry_templates_group.map(UUID),
@@ -959,40 +1055,40 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
              last_selected_group: db.last_selected_group.map(UUID),
              last_top_visible_group: db.last_top_visible_group.map(UUID),
              history_max_items: db.history_max_items,
-@@ -228,7 +306,8 @@
-
+@@ -222,7 +300,8 @@ impl Binary {
+ 
          // A self-closing element carries no gzip stream even when marked Compressed.
          if self.compressed.unwrap_or(false) && !data.is_empty() {
 -            data = crate::compression::GZipCompression.decompress(&data, limits.max_payload_size())?;
 +            data =
 +                crate::compression::GZipCompression.decompress(&data, limits.max_payload_size())?;
          }
-
+ 
          let data = crate::secret::into_inner(data);
-@@ -281,7 +360,8 @@
+@@ -275,7 +354,8 @@ impl CustomData {
                      .map(|v| v.clone().into())
                      .unwrap_or(CustomDataValue::String(String::new()));
-
+ 
 -                let last_modification_time = item.last_modification_time.as_ref().map(|t| (*t).into());
 +                let last_modification_time =
 +                    item.last_modification_time.as_ref().map(|t| (*t).into());
-
+ 
                  CustomDataItem {
                      key: key.clone(),
-@@ -306,7 +386,8 @@
+@@ -300,7 +380,8 @@ impl From<HashMap<String, crate::db::CustomDataItem>> for CustomData {
                      .map(|v| v.clone().into())
                      .unwrap_or(CustomDataValue::String(String::new()));
-
+ 
 -                let last_modification_time = item.last_modification_time.as_ref().map(|t| (*t).into());
 +                let last_modification_time =
 +                    item.last_modification_time.as_ref().map(|t| (*t).into());
-
+ 
                  CustomDataItem {
                      key,
-@@ -347,7 +428,11 @@
+@@ -341,7 +422,11 @@ struct CustomDataItem {
      key: String,
      value: CustomDataValue,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -1001,17 +1097,17 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +    )]
      last_modification_time: Option<Timestamp>,
  }
-
-@@ -501,7 +586,7 @@
-
+ 
+@@ -495,7 +580,7 @@ mod tests {
+ 
      use std::str::FromStr;
-
+ 
 -    use chrono::NaiveDateTime;
 +    use jiff::civil::DateTime;
      use uuid::Uuid;
-
+ 
      use super::*;
-@@ -514,7 +599,7 @@
+@@ -508,7 +593,7 @@ mod tests {
                      key: "example_key".to_string(),
                      value: CustomDataValue::String("example_value".to_string()),
                      last_modification_time: Some(Timestamp::new_base64(
@@ -1020,7 +1116,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
                      )),
                  },
                  CustomDataItem {
-@@ -593,7 +678,8 @@
+@@ -587,7 +672,8 @@ mod tests {
      fn test_serialize_icon() {
          let icon = Icon {
              uuid: UUID(Uuid::from_bytes([
@@ -1030,7 +1126,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
              ])),
              name: Some("my-icon".to_string()),
              last_modification_time: None,
-@@ -616,7 +702,10 @@
+@@ -610,7 +696,10 @@ mod tests {
          let icon: Icon = quick_xml::de::from_str(xml).unwrap();
          assert_eq!(
              icon.uuid.0.as_bytes(),
@@ -1042,7 +1138,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
          );
          assert_eq!(icon.data, vec![1, 2, 3, 4, 5]);
      }
-@@ -627,20 +716,20 @@
+@@ -621,20 +710,20 @@ mod tests {
              generator: Some("TestGenerator".to_string()),
              database_name: Some("TestDB".to_string()),
              database_name_changed: Some(Timestamp::new_iso8601(
@@ -1067,7 +1163,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
              )),
              master_key_change_rec: Some(-1),
              master_key_change_force: Some(42),
-@@ -654,8 +743,8 @@
+@@ -648,8 +737,8 @@ mod tests {
              custom_icons: Some(CustomIcons {
                  icons: vec![Icon {
                      uuid: UUID(Uuid::from_bytes([
@@ -1078,7 +1174,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
                      ])),
                      name: None,
                      last_modification_time: None,
-@@ -664,27 +753,31 @@
+@@ -658,27 +747,31 @@ mod tests {
              }),
              recycle_bin_enabled: Some(true),
              recycle_bin_uuid: Some(UUID(Uuid::from_bytes([
@@ -1117,7 +1213,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
              )),
              binaries: Some(Binaries {
                  binaries: vec![
-@@ -708,14 +801,14 @@
+@@ -702,14 +795,14 @@ mod tests {
                          key: "example_key".to_string(),
                          value: CustomDataValue::String("example_value".to_string()),
                          last_modification_time: Some(Timestamp::new_base64(
@@ -1134,7 +1230,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
                          )),
                      },
                  ],
-@@ -725,11 +818,15 @@
+@@ -719,11 +812,15 @@ mod tests {
          println!("{}", serialized);
          assert!(serialized.contains("<Generator>TestGenerator</Generator>"));
          assert!(serialized.contains("<DatabaseName>TestDB</DatabaseName>"));
@@ -1153,7 +1249,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
          assert!(serialized.contains("<MaintenanceHistoryDays>30</MaintenanceHistoryDays>"));
          assert!(serialized.contains("<Color>#FF0000</Color>"));
          assert!(serialized.contains("<MasterKeyChanged>cKSw3A4AAAA=</MasterKeyChanged>"));
-@@ -740,16 +837,23 @@
+@@ -734,16 +831,23 @@ mod tests {
          assert!(serialized.contains("<RecycleBinEnabled>True</RecycleBinEnabled>"));
          assert!(serialized.contains("<RecycleBinUUID>EBESExQVFhcYGRobHB0eHw==</RecycleBinUUID>"));
          assert!(serialized.contains("<RecycleBinChanged>2023-10-05T12:34:56Z</RecycleBinChanged>"));
@@ -1182,8 +1278,8 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 +            .contains(r#"<Binary ID="1" Compressed="True" Protected="True">ChQeKDI=</Binary>"#));
          assert!(serialized.contains("<CustomData>"));
      }
-
-@@ -814,23 +918,23 @@
+ 
+@@ -808,23 +912,23 @@ mod tests {
          assert_eq!(meta.database_name.unwrap(), "TestDB");
          assert_eq!(
              meta.database_name_changed.unwrap().time,
@@ -1211,7 +1307,7 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
          );
          assert_eq!(meta.master_key_change_rec.unwrap(), -1);
          assert_eq!(meta.master_key_change_force.unwrap(), 42);
-@@ -844,39 +948,54 @@
+@@ -838,39 +942,54 @@ mod tests {
          assert_eq!(icons.icons.len(), 1);
          assert_eq!(
              icons.icons[0].uuid.0.as_bytes(),
@@ -1272,9 +1368,9 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
 -            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
 +            DateTime::from_str("2023-10-05T12:34:56").unwrap()
          );
-
+ 
          let binaries = meta.binaries.unwrap();
-@@ -905,7 +1024,7 @@
+@@ -899,7 +1018,7 @@ mod tests {
          }
          assert_eq!(
              cd.items[0].last_modification_time.as_ref().unwrap().time,
@@ -1283,22 +1379,20 @@ diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
          );
          assert_eq!(cd.items[1].key, "binary_key");
          match &cd.items[1].value {
-@@ -914,7 +1033,7 @@
+@@ -908,7 +1027,7 @@ mod tests {
          }
          assert_eq!(
              cd.items[1].last_modification_time.as_ref().unwrap().time,
 -            NaiveDateTime::from_str("2023-10-05T12:34:56").unwrap()
--        );
--    }
--}
 +            DateTime::from_str("2023-10-05T12:34:56").unwrap()
-+        );
-+    }
-+}
+         );
+     }
+ }
 diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
+index bff1b4f..12d2f2a 100644
 --- a/src/format/xml_db/mod.rs
 +++ b/src/format/xml_db/mod.rs
-@@ -24,7 +24,8 @@
+@@ -25,7 +25,8 @@ use crate::{
      crypt::ciphers::Cipher,
      db::{DatabaseOpenError, GroupId, LimitExceeded, OpenLimits, Value},
      format::xml_db::{
@@ -1308,7 +1402,7 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
      },
  };
  #[cfg(feature = "save_kdbx4")]
-@@ -102,7 +103,8 @@
+@@ -109,7 +110,8 @@ impl ParseXmlError {
          format: impl FnOnce(ParseXmlError) -> DatabaseOpenError,
      ) -> DatabaseOpenError {
          match self {
@@ -1318,35 +1412,9 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
                  DatabaseOpenError::Limit(limit)
              }
              error => format(error),
-@@ -158,7 +160,8 @@
-         header_attachments: Vec<Value<Vec<u8>>>,
-         limits: &OpenLimits,
-     ) -> Result<crate::db::Database, UnprotectError> {
--        let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
-+        let mut db =
-+            crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
-
-         let mut attachments = HashMap::new();
-
-@@ -221,9 +224,12 @@
-             })
-             .unwrap_or_default();
-
--        self.root
--            .group
--            .xml_to_db_handle(db.root_mut(), &attachments, &custom_icons, inner_decryptor)?;
-+        self.root.group.xml_to_db_handle(
-+            db.root_mut(),
-+            &attachments,
-+            &custom_icons,
-+            inner_decryptor,
-+        )?;
-
-         db.attachments = attachments;
-         db.custom_icons = custom_icons;
-@@ -250,9 +256,12 @@
+@@ -269,9 +271,12 @@ impl KeePassFile {
                  let history_len = entry.history.as_ref().map_or(0, |h| h.entries.len());
-
+ 
                  for i in 0..history_len {
 -                    #[allow(clippy::indexing_slicing)] // We just checked that the index is in bounds
 -                    if let Some(crate::db::Icon::Custom(icon_id)) =
@@ -1360,8 +1428,8 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
                      {
                          if let Some(icon) = db.custom_icons.get_mut(icon_id) {
                              icon.entries.insert((entry_id, Some(i)));
-@@ -278,7 +287,10 @@
-
+@@ -297,7 +302,10 @@ impl KeePassFile {
+ 
      /// Convert from database representation to XML representation.
      #[cfg(feature = "save_kdbx4")]
 -    fn db_to_xml(db: &crate::db::Database, inner_cipher: &mut dyn Cipher) -> Result<Self, CryptographyError> {
@@ -1370,9 +1438,9 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
 +        inner_cipher: &mut dyn Cipher,
 +    ) -> Result<Self, CryptographyError> {
          use crate::format::xml_db::meta::Icon;
-
+ 
          let group = Group::db_to_xml(db.root(), inner_cipher)?;
-@@ -504,14 +516,18 @@
+@@ -523,14 +531,18 @@ mod tests {
          let uuid: UUID = quick_xml::de::from_str(uuid_str).unwrap();
          assert_eq!(
              uuid.0.as_bytes(),
@@ -1383,7 +1451,7 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
 +            ]
          );
      }
-
+ 
      #[test]
      fn test_serialize_uuid() {
          let uuid = UUID(Uuid::from_bytes([
@@ -1393,7 +1461,7 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
          ]));
          let serialized = quick_xml::se::to_string(&Test(uuid)).unwrap();
          assert_eq!(serialized, "<Test>AAECAwQFBgcICQoLDA0ODw==</Test>");
-@@ -522,11 +538,13 @@
+@@ -541,11 +553,13 @@ mod tests {
          let deleted_object = DeletedObject {
              uuid: UUID(Uuid::nil()),
              deletion_time: Some(Timestamp::new_iso8601(
@@ -1402,14 +1470,14 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
 +                    .unwrap(),
              )),
          };
-
+ 
 -        let serialized = quick_xml::se::to_string_with_root("DeletedObject", &deleted_object).unwrap();
 +        let serialized =
 +            quick_xml::se::to_string_with_root("DeletedObject", &deleted_object).unwrap();
-
+ 
          assert!(serialized.contains("<DeletionTime>"));
          assert!(!serialized.contains("<deletion_time>"));
-@@ -557,10 +575,19 @@
+@@ -660,10 +674,19 @@ mod tests {
                 </DeletedObjects>
              </Root>
          </KeePassFile>"#;
@@ -1433,9 +1501,10 @@ diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
      }
  }
 diff --git a/src/format/xml_db/times.rs b/src/format/xml_db/times.rs
+index f034c67..214fd4f 100644
 --- a/src/format/xml_db/times.rs
 +++ b/src/format/xml_db/times.rs
-@@ -8,21 +8,41 @@
+@@ -8,21 +8,41 @@ use crate::format::xml_db::{
  #[derive(Debug, Serialize, Deserialize)]
  #[serde(rename_all = "PascalCase")]
  pub struct Times {
@@ -1462,7 +1531,7 @@ diff --git a/src/format/xml_db/times.rs b/src/format/xml_db/times.rs
      pub last_access_time: Option<Timestamp>,
      #[serde(default)]
      pub expiry_time: Timestamp,
-
+ 
      #[serde(default, with = "cs_opt_bool", skip_serializing_if = "Option::is_none")]
      pub expires: Option<bool>,
 -    #[serde(default, with = "cs_opt_fromstr", skip_serializing_if = "Option::is_none")]
@@ -1472,7 +1541,7 @@ diff --git a/src/format/xml_db/times.rs b/src/format/xml_db/times.rs
 +        skip_serializing_if = "Option::is_none"
 +    )]
      pub usage_count: Option<usize>,
-
+ 
 -    #[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 +    #[serde(
 +        default,
@@ -1481,33 +1550,33 @@ diff --git a/src/format/xml_db/times.rs b/src/format/xml_db/times.rs
 +    )]
      pub location_changed: Option<Timestamp>,
  }
-
-@@ -76,27 +96,27 @@
-
+ 
+@@ -76,27 +96,27 @@ mod tests {
+ 
          assert_eq!(
              times.creation_time.unwrap().time,
 -            chrono::NaiveDateTime::parse_from_str("2023-10-05T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
 +            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-05T12:34:56").unwrap()
          );
-
+ 
          assert_eq!(
              times.last_modification_time.unwrap().time,
 -            chrono::NaiveDateTime::parse_from_str("2023-10-06T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
 +            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-06T12:34:56").unwrap()
          );
-
+ 
          assert_eq!(
              times.last_access_time.unwrap().time,
 -            chrono::NaiveDateTime::parse_from_str("2023-10-07T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
 +            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-10-07T12:34:56").unwrap()
          );
-
+ 
          assert_eq!(
              times.expiry_time.time,
 -            chrono::NaiveDateTime::parse_from_str("2023-12-31T23:59:59", "%Y-%m-%dT%H:%M:%S").unwrap()
 +            jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2023-12-31T23:59:59").unwrap()
          );
-
+ 
          assert_eq!(
              times.location_changed.unwrap().time,
 -            chrono::NaiveDateTime::parse_from_str("2023-10-08T12:34:56", "%Y-%m-%dT%H:%M:%S").unwrap()
@@ -1516,6 +1585,7 @@ diff --git a/src/format/xml_db/times.rs b/src/format/xml_db/times.rs
      }
  }
 diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
+index 56152e7..477f499 100644
 --- a/src/format/xml_db/timestamp.rs
 +++ b/src/format/xml_db/timestamp.rs
 @@ -1,12 +1,11 @@
@@ -1523,7 +1593,7 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
 -use chrono::NaiveDateTime;
 +use jiff::civil::DateTime;
  use serde::{Deserialize, Serialize, Serializer};
-
+ 
  /// In KDBX4, timestamps are stored as seconds, Base64 encoded, since 0001-01-01 00:00:00.
  /// This function returns the epoch baseline used by KDBX for date serialization.
 -pub fn get_epoch_baseline() -> chrono::NaiveDateTime {
@@ -1532,16 +1602,16 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
 +pub fn get_epoch_baseline() -> DateTime {
 +    jiff::civil::date(1, 1, 1).at(0, 0, 0, 0)
  }
-
+ 
  #[derive(Debug, Clone, Copy)]
-@@ -18,18 +17,18 @@
+@@ -18,18 +17,18 @@ pub enum TimestampMode {
  #[derive(Debug)]
  pub struct Timestamp {
      pub mode: TimestampMode,
 -    pub time: NaiveDateTime,
 +    pub time: DateTime,
  }
-
+ 
  impl Timestamp {
 -    pub fn new_base64(time: NaiveDateTime) -> Self {
 +    pub fn new_base64(time: DateTime) -> Self {
@@ -1550,31 +1620,28 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
              time,
          }
      }
-
+ 
 -    pub fn new_iso8601(time: NaiveDateTime) -> Self {
 +    pub fn new_iso8601(time: DateTime) -> Self {
          Timestamp {
              mode: TimestampMode::Iso8601,
              time,
-@@ -39,18 +38,18 @@
-
+@@ -39,18 +38,18 @@ impl Timestamp {
+ 
  impl Default for Timestamp {
      fn default() -> Self {
 -        Timestamp::new_base64(NaiveDateTime::default())
--    }
--}
--
--impl From<Timestamp> for NaiveDateTime {
 +        Timestamp::new_base64(crate::db::Times::epoch())
-+    }
-+}
-+
+     }
+ }
+ 
+-impl From<Timestamp> for NaiveDateTime {
 +impl From<Timestamp> for DateTime {
      fn from(t: Timestamp) -> Self {
          t.time
      }
  }
-
+ 
 -impl From<NaiveDateTime> for Timestamp {
 -    fn from(t: NaiveDateTime) -> Self {
 +impl From<DateTime> for Timestamp {
@@ -1582,16 +1649,16 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
          // always use base64 for serialization since that seems to be most compatible with keepass
          Timestamp::new_base64(t)
      }
-@@ -63,7 +62,7 @@
-     {
-         let t = String::deserialize(deserializer)?;
-
+@@ -71,7 +70,7 @@ impl<'de> Deserialize<'de> for Timestamp {
+             return Ok(Timestamp::new_base64(get_epoch_baseline()));
+         }
+ 
 -        match chrono::NaiveDateTime::parse_from_str(&t, "%Y-%m-%dT%H:%M:%SZ") {
 +        match DateTime::strptime("%Y-%m-%dT%H:%M:%SZ", &t) {
              Ok(ndt) => Ok(Timestamp::new_iso8601(ndt)),
-
+ 
              // If we don't have a valid ISO 8601 string, assume we have found a Base64 encoded int.
-@@ -78,9 +77,14 @@
+@@ -86,9 +85,14 @@ impl<'de> Deserialize<'de> for Timestamp {
                      .get(0..8)
                      .and_then(crate::format::exactly)
                      .ok_or_else(|| serde::de::Error::custom("timestamp is shorter than 8 bytes"))?;
@@ -1606,10 +1673,10 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
 +                    .and_then(|span| span.try_seconds(seconds.rem_euclid(86_400)))
 +                    .and_then(|span| get_epoch_baseline().checked_add(span))
 +                    .map_err(|_| serde::de::Error::custom("timestamp out of range"))?;
-
+ 
                  Ok(Timestamp::new_base64(ndt))
              }
-@@ -95,12 +99,11 @@
+@@ -103,12 +107,11 @@ impl Serialize for Timestamp {
      {
          match self.mode {
              TimestampMode::Iso8601 => {
@@ -1624,11 +1691,10 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
                  let b = seconds.to_le_bytes();
                  let b64 = base64_engine::STANDARD.encode(b);
                  serializer.serialize_str(&b64)
-@@ -116,6 +119,36 @@
-
+@@ -125,13 +128,43 @@ mod tests {
      #[derive(Serialize, Deserialize)]
      struct Test<T>(T);
-+
+ 
 +    #[test]
 +    fn missing_timestamps_keep_the_unix_epoch_default() {
 +        let epoch = jiff::civil::date(1970, 1, 1).at(0, 0, 0, 0);
@@ -1658,10 +1724,10 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
 +            );
 +        }
 +    }
-
++
      #[test]
      fn test_deserialize_timestamp_iso8601() {
-@@ -123,7 +156,7 @@
+         let ts_str = "2023-10-05T12:34:56Z";
          let ts: Timestamp = quick_xml::de::from_str(ts_str).unwrap();
          assert_eq!(
              ts.time,
@@ -1670,7 +1736,7 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
          );
          match ts.mode {
              TimestampMode::Iso8601 => (),
-@@ -135,7 +168,10 @@
+@@ -143,7 +176,10 @@ mod tests {
      fn test_deserialize_timestamp_base64() {
          let ts_str = "AQAAAAAAAAA="; // Base64 for 1 second since epoch
          let ts: Timestamp = quick_xml::de::from_str(ts_str).unwrap();
@@ -1682,7 +1748,7 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
          match ts.mode {
              TimestampMode::Base64 => (),
              _ => panic!("Expected Base64 mode"),
-@@ -158,7 +194,7 @@
+@@ -190,7 +226,7 @@ mod tests {
      fn test_serialize_timestamp_iso8601() {
          let ts = Timestamp {
              mode: TimestampMode::Iso8601,
@@ -1691,37 +1757,12 @@ diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
          };
          let serialized = quick_xml::se::to_string(&Test(ts)).unwrap();
          assert_eq!(serialized, "<Test>2023-10-05T12:34:56Z</Test>");
-@@ -168,7 +204,7 @@
+@@ -200,7 +236,7 @@ mod tests {
      fn test_serialize_timestamp_base64() {
          let ts = Timestamp {
              mode: TimestampMode::Base64,
 -            time: get_epoch_baseline() + chrono::Duration::seconds(1),
 +            time: get_epoch_baseline() + jiff::SignedDuration::from_secs(1),
          };
-
+ 
          let serialized = quick_xml::se::to_string(&Test(ts)).unwrap();
-diff --git a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -25,7 +25,7 @@
-
- [features]
- utilities = ["anyhow", "clap", "rpassword", "serialization", "totp"]
--serialization = ["serde_json", "chrono/serde"]
-+serialization = ["serde_json", "jiff/serde"]
- totp = ["totp-lite", "url", "base32"]
- save_kdbx4 = []
- challenge_response = ["sha1", "dep:challenge_response"]
-@@ -59,11 +59,7 @@
- quick-xml = { version = "0.42", features = ["serialize"] }
- hex-literal = "1"
- secrecy = "0.10.3"
--chrono = { version = "0.4.23", default-features = false, features = [
--    "serde",
--    "clock",
--    "std",
--] }
-+jiff = { version = "0.2.43", default-features = false, features = ["std", "serde"] }
-
- # cryptography
- argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

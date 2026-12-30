@@ -1132,8 +1132,8 @@ mod tests {
         let host = joined_member(dir.path(), &network).await;
         let minute = std::time::Duration::from_secs(60);
         assert_eq!(
-            dials(&network, 10 * minute).await,
-            Vec::<u64>::new(),
+            dials(&network, 10 * minute).await.len(),
+            0,
             "the Sync ended with its goal"
         );
         let directory = run(&host, serde_json::json!({"kind": "list"})).await;
@@ -1163,8 +1163,8 @@ mod tests {
         let host = joined_member(dir.path(), &network).await;
         let minute = std::time::Duration::from_secs(60);
         assert_eq!(
-            dials(&network, 10 * minute).await,
-            Vec::<u64>::new(),
+            dials(&network, 10 * minute).await.len(),
+            0,
             "off by default"
         );
 
@@ -1190,11 +1190,7 @@ mod tests {
             serde_json::json!({"kind": "set_toggle", "shared": 0, "setting": "auto_sync", "on": false}),
         )
         .await;
-        assert_eq!(
-            dials(&network, 10 * minute).await,
-            Vec::<u64>::new(),
-            "turned off"
-        );
+        assert_eq!(dials(&network, 10 * minute).await.len(), 0, "turned off");
 
         run(
             &host,
@@ -1203,11 +1199,7 @@ mod tests {
         .await;
         assert!(!dials(&network, minute).await.is_empty(), "on again");
         run(&host, serde_json::json!({"kind": "lock"})).await;
-        assert_eq!(
-            dials(&network, 10 * minute).await,
-            Vec::<u64>::new(),
-            "locked"
-        );
+        assert_eq!(dials(&network, 10 * minute).await.len(), 0, "locked");
         a_sync_ends_with_the_lock(&host, &network).await;
         tokio::task::spawn_blocking(move || drop(host))
             .await
@@ -1240,8 +1232,8 @@ mod tests {
         assert_eq!(reopened["shared"][0]["toggles"]["auto_sync"], false);
         run(host, serde_json::json!({"kind": "go_online", "shared": 0})).await;
         assert_eq!(
-            dials(network, 10 * minute).await,
-            Vec::<u64>::new(),
+            dials(network, 10 * minute).await.len(),
+            0,
             "a Sync ends with the lock; reopening starts none"
         );
     }
@@ -1319,8 +1311,7 @@ mod tests {
             let reply = lock();
             let status = reply
                 .as_ref()
-                .map(|reply| serde_json::to_value(reply).unwrap()["status"].clone())
-                .unwrap_or_default();
+                .map_or_default(|reply| serde_json::to_value(reply).unwrap()["status"].clone());
             self.locks.lock().unwrap().push((reason, status));
             reply
         }
@@ -1396,7 +1387,7 @@ mod tests {
             assert_eq!(directory["status"], "open");
             assert_eq!(directory["shared"], serde_json::json!([]));
             assert_eq!(front.clears.load(Ordering::SeqCst), 1);
-            assert!(front.locks().is_empty());
+            assert_eq!(front.locks().len(), 0);
         })
         .await
         .unwrap();
@@ -1615,7 +1606,7 @@ mod tests {
             directory.get("shared").is_none(),
             "a locked home holds no network"
         );
-        assert!(launcher.network.hosted_by(1).is_empty());
+        assert_eq!(launcher.network.hosted_by(1).len(), 0);
         assert_eq!(launcher.rests(), rests + 1, "locking let the network rest");
         tokio::task::spawn_blocking(move || drop(host))
             .await
@@ -2117,8 +2108,8 @@ mod tests {
             "each vault's Tor client keeps its own state folder"
         );
         invite_into_both(&host).await;
-        assert!(!launcher.network.hosted_by(11).is_empty());
-        assert!(!launcher.network.hosted_by(12).is_empty());
+        assert_ne!(launcher.network.hosted_by(11).len(), 0);
+        assert_ne!(launcher.network.hosted_by(12).len(), 0);
 
         let offline = run(
             &host,
@@ -2134,15 +2125,15 @@ mod tests {
             "going offline in one vault leaves the other online"
         );
         assert_eq!(*launcher.rested.lock().unwrap(), [folders[0].clone()]);
-        assert!(launcher.network.hosted_by(11).is_empty());
-        assert!(!launcher.network.hosted_by(12).is_empty());
+        assert_eq!(launcher.network.hosted_by(11).len(), 0);
+        assert_ne!(launcher.network.hosted_by(12).len(), 0);
 
         run(&host, serde_json::json!({"kind": "go_online", "shared": 1})).await;
         a_minute_passes().await;
         let locked = run(&host, serde_json::json!({"kind": "lock"})).await;
         assert_eq!(locked["status"], "locked");
-        assert!(launcher.network.hosted_by(12).is_empty());
-        assert!(launcher.network.hosted_by(13).is_empty());
+        assert_eq!(launcher.network.hosted_by(12).len(), 0);
+        assert_eq!(launcher.network.hosted_by(13).len(), 0);
         let rested = launcher.rested.lock().unwrap().clone();
         for folder in &folders {
             assert!(

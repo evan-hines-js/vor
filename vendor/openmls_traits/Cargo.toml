@@ -11,9 +11,9 @@
 
 [package]
 edition = "2021"
-rust-version = "1.91.0"
+rust-version = "1.94.0"
 name = "openmls_traits"
-version = "0.6.0"
+version = "0.7.0"
 authors = ["OpenMLS Authors"]
 build = false
 autolib = false
@@ -28,6 +28,7 @@ license = "MIT"
 repository = "https://github.com/openmls/openmls/tree/main/traits"
 
 [features]
+async = []
 crypto-debug = []
 default = []
 draft-ietf-mls-pq-ciphersuites = []
@@ -39,6 +40,9 @@ virtual-clients-draft = ["extensions-draft"]
 [lib]
 name = "openmls_traits"
 path = "src/traits.rs"
+
+[dependencies.maybe-async]
+version = "0.2.11"
 
 [dependencies.serde]
 version = "^1.0"

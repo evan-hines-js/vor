@@ -1,11 +1,13 @@
 /*
- * Copyright 2019-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2019-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
  * in the file LICENSE in the source distribution or at
  * https://www.openssl.org/source/license.html
  */
+
+#include <stdio.h>
 
 #include "apps.h"
 #include "app_params.h"
@@ -45,29 +47,29 @@ static int describe_param_type(char *buf, size_t bufsz, const OSSL_PARAM *param)
         break;
     }
 
-    printed_len = BIO_snprintf(buf, bufsz, "%s: ", param->key);
-    if (printed_len > 0) {
+    printed_len = snprintf(buf, bufsz, "%s: ", param->key);
+    if (printed_len > 0 && (size_t)printed_len < bufsz) {
         buf += printed_len;
         bufsz -= printed_len;
     }
-    printed_len = BIO_snprintf(buf, bufsz, "%s%s", type_mod, type);
-    if (printed_len > 0) {
+    printed_len = snprintf(buf, bufsz, "%s%s", type_mod, type);
+    if (printed_len > 0 && (size_t)printed_len < bufsz) {
         buf += printed_len;
         bufsz -= printed_len;
     }
     if (show_type_number) {
-        printed_len = BIO_snprintf(buf, bufsz, " [%d]", param->data_type);
-        if (printed_len > 0) {
+        printed_len = snprintf(buf, bufsz, " [%u]", param->data_type);
+        if (printed_len > 0 && (size_t)printed_len < bufsz) {
             buf += printed_len;
             bufsz -= printed_len;
         }
     }
     if (param->data_size == 0)
-        printed_len = BIO_snprintf(buf, bufsz, " (arbitrary size)");
+        printed_len = snprintf(buf, bufsz, " (arbitrary size)");
     else
-        printed_len = BIO_snprintf(buf, bufsz, " (max %zu bytes large)",
+        printed_len = snprintf(buf, bufsz, " (max %zu bytes large)",
             param->data_size);
-    if (printed_len > 0) {
+    if (printed_len > 0 && (size_t)printed_len < bufsz) {
         buf += printed_len;
         bufsz -= printed_len;
     }
@@ -158,13 +160,13 @@ void print_param_value(const OSSL_PARAM *p, int indent)
         if (OSSL_PARAM_get_uint64(p, &u))
             BIO_printf(bio_out, "%llu\n", (unsigned long long int)u);
         else
-            BIO_printf(bio_out, "error getting value\n");
+            BIO_puts(bio_out, "error getting value\n");
         break;
     case OSSL_PARAM_INTEGER:
         if (OSSL_PARAM_get_int64(p, &i))
             BIO_printf(bio_out, "%lld\n", (long long int)i);
         else
-            BIO_printf(bio_out, "error getting value\n");
+            BIO_puts(bio_out, "error getting value\n");
         break;
     case OSSL_PARAM_UTF8_PTR:
         print_param_utf8((const char **)p->data, p->return_size);

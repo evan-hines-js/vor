@@ -78,7 +78,7 @@ fn the_owner_refreshes_its_own_leaf_with_no_member_refresh() {
         .unwrap()
         .commit_refreshes(&[])
         .expect("commit");
-    assert!(batch.decisions().is_empty());
+    assert_eq!(batch.decisions().len(), 0);
     vor_test_fixtures::apply_commit(&mut sessions[1], batch.commit()).expect("follow");
     assert_eq!(sessions[1].epoch(), sessions[0].epoch());
     // The owner's earlier leaf key no longer opens the new path.

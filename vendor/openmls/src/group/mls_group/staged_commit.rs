@@ -1,7 +1,5 @@
 use core::fmt::Debug;
 
-use crate::group::LeafNodeLifetimePolicy;
-
 use openmls_traits::crypto::OpenMlsCrypto;
 use openmls_traits::storage::StorageProvider as _;
 use serde::{Deserialize, Serialize};
@@ -13,15 +11,19 @@ use super::proposal_store::{
 
 #[cfg(feature = "virtual-clients-draft")]
 use super::Sender;
+#[cfg(feature = "extensions-draft")]
+use super::StagedCommitSafeExport;
 use super::{
-    super::errors::*, load_psks, Credential, Extension, GroupContext, GroupEpochSecrets, GroupId,
-    JoinerSecret, KeySchedule, LeafNode, LibraryError, MessageSecrets, MlsGroup, MlsGroupState,
-    OpenMlsProvider, PendingCommitState, Proposal, ProposalQueue, PskSecret, QueuedProposal,
+    super::errors::*, Credential, ExportedSecret, Extension, GroupContext, GroupEpochSecrets,
+    GroupId, JoinerSecret, KeySchedule, LeafNode, LibraryError, MessageSecrets, MlsGroup,
+    MlsGroupState, OpenMlsProvider, PendingCommitState, Proposal, ProposalQueue, PskSecret,
+    QueuedProposal, ReInitProposal, StagedCommitExport,
 };
 use crate::group::diff::PublicGroupDiff;
-use crate::group::GroupEpoch;
+use crate::group::{GroupEpoch, LeafNodeLifetimePolicy};
 use crate::messages::ConfirmationTag;
 use crate::prelude::{Commit, LeafNodeIndex};
+use crate::schedule::psk::load_psks;
 #[cfg(feature = "extensions-draft")]
 use crate::{component::ComponentId, schedule::application_export_tree::ApplicationExportTree};
 
@@ -67,6 +69,27 @@ fn validate_vc_external_init_secret(
     Ok(())
 }
 
+/// Returns whether a commit's virtual-clients Safe AAD item carries a
+/// `new_derivation_epoch` action, reading it off the commit's assembled
+/// `authenticated_data`.
+///
+/// The wire bytes are authoritative: an application that staged the marker
+/// itself is treated exactly like one that asked the commit builder for it, on
+/// both the sending and the receiving side.
+#[cfg(feature = "virtual-clients-draft")]
+fn commit_marks_new_vc_derivation_epoch(
+    authenticated_data: &[u8],
+) -> Result<bool, StageCommitError> {
+    use crate::components::vc_commit_data::VirtualClientCommitData;
+
+    let (safe_aad, _prefix_len) =
+        crate::framing::safe_aad::parse_authenticated_data_prefix(authenticated_data)
+            .map_err(|e| StageCommitError::MalformedVcCommitData(e.to_string()))?;
+    let commit_data = VirtualClientCommitData::from_safe_aad(&safe_aad)
+        .map_err(|e| StageCommitError::MalformedVcCommitData(e.to_string()))?;
+    Ok(commit_data.is_some_and(|commit_data| commit_data.creates_derivation_epoch()))
+}
+
 impl MlsGroup {
     /// Returns `true` when `received_tag` is the confirmation tag produced by
     /// our pending member commit, i.e. the incoming Commit is that pending
@@ -89,7 +112,8 @@ impl MlsGroup {
         member_state.staged_diff.confirmation_tag() == received_tag
     }
 
-    fn derive_epoch_secrets(
+    #[openmls_traits::maybe_async]
+    async fn derive_epoch_secrets(
         &self,
         provider: &impl OpenMlsProvider,
         apply_proposals_values: ApplyProposalsValues,
@@ -159,8 +183,11 @@ impl MlsGroup {
             let psks: Vec<(&PreSharedKeyId, Secret)> = load_psks(
                 provider.storage(),
                 &self.resumption_psk_store,
+                Some(self.group_id()),
+                None,
                 &apply_proposals_values.presharedkeys,
-            )?;
+            )
+            .await?;
 
             PskSecret::new(provider.crypto(), self.ciphersuite(), psks)?
         };
@@ -219,23 +246,21 @@ impl MlsGroup {
     ///  - ValSem241
     ///  - ValSem242
     ///  - ValSem244
-    pub(crate) fn stage_commit(
+    #[openmls_traits::maybe_async]
+    pub(crate) async fn stage_commit(
         &self,
         mls_content: &AuthenticatedContent,
         old_epoch_keypairs: Vec<EncryptionKeyPair>,
         leaf_node_keypairs: Vec<EncryptionKeyPair>,
         provider: &impl OpenMlsProvider,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
         #[cfg(feature = "virtual-clients-draft")] vc_commit_material: Option<
             crate::components::vc_derivation_info::VcCommitMaterial,
         >,
     ) -> Result<StagedCommit, StageCommitError> {
-        let (commit, proposal_queue, sender_index) = self.public_group.validate_commit(
-            mls_content,
-            provider.crypto(),
-            provider.clock(),
-            lifetimes,
-        )?;
+        let (commit, proposal_queue, sender_index) =
+            self.public_group
+                .validate_commit(mls_content, provider.crypto(), lifetime_policy)?;
 
         // Create the provisional public group state (including the tree and
         // group context) and apply proposals.
@@ -264,27 +289,27 @@ impl MlsGroup {
             #[cfg(feature = "virtual-clients-draft")]
             vc_commit_material,
         )
+        .await
     }
 
     #[cfg(feature = "extensions-draft")]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn stage_commit_with_app_data_updates(
+    #[openmls_traits::maybe_async]
+    pub(crate) async fn stage_commit_with_app_data_updates(
         &self,
         mls_content: &AuthenticatedContent,
         old_epoch_keypairs: Vec<EncryptionKeyPair>,
         leaf_node_keypairs: Vec<EncryptionKeyPair>,
         app_data_dict_updates: Option<AppDataUpdates>,
         provider: &impl OpenMlsProvider,
+        lifetime_policy: LeafNodeLifetimePolicy,
         #[cfg(feature = "virtual-clients-draft")] vc_commit_material: Option<
             crate::components::vc_derivation_info::VcCommitMaterial,
         >,
     ) -> Result<StagedCommit, StageCommitError> {
-        let (commit, proposal_queue, sender_index) = self.public_group.validate_commit(
-            mls_content,
-            provider.crypto(),
-            provider.clock(),
-            LeafNodeLifetimePolicy::Verify,
-        )?;
+        let (commit, proposal_queue, sender_index) =
+            self.public_group
+                .validate_commit(mls_content, provider.crypto(), lifetime_policy)?;
 
         // Create the provisional public group state (including the tree and
         // group context) and apply proposals.
@@ -309,13 +334,15 @@ impl MlsGroup {
             #[cfg(feature = "virtual-clients-draft")]
             vc_commit_material,
         )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn stage_applied_proposal_values(
+    #[openmls_traits::maybe_async]
+    async fn stage_applied_proposal_values(
         &self,
         apply_proposals_values: ApplyProposalsValues,
-        mut diff: PublicGroupDiff,
+        mut diff: PublicGroupDiff<'_>,
         commit: &Commit,
         proposal_queue: ProposalQueue,
         sender_index: LeafNodeIndex,
@@ -329,20 +356,30 @@ impl MlsGroup {
     ) -> Result<StagedCommit, StageCommitError> {
         let ciphersuite = self.ciphersuite();
 
+        // Only an emulation group with Safe AAD framing acts on the marker, so
+        // only there does a malformed item fail the commit.
+        #[cfg(feature = "virtual-clients-draft")]
+        let marks_new_vc_derivation_epoch =
+            if self.is_emulation_group() && self.context().safe_aad_required() {
+                commit_marks_new_vc_derivation_epoch(mls_content.authenticated_data())?
+            } else {
+                false
+            };
+
         // Unbundle the sibling-VC commit material: the per-commit operation
         // secret recreates the path, the emulation `epoch_id` is recorded on
         // the staged commit, and the external init secret (external commits
         // only) feeds the key schedule.
         #[cfg(feature = "virtual-clients-draft")]
-        let (vc_material, vc_emulation_epoch_id, vc_external_init_secret) = match vc_commit_material
-        {
-            Some(material) => (
-                Some(material.operation_secret),
-                Some(material.epoch_id),
-                material.external_init_secret,
-            ),
-            None => (None, None, None),
-        };
+        let (vc_material, vc_derivation_epoch_id, vc_external_init_secret) =
+            match vc_commit_material {
+                Some(material) => (
+                    Some(material.operation_secret),
+                    Some(material.epoch_id),
+                    material.external_init_secret,
+                ),
+                None => (None, None, None),
+            };
 
         // A sibling-resync external commit is a VC external commit sent by a
         // sibling emulator client to onboard itself into this higher-level
@@ -473,10 +510,10 @@ impl MlsGroup {
                 };
 
                 // Check if one of our update proposals was applied. If so, we
-                // need to store that keypair separately, because after merging
-                // it needs to be removed from the key store separately and in
-                // addition to the removal of the keypairs of the previous
-                // epoch.
+                // need to keep that keypair, because it becomes one of the
+                // epoch keypairs of the new epoch. Its standalone copy in the
+                // storage is deleted together with those of our other update
+                // leaf nodes in `MlsGroup::merge_staged_commit`.
                 let new_leaf_keypair_option = if is_sibling_resync {
                     None
                 } else if let Some(leaf) = diff.leaf(self.own_leaf_index()) {
@@ -545,15 +582,17 @@ impl MlsGroup {
             epoch_secrets,
             #[cfg(feature = "extensions-draft")]
             application_exporter,
-        } = self.derive_epoch_secrets(
-            provider,
-            apply_proposals_values,
-            self.group_epoch_secrets(),
-            commit_secret,
-            &serialized_provisional_group_context,
-            #[cfg(feature = "virtual-clients-draft")]
-            vc_external_init_secret.as_ref(),
-        )?;
+        } = self
+            .derive_epoch_secrets(
+                provider,
+                apply_proposals_values,
+                self.group_epoch_secrets(),
+                commit_secret,
+                &serialized_provisional_group_context,
+                #[cfg(feature = "virtual-clients-draft")]
+                vc_external_init_secret.as_ref(),
+            )
+            .await?;
         let (provisional_group_secrets, provisional_message_secrets) = epoch_secrets.split_secrets(
             serialized_provisional_group_context,
             diff.tree_size(),
@@ -605,12 +644,17 @@ impl MlsGroup {
                 #[cfg(feature = "virtual-clients-draft")]
                 new_own_leaf_index,
             )));
-        let staged_commit = StagedCommit::new(
+        #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_mut))]
+        let mut staged_commit = StagedCommit::new(
             proposal_queue,
             staged_commit_state,
             #[cfg(feature = "virtual-clients-draft")]
-            vc_emulation_epoch_id,
+            vc_derivation_epoch_id,
         );
+        #[cfg(feature = "virtual-clients-draft")]
+        {
+            staged_commit.marks_new_vc_derivation_epoch = marks_new_vc_derivation_epoch;
+        }
 
         Ok(staged_commit)
     }
@@ -678,12 +722,34 @@ impl MlsGroup {
         Ok((keypairs, commit_secret))
     }
 
+    /// Returns whether merging `staged_commit` has to register the epoch it
+    /// moves this group into as a virtual-clients derivation epoch.
+    ///
+    /// That is the case when all of the following hold:
+    ///
+    /// - this group is an emulation group, since no other group derives
+    ///   virtual-client secrets from its exporter,
+    /// - the merge installs member state, since a self-removal or a
+    ///   public-state merge leaves no exporter to puncture, and
+    /// - the commit changes membership or carries a `new_derivation_epoch`
+    ///   action in its virtual-clients Safe AAD item.
+    #[cfg(feature = "virtual-clients-draft")]
+    pub(crate) fn commit_creates_vc_derivation_epoch(&self, staged_commit: &StagedCommit) -> bool {
+        self.is_emulation_group()
+            && matches!(staged_commit.state, StagedCommitState::GroupMember(_))
+            && (staged_commit.marks_new_vc_derivation_epoch || staged_commit.changes_membership())
+    }
+
     /// Merges a [StagedCommit] into the group state and optionally return a [`SecretTree`]
     /// from the previous epoch. The secret tree is returned if the Commit does not contain a self removal.
     ///
-    /// This function should not fail and only returns a [`Result`], because it
-    /// might throw a `LibraryError`.
-    pub(crate) fn merge_commit<Provider: OpenMlsProvider>(
+    /// Beyond a `LibraryError`, this fails on a storage error, and on an
+    /// emulation group it also fails if registering the derivation epoch the
+    /// commit creates fails. The group is already advanced in memory by then,
+    /// and a storage transaction does not roll that back, so a caller that sees
+    /// an error has to discard this group and load it again.
+    #[openmls_traits::maybe_async]
+    pub(crate) async fn merge_commit<Provider: OpenMlsProvider>(
         &mut self,
         provider: &Provider,
         staged_commit: StagedCommit,
@@ -696,13 +762,27 @@ impl MlsGroup {
         // that are still relevant in the new epoch.
         let old_epoch_keypairs = self
             .read_epoch_keypairs(provider.storage())
+            .await
             .map_err(MergeCommitError::StorageError)?;
+
+        #[cfg(feature = "virtual-clients-draft")]
+        let creates_vc_derivation_epoch = self.commit_creates_vc_derivation_epoch(&staged_commit);
+
         match staged_commit.state {
             StagedCommitState::PublicState(staged_state) => {
+                // We were removed, so we hold no keys in the new epoch.
                 self.public_group
                     .merge_diff(staged_state.into_staged_diff());
                 self.store(provider.storage())
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
+                self.delete_previous_epoch_keypairs(
+                    provider.storage(),
+                    #[cfg(feature = "virtual-clients-draft")]
+                    self.own_leaf_index(),
+                )
+                .await
+                .map_err(MergeCommitError::StorageError)?;
                 Ok(())
             }
             StagedCommitState::GroupMember(state) => {
@@ -724,28 +804,6 @@ impl MlsGroup {
                     leaves,
                 );
 
-                // Replace the previous exporter tree with the new one.
-                #[cfg(feature = "extensions-draft")]
-                {
-                    // The application exporter is only None if the group was
-                    // stored using an older version of OpenMLS that did not
-                    // support the application exporter.
-                    if let Some(application_export_tree) = state.application_export_tree {
-                        // Overwrite the existing exporter tree in the storage.
-
-                        use openmls_traits::storage::StorageProvider as _;
-                        provider
-                            .storage()
-                            .write_application_export_tree(
-                                self.group_id(),
-                                &application_export_tree,
-                            )
-                            .map_err(MergeCommitError::StorageError)?;
-
-                        self.application_export_tree = Some(application_export_tree);
-                    }
-                }
-
                 self.public_group.merge_diff(state.staged_diff);
 
                 #[cfg(feature = "virtual-clients-draft")]
@@ -760,11 +818,54 @@ impl MlsGroup {
                     self.own_leaf_index = new_idx;
                 }
 
-                let leaf_keypair = if let Some(keypair) = &state.new_leaf_keypair_option {
-                    vec![keypair.clone()]
-                } else {
-                    vec![]
-                };
+                // Replace the previous exporter tree with the new one. This
+                // happens after the public group is merged, so that a
+                // virtual-clients registration sees the new epoch's tree size
+                // and own leaf index.
+                #[cfg(feature = "extensions-draft")]
+                {
+                    // The application exporter is only None if the group was
+                    // stored using an older version of OpenMLS that did not
+                    // support the application exporter. Registration then fails,
+                    // which it has to: merging without registering would
+                    // silently keep the old derivation epoch active.
+                    #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_mut))]
+                    let mut application_export_tree = state.application_export_tree;
+
+                    // The registration punctures the new epoch's exporter, so it
+                    // has to run before the tree is persisted.
+                    #[cfg(feature = "virtual-clients-draft")]
+                    if creates_vc_derivation_epoch {
+                        crate::components::vc_derivation_info::register_vc_derivation_epoch(
+                            provider.crypto(),
+                            provider.storage(),
+                            application_export_tree.as_mut(),
+                            crate::components::vc_derivation_info::VcDerivationEpochParams::for_public_group(
+                                self.public_group(),
+                                self.own_leaf_index(),
+                                self.mls_group_config
+                                    .vc_derivation_epoch_retention_policy()
+                                    .clone(),
+                            ),
+                        )
+                        .await?;
+                    }
+
+                    if let Some(application_export_tree) = application_export_tree {
+                        // Overwrite the existing exporter tree in the storage.
+                        use openmls_traits::storage::StorageProvider as _;
+                        provider
+                            .storage()
+                            .write_application_export_tree(
+                                self.group_id(),
+                                &application_export_tree,
+                            )
+                            .await
+                            .map_err(MergeCommitError::StorageError)?;
+
+                        self.application_export_tree = Some(application_export_tree);
+                    }
+                }
 
                 // Figure out which keys we need in the new epoch.
                 let new_owned_encryption_keys = self
@@ -774,7 +875,7 @@ impl MlsGroup {
                 let epoch_keypairs: Vec<EncryptionKeyPair> = old_epoch_keypairs
                     .into_iter()
                     .chain(state.new_keypairs)
-                    .chain(leaf_keypair)
+                    .chain(state.new_leaf_keypair_option)
                     .filter(|keypair| new_owned_encryption_keys.contains(keypair.public_key()))
                     .collect();
 
@@ -793,19 +894,24 @@ impl MlsGroup {
 
                 self.public_group
                     .store(storage)
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
                 storage
                     .write_own_leaf_index(group_id, &self.own_leaf_index)
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
                 storage
                     .write_group_epoch_secrets(group_id, &self.group_epoch_secrets)
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
                 storage
                     .write_message_secrets(group_id, &self.message_secrets_store)
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
 
                 // Store the relevant keys under the new epoch
                 self.store_epoch_keypairs(storage, epoch_keypairs.as_slice())
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
 
                 // Delete the old keys.
@@ -814,16 +920,13 @@ impl MlsGroup {
                     #[cfg(feature = "virtual-clients-draft")]
                     previous_own_leaf_index,
                 )
+                .await
                 .map_err(MergeCommitError::StorageError)?;
-                if let Some(keypair) = state.new_leaf_keypair_option {
-                    keypair
-                        .delete(storage)
-                        .map_err(MergeCommitError::StorageError)?;
-                }
 
                 // Empty the proposal store
                 storage
                     .clear_proposal_queue::<GroupId, ProposalRef>(group_id)
+                    .await
                     .map_err(MergeCommitError::StorageError)?;
                 self.proposal_store_mut().empty();
 
@@ -849,11 +952,20 @@ pub struct StagedCommit {
     pub staged_proposal_queue: ProposalQueue,
     /// The staged commit state.
     pub(super) state: StagedCommitState,
-    /// Emulation epoch this commit binds the group to on merge, when
+    /// Derivation epoch this commit binds the group to on merge, when
     /// the commit was built via `CommitBuilder::vc_emulation`.
     #[cfg(feature = "virtual-clients-draft")]
+    #[serde(default, alias = "vc_emulation_epoch_id")]
+    // alias for backwards compatibility after renaming field
+    pub(super) vc_derivation_epoch_id: Option<crate::components::vc_derivation_info::EpochId>,
+    /// Whether the commit's virtual-clients Safe AAD item carries a
+    /// `new_derivation_epoch` action. Set when the commit is staged, and read
+    /// again at merge, which is why it is persisted with an own pending commit.
+    /// Membership changes are not covered here, they are read off the proposal
+    /// queue by [`Self::changes_membership`].
+    #[cfg(feature = "virtual-clients-draft")]
     #[serde(default)]
-    pub(super) vc_emulation_epoch_id: Option<crate::components::vc_derivation_info::EpochId>,
+    pub(super) marks_new_vc_derivation_epoch: bool,
 }
 
 impl StagedCommit {
@@ -862,7 +974,7 @@ impl StagedCommit {
     pub(crate) fn new(
         staged_proposal_queue: ProposalQueue,
         state: StagedCommitState,
-        #[cfg(feature = "virtual-clients-draft")] vc_emulation_epoch_id: Option<
+        #[cfg(feature = "virtual-clients-draft")] vc_derivation_epoch_id: Option<
             crate::components::vc_derivation_info::EpochId,
         >,
     ) -> Self {
@@ -870,8 +982,31 @@ impl StagedCommit {
             staged_proposal_queue,
             state,
             #[cfg(feature = "virtual-clients-draft")]
-            vc_emulation_epoch_id,
+            vc_derivation_epoch_id,
+            #[cfg(feature = "virtual-clients-draft")]
+            marks_new_vc_derivation_epoch: false,
         }
+    }
+
+    /// Returns whether the commit adds or removes a member. External commits
+    /// count, since the sender joins the group through them.
+    #[cfg(feature = "virtual-clients-draft")]
+    fn changes_membership(&self) -> bool {
+        self.staged_proposal_queue
+            .queued_proposals()
+            .any(|queued| match queued.proposal() {
+                Proposal::Add(_)
+                | Proposal::Remove(_)
+                | Proposal::SelfRemove
+                | Proposal::ExternalInit(_) => true,
+                Proposal::Update(_)
+                | Proposal::PreSharedKey(_)
+                | Proposal::ReInit(_)
+                | Proposal::GroupContextExtensions(_)
+                | Proposal::AppDataUpdate(_)
+                | Proposal::AppEphemeral(_)
+                | Proposal::Custom(_) => false,
+            })
     }
 
     /// Returns the epoch that this commit moves the group into
@@ -915,6 +1050,15 @@ impl StagedCommit {
     /// Returns the PresharedKey proposals that are covered by the Commit message as in iterator over [QueuedPskProposal].
     pub fn psk_proposals(&self) -> impl Iterator<Item = QueuedPskProposal<'_>> {
         self.staged_proposal_queue.psk_proposals()
+    }
+
+    /// Returns the [`ReInitProposal`] covered by the Commit message, if any.
+    ///
+    /// A commit that carries a ReInit proposal reinitializes the group: on
+    /// merge the group is suspended and this proposal describes the parameters
+    /// of the successor group.
+    pub fn reinit_proposal(&self) -> Option<&ReInitProposal> {
+        self.staged_proposal_queue.reinit_proposal()
     }
 
     #[cfg(feature = "extensions-draft")]
@@ -1057,7 +1201,7 @@ impl StagedCommit {
         &mut self,
         crypto: &impl OpenMlsCrypto,
         component_id: ComponentId,
-    ) -> Result<Vec<u8>, StagedSafeExportSecretError> {
+    ) -> Result<ExportedSecret<StagedCommitSafeExport>, StagedSafeExportSecretError> {
         let ciphersuite = self.group_context().ciphersuite();
         let StagedCommitState::GroupMember(ref mut staged_commit) = self.state else {
             return Err(StagedSafeExportSecretError::NotGroupMember);
@@ -1067,7 +1211,7 @@ impl StagedCommit {
         };
         let secret =
             application_export_tree.safe_export_secret(crypto, ciphersuite, component_id)?;
-        Ok(secret.as_slice().to_vec())
+        Ok(ExportedSecret::new(secret))
     }
 
     /// Exports a secret from the epoch that the staged commit moves to.
@@ -1083,7 +1227,7 @@ impl StagedCommit {
         label: &str,
         context: &[u8],
         key_length: usize,
-    ) -> Result<Vec<u8>, ExportSecretError> {
+    ) -> Result<ExportedSecret<StagedCommitExport>, ExportSecretError> {
         if key_length > u16::MAX as usize {
             log::error!("Got a key that is larger than u16::MAX");
             return Err(ExportSecretError::KeyLengthTooLong);
@@ -1093,8 +1237,8 @@ impl StagedCommit {
             StagedCommitState::PublicState(_public_staged_commit_state) => Err(
                 ExportSecretError::GroupStateError(MlsGroupStateError::UseAfterEviction),
             ),
-            StagedCommitState::GroupMember(member_staged_commit_state) => {
-                Ok(member_staged_commit_state
+            StagedCommitState::GroupMember(member_staged_commit_state) => Ok(ExportedSecret::new(
+                member_staged_commit_state
                     .group_epoch_secrets
                     .exporter_secret()
                     .derive_exported_secret(
@@ -1104,8 +1248,8 @@ impl StagedCommit {
                         context,
                         key_length,
                     )
-                    .map_err(LibraryError::unexpected_crypto_error)?)
-            }
+                    .map_err(LibraryError::unexpected_crypto_error)?,
+            )),
         }
     }
 }

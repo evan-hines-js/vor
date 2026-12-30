@@ -76,7 +76,7 @@ cargo-vet exemptions at their current versions, in the
 |---|---|---|
 | **Security keys** (`security-keys`, on by default; `crates/vor-authenticator` behind `usb`) | `ctap-hid-fido2` 3.6.1 (MIT); `hidapi` 2.6 (MIT), which builds the HIDAPI C library from its shipped source and links it statically; `ring` (already in the graph); `x509-parser`, `ciborium`, `strum`, `num`, `pad`, `aes`, `cbc` (MIT or Apache-2.0) | HIDAPI is offered under GPL-3.0, BSD or its own permissive license; Vor takes it under BSD. On Linux it is the hidraw backend (`linux-static-hidraw`), which links libudev and talks to `/dev/hidraw*`. Vor uses only credential creation and assertions with hmac-secret: no attestation check, credential management, biometrics or large blobs. |
 | **2FA codes** (`vor-app`, RFC 6238) | `hmac` 0.13, `sha1` 0.11, `sha2` 0.11 (RustCrypto), `form_urlencoded` 1.2 for `otpauth://` query strings (all MIT or Apache-2.0) | All four were already in the graph at these versions, so cargo-vet's existing entries cover them. Base32 decoding is Vor's own code in `crates/vor-app/src/totp.rs`. |
-| **KeePass import** (`vor-app`, vendored `keepass` 0.17.0, MIT, `vendor/keepass`) | `block-modes` 0.9.1, `salsa20` 0.11.0, `twofish` 0.8.0 (RustCrypto, MIT or Apache-2.0); `secrecy` 0.10.3 (Apache-2.0 or MIT), which `vor-app` also names to move protected values out without a copy | Default features off except `zeroize`: the parser only. Its XML, gzip, AES, ChaCha20, SHA-2, HMAC, Base64, UUID and date crates were already in the graph. |
+| **KeePass import** (`vor-app`, vendored `keepass` 0.18.14, MIT, `vendor/keepass`) | `cbc` 0.2.1, `salsa20` 0.11.0, `twofish` 0.8.0 (RustCrypto, MIT or Apache-2.0); `secrecy` 0.10.3 (Apache-2.0 or MIT), which `vor-app` also names to move protected values out without a copy | Default features off except `zeroize`: the parser only. Its XML, gzip, AES, ChaCha20, SHA-2, HMAC, Base64, UUID and date crates were already in the graph. |
 
 More on KeePass import:
 
@@ -122,15 +122,11 @@ non-registry packages are path packages:
   source and links it statically on macOS, Windows and Linux alike, so no
   platform links a system crypto library.
 - Duplicate versions are warnings. They come from upstream crates midway
-  through the RustCrypto 0.10 → 0.11 transition (`digest`, `sha2`,
-  `aes-gcm`, `chacha20poly1305`, `rand`, `rand_chacha`, `curve25519-dalek`,
-  `ed25519-dalek`, `x25519-dalek`), the `windows-sys` family, and
-  `syn`/`darling`/`toml` used by build-time macros.
-- Vor's crates and Arti are on the new generation (sha2 0.11, aes-gcm 0.11,
-  rand 0.10, the dalek 5/3/3 crates). The older one enters through the
-  vendored `hpke-rs-rust-crypto` 0.7, `openmls_rust_crypto` 0.6 and `snow`.
-  The test fixtures seed OpenMLS's provider with the rand_chacha 0.3
-  generator its `with_rng` takes.
+  through the RustCrypto 0.10 → 0.11 transition (`digest`, `sha2`, `rand`
+  and `rand_chacha`, all under arti's `rsa` 0.9), the `windows-sys` family,
+  and `syn`/`darling`/`toml` used by build-time macros.
+- Vor's crates, Arti and the vendored OpenMLS, HPKE and `snow` are on the new
+  generation (sha2 0.11, aes-gcm 0.11, rand 0.10, the dalek 5/3/3 crates).
 
 **Advisories.** Vulnerabilities, unsound, unmaintained and yanked crates
 all fail the gate. Findings without a compatible fix are ignored by ID,
@@ -138,10 +134,8 @@ each with its reason in `deny.toml`:
 
 | Advisory | Crate | Why Vor is not exposed | Removal path |
 | --- | --- | --- | --- |
-| RUSTSEC-2026-0620 | curve25519-dalek 4.1.3 | The pinned stable compiler excludes the affected AVX-512 implementation. The nightly fuzz harness selects the serial backend. Both lockfiles use patched 5.1.0 for dalek 5. | Upgrade the remaining dalek 4 consumers. |
 | RUSTSEC-2023-0071 | rsa 0.9 | arti uses RSA for Tor's legacy relay identity verification and keystore parsing. Vor performs no RSA private-key operation. | rsa 0.10 in arti. |
-| RUSTSEC-2024-0429 | glib 0.18 | Linux GTK stack under Tauri; Vor never iterates GVariant strings. | Tauri moving to gtk-rs 0.20. |
-| RUSTSEC-2024-0436 / -0370 / 2026-0173 | paste, proc-macro-error, proc-macro-error2 | Unmaintained build-time proc macros (arti, Tauri glib-macros, arti getset). | Upstream replacements. |
+| RUSTSEC-2024-0436 / 2026-0173 | paste, proc-macro-error2 | Unmaintained build-time proc macros (arti, arti getset). | Upstream replacements. |
 
 Revisit every ignore when its upstream moves; `cargo deny` reports an
 ignore that no longer matches anything.
@@ -185,8 +179,8 @@ pinned in `imports.lock`).
   apply. They are reviewed through `patches/`. Their published baselines
   are unaudited and lead the backlog.
 - **The Arti family moves together.** The remaining non-vendored `tor-*`
-  and `arti` crates moved from 0.42.0 to 0.48.0 with the Arti upgrade and
-  stay exemptions at 0.48.0. The Tor Project publishes them as one release
+  and `arti` crates move with each Arti upgrade and are exemptions at
+  0.49.0. The Tor Project publishes them as one release
   train with the vendored Arti crates, which `scripts/verify-vendor.py`
   checks byte for byte against their crates.io release plus `patches/`.
   The family is reviewed together at each Arti upgrade, and its exemptions
@@ -203,8 +197,8 @@ and crates heavy in `unsafe` or C. **None of these has an imported audit.**
 
 | # | Area | Crates |
 |---|---|---|
-| 1 | Vendored MLS/HPKE baselines | `openmls` 0.9.2, `openmls_rust_crypto`, `openmls_traits`, `openmls_basic_credential`, `tls_codec` and `tls_codec_derive` (MLS wire parsing), the `hpke-rs` family, `libcrux-*`; and `openssl-src` with `openssl-sys` (OpenSSL's C and assembly, which encrypt every SQLCipher page) |
-| 2 | Symmetric and curve primitives | `curve25519-dalek` 4 and 5, `ed25519-dalek`, `x25519-dalek`, `aes`, `aes-gcm`, `ghash`, `polyval`, `chacha20poly1305`, `poly1305`, `argon2`, `blake2`, `hkdf`, `snow` (Noise), `ring` (C and assembly) |
+| 1 | Vendored MLS/HPKE baselines | `openmls` 0.10.0, `openmls_rust_crypto`, `openmls_traits`, `openmls_basic_credential`, `tls_codec` and `tls_codec_derive` (MLS wire parsing), the `hpke-rs` family, `libcrux-*`; and `openssl-src` with `openssl-sys` (OpenSSL's C and assembly, which encrypt every SQLCipher page) |
+| 2 | Symmetric and curve primitives | `curve25519-dalek`, `ed25519-dalek`, `x25519-dalek`, `aes`, `aes-gcm`, `ghash`, `polyval`, `chacha20poly1305`, `poly1305`, `argon2`, `blake2`, `hkdf`, `snow` (Noise), `ring` (C and assembly) |
 | 3 | Storage with C code | `libsqlite3-sys` (bundled SQLCipher C), `rusqlite`, `region` (mlock), `memmap2` |
 | 4 | Tor client and onion services | `arti-client`, `tor-proto`, `tor-cell`, `tor-netdoc` (directory document parsing), `tor-hsservice`, `tor-hsclient`, `tor-hscrypto`, `tor-llcrypto`, `tor-keymgr`, `ssh-key-fork-arti`, `tor-dirmgr`, `tor-consdiff`, and `tor-ptmgr` (added with bridges; it launches the pluggable-transport programs the person configures, so it sits at the process boundary) |
 | 5 | TLS and HTTP | `rustls`, `rustls-webpki`, `tokio-rustls`, `hyper`, `hyper-util`, `httparse`, `http`, `digest_auth` (HTTP authentication) |
@@ -280,7 +274,7 @@ copy, with:
 - on Windows, `-C link-arg=/Brepro`: MSVC's `link.exe` then writes a hash
   of the output where it would write the link time and a random
   debug-directory identifier;
-- `cargo auditable build` (cargo-auditable 0.7.7), which embeds the
+- `cargo auditable build` (cargo-auditable 0.7.8), which embeds the
   dependency list in the binary for scanners; the list does not depend on
   the build path.
 

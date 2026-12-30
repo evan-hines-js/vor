@@ -60,5 +60,5 @@ fn unknown_cli_access_flags_do_not_start_the_host() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout.len(), 0);
 }

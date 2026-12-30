@@ -1,7 +1,7 @@
 # Remove unused human-time dependencies
 
-Base: published tor-dircommon 0.48.0, Arti commit
-`7c038125baef924a4bf287429c192c5af606f79c` (`crates/tor-dircommon`).
+Base: published tor-dircommon 0.49.0, Arti commit
+`1feb307b60d84e6e87d5477728d2465b785e2f42` (`crates/tor-dircommon`).
 Upstream: https://gitlab.torproject.org/tpo/core/arti. Not yet submitted.
 
 Patch 0001 removes unused Humantime and humantime-serde dependencies. Duration

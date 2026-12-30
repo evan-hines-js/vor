@@ -570,7 +570,7 @@ settle ([SIMULATION.md](SIMULATION.md#sync-world)).
 ### 8.2 Arti
 
 One file talks to Arti, with every Arti crate pinned to an exact version
-(`=0.48.0`).
+(`=0.49.0`).
 
 - **One client per vault,** for the life of the process, so vaults share
   no guards or circuits.

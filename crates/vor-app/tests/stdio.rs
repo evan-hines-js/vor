@@ -240,7 +240,7 @@ fn oversized_and_truncated_frames_close_the_connection_without_execution() {
             &mut output,
         )
         .is_err());
-        assert!(output.is_empty());
+        assert_eq!(output.len(), 0);
     }
 }
 

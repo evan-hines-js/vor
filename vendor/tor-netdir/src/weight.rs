@@ -15,13 +15,15 @@
 use crate::ConsensusRelays;
 use crate::params::NetParameters;
 use bitflags::bitflags;
-use tor_netdoc::doc::netstatus::{self, MdConsensus, MdRouterStatus, NetParams};
+use tor_netdoc::doc::netstatus::{
+    self, MdRouterStatus, ParamValues, md::NetworkStatus as MdConsensus,
+};
 
 /// Helper: Calculate the function we should use to find initial relay
 /// bandwidths.
 fn pick_bandwidth_fn<'a, I>(mut weights: I) -> BandwidthFn
 where
-    I: Clone + Iterator<Item = &'a netstatus::RelayWeight>,
+    I: Clone + Iterator<Item = &'a netstatus::RelayBandwidth>,
 {
     let has_measured = weights.clone().any(|w| w.is_measured());
     let has_nonzero = weights.clone().any(|w| w.is_nonzero());
@@ -65,9 +67,9 @@ enum BandwidthFn {
 impl BandwidthFn {
     /// Apply this function to the measured or unmeasured bandwidth
     /// of a single relay.
-    fn apply(&self, w: &netstatus::RelayWeight) -> u32 {
+    fn apply(&self, w: &netstatus::RelayBandwidth) -> u32 {
         use BandwidthFn::*;
-        use netstatus::RelayWeight::*;
+        use netstatus::RelayBandwidth::*;
         match (self, w) {
             (Uniform, _) => 1,
             (IncludeUnmeasured, Unmeasured(u)) => *u,
@@ -237,7 +239,7 @@ impl WeightSet {
     /// actually matches the given role.  For example, if `role` is Guard
     /// we don't check whether or not `rs` actually has the Guard flag.
     pub(crate) fn weight_rs_for_role(&self, rs: &MdRouterStatus, role: WeightRole) -> u64 {
-        self.weight_bw_for_role(WeightKind::for_rs(rs), rs.weight(), role)
+        self.weight_bw_for_role(WeightKind::for_rs(rs), rs.bandwidth(), role)
     }
 
     /// Find the 64-bit weight to report for a relay of `kind` whose weight in
@@ -245,7 +247,7 @@ impl WeightSet {
     fn weight_bw_for_role(
         &self,
         kind: WeightKind,
-        relay_weight: &netstatus::RelayWeight,
+        relay_weight: &netstatus::RelayBandwidth,
         role: WeightRole,
     ) -> u64 {
         let ws = &self.w[kind.idx()];
@@ -261,15 +263,15 @@ impl WeightSet {
 
     /// Compute the correct WeightSet for a provided MdConsensus.
     pub(crate) fn from_consensus(consensus: &MdConsensus, params: &NetParameters) -> Self {
-        let bandwidth_fn = pick_bandwidth_fn(consensus.c_relays().iter().map(|rs| rs.weight()));
+        let bandwidth_fn = pick_bandwidth_fn(consensus.c_relays().iter().map(|rs| rs.bandwidth()));
         let weight_scale = params.bw_weight_scale.into();
 
         let total_bw = consensus
-            .c_relays()
+            .routers
             .iter()
-            .map(|rs| u64::from(bandwidth_fn.apply(rs.weight())))
+            .map(|rs| u64::from(bandwidth_fn.apply(rs.bandwidth())))
             .sum();
-        let p = consensus.bandwidth_weights();
+        let p = &consensus.footer.consensus.bandwidth_weights;
 
         Self::from_parts(bandwidth_fn, total_bw, weight_scale, p).validate(consensus)
     }
@@ -281,7 +283,7 @@ impl WeightSet {
         bandwidth_fn: BandwidthFn,
         total_bw: u64,
         weight_scale: u32,
-        p: &NetParams<i32>,
+        p: &ParamValues<i32>,
     ) -> Self {
         /// Find a single RelayWeight, given the names that its bandwidth
         /// parameters have. The `g` parameter is the weight as a guard, the
@@ -289,7 +291,7 @@ impl WeightSet {
         /// the weight as an exit, and the `d` parameter is the weight as a
         /// directory.
         #[allow(clippy::many_single_char_names)]
-        fn single(p: &NetParams<i32>, g: &str, m: &str, e: &str, d: &str) -> RelayWeight {
+        fn single(p: &ParamValues<i32>, g: &str, m: &str, e: &str, d: &str) -> RelayWeight {
             RelayWeight {
                 as_guard: w_param(p, g),
                 as_middle: w_param(p, m),
@@ -375,7 +377,7 @@ const DFLT_WEIGHT: i32 = 1;
 ///
 /// Returns DFLT_WEIGHT if there is no such parameter, and 0
 /// if `kwd` is "---".
-fn w_param(p: &NetParams<i32>, kwd: &str) -> u32 {
+fn w_param(p: &ParamValues<i32>, kwd: &str) -> u32 {
     if kwd == "---" {
         0
     } else {
@@ -421,8 +423,10 @@ mod test {
     #![allow(clippy::needless_pass_by_value)]
     #![allow(clippy::string_slice)] // See arti#2571
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
+    use crate::testnet::simple_empty_consensus;
+
     use super::*;
-    use netstatus::RelayWeight as RW;
+    use netstatus::RelayBandwidth as RW;
     use std::net::SocketAddr;
     use std::time::{Duration, SystemTime};
     use tor_basic_utils::test_rng::testing_rng;
@@ -500,7 +504,7 @@ mod test {
     #[test]
     fn t_apply_bwfn() {
         use BandwidthFn::*;
-        use netstatus::RelayWeight::*;
+        use netstatus::RelayBandwidth::*;
 
         assert_eq!(Uniform.apply(&Measured(7)), 1);
         assert_eq!(Uniform.apply(&Unmeasured(0)), 1);
@@ -611,8 +615,7 @@ mod test {
     /// Return a routerstatus builder set up to deliver a routerstatus
     /// with most features disabled.
     fn rs_builder() -> MdRouterStatusBuilder {
-        MdConsensus::builder()
-            .rs()
+        MdRouterStatusBuilder::default()
             .identity([9; 20].into())
             .add_or_port(SocketAddr::from(([127, 0, 0, 1], 9001)))
             .doc_digest([9; 32])
@@ -647,31 +650,35 @@ mod test {
         let now = SystemTime::get();
         let one_hour = Duration::new(3600, 0);
         let mut rng = testing_rng();
-        let mut bld = MdConsensus::builder();
-        bld.consensus_method(34)
-            .lifetime(Lifetime::new(now, now + one_hour, now + 2 * one_hour).unwrap())
-            .weights(TESTVEC_PARAMS.parse().unwrap());
+        let mut consensus = simple_empty_consensus(Some(
+            Lifetime::new(now, now + one_hour, now + 2 * one_hour).unwrap(),
+        ))
+        .unwrap();
+        consensus.footer.consensus.bandwidth_weights = TESTVEC_PARAMS.parse().unwrap();
 
         // We're going to add a huge amount of unmeasured bandwidth,
         // and a reasonable amount of  measured bandwidth.
         for _ in 0..10 {
-            rs_builder()
+            let rs = rs_builder()
                 .identity(rng.random::<[u8; 20]>().into()) // random id
                 .weight(RW::Unmeasured(1_000_000))
                 .set_flags(RelayFlag::Guard | RelayFlag::Exit)
-                .build_into(&mut bld)
+                .build()
                 .unwrap();
+            consensus.routers.push(rs);
         }
         for n in 0..30 {
-            rs_builder()
+            let rs = rs_builder()
                 .identity(rng.random::<[u8; 20]>().into()) // random id
                 .weight(RW::Measured(1_000 * n))
                 .set_flags(RelayFlag::Guard | RelayFlag::Exit)
-                .build_into(&mut bld)
+                .build()
                 .unwrap();
+            consensus.routers.push(rs);
         }
 
-        let consensus = bld.testing_consensus().unwrap();
+        consensus.routers.sort_by_key(|r| *r.rsa_identity());
+
         let params = NetParameters::default();
         let ws = WeightSet::from_consensus(&consensus, &params);
 

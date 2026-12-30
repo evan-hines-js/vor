@@ -1,9 +1,9 @@
 # Arti client whose dormant mode builds no circuits and whose state can stay in memory
 
-Base: published arti-client 0.48.0, Arti commit
-`7c038125baef924a4bf287429c192c5af606f79c` (`crates/arti-client`).
+Base: published arti-client 0.49.0, Arti commit
+`1feb307b60d84e6e87d5477728d2465b785e2f42` (`crates/arti-client`).
 First written against 0.42.0 (`5ca5f44d215e06f3ec4ece47d9586f6c6f474267`);
-0.48.0 still builds the pool's tasks without handing them to the dormancy
+0.48.0 still built the pool's tasks without handing them to the dormancy
 monitor, so both commits were re-applied unchanged.
 Upstream: https://gitlab.torproject.org/tpo/core/arti. Not yet submitted.
 

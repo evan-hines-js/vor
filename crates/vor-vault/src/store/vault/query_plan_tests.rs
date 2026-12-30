@@ -329,7 +329,7 @@ fn membership_schema_rejects_invalid_storage_classes_and_ranges() {
         "INSERT INTO access_requests VALUES (zeroblob(32), 'text')",
     ] {
         assert!(
-            matches!(store.conn.execute(sql, []), Err(rusqlite::Error::SqliteFailure(code, _)) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK),
+            matches!(store.conn.execute(sql, []), Err(rusqlite::Error::SqliteFailure(code, _)) if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK),
             "accepted {sql}"
         );
     }

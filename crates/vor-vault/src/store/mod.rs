@@ -171,10 +171,10 @@ pub enum InvalidArgument {
 pub(crate) struct Sql<T>(pub(crate) T);
 
 impl rusqlite::ToSql for Sql<vor_core::EpochId> {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+    fn to_sql(&self, to: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
         i64::try_from(self.0.get())
-            .map(Into::into)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+            .to_sql(to)
     }
 }
 
@@ -188,8 +188,8 @@ impl rusqlite::types::FromSql for Sql<vor_core::EpochId> {
 }
 
 impl rusqlite::ToSql for Sql<vor_core::UnixSeconds> {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(i64::from(self.0).into())
+    fn to_sql(&self, to: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        i64::from(self.0).to_sql(to)
     }
 }
 
@@ -203,8 +203,8 @@ impl rusqlite::types::FromSql for Sql<vor_core::UnixSeconds> {
 }
 
 impl rusqlite::ToSql for Sql<&vor_core::vault::EntryPath> {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(self.0.as_str().into())
+    fn to_sql(&self, to: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+        self.0.as_str().to_sql(to)
     }
 }
 

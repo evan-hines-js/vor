@@ -399,8 +399,8 @@ mod tests {
         }
         let path = directory.path().join("0.db");
         let start = owner.epoch();
-        assert!(record(&owner).is_empty());
-        assert!(retained(&path).is_empty());
+        assert_eq!(record(&owner).len(), 0);
+        assert_eq!(retained(&path).len(), 0);
 
         // Removing the third member leaves the other two behind at `start`.
         remove(&mut owner, ids[2]);
@@ -426,8 +426,8 @@ mod tests {
         // Proving the current epoch clears the record entirely.
         let epoch = owner.epoch();
         assert!(reached(&mut owner, ids[0], epoch));
-        assert!(record(&owner).is_empty());
-        assert!(retained(&path).is_empty());
+        assert_eq!(record(&owner).len(), 0);
+        assert_eq!(retained(&path).len(), 0);
         assert!(!reached(&mut owner, ids[0], epoch));
     }
 }

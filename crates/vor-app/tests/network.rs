@@ -886,10 +886,7 @@ fn a_server_committer_answers_a_join_the_desktop_approves() {
     let waiting = waiting_join().unwrap_or_default();
     assert_eq!(waiting["code"], code.as_str());
     assert_eq!(waiting["role"], "read_write");
-    assert!(membership(&server)["awaiting"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert_eq!(membership(&server)["awaiting"].as_array().unwrap().len(), 0);
     let device = waiting["device"].as_str().unwrap().to_owned();
     assert!(run(
         &server,
@@ -1232,7 +1229,7 @@ fn a_vault_an_older_build_made_is_refused_plainly_and_starts_no_network() {
         started,
         "a network launched for the refused vault"
     );
-    assert!(network.hosted_by(1).is_empty());
+    assert_eq!(network.hosted_by(1).len(), 0);
 }
 
 fn approve_join(runtime: &tokio::runtime::Runtime, owner: &NativeHost, joiner: &NativeHost) {

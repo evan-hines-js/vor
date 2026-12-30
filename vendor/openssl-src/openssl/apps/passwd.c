@@ -1,5 +1,5 @@
 /*
- * Copyright 2000-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2000-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <stdio.h>
 #include <string.h>
 
 #include "apps.h"
@@ -196,7 +197,6 @@ int passwd_main(int argc, char **argv)
     }
 
     /* All remaining arguments are the password text */
-    argc = opt_num_rest();
     argv = opt_rest();
     if (*argv != NULL) {
         if (pw_source_defined)
@@ -257,7 +257,7 @@ int passwd_main(int argc, char **argv)
             passwds[0] = passwd_malloc;
         } else {
 #endif
-            BIO_printf(bio_err, "password required\n");
+            BIO_puts(bio_err, "password required\n");
             goto end;
         }
     }
@@ -595,7 +595,7 @@ static char *shacrypt(const char *passwd, const char *magic, const char *salt)
     if (rounds_custom) {
         char tmp_buf[80]; /* "rounds=999999999" */
 
-        BIO_snprintf(tmp_buf, sizeof(tmp_buf), "rounds=%u", rounds);
+        snprintf(tmp_buf, sizeof(tmp_buf), "rounds=%u", rounds);
 #ifdef CHARSET_EBCDIC
         /* In case we're really on a ASCII based platform and just pretend */
         if (tmp_buf[0] != 0x72) /* ASCII 'r' */
@@ -837,7 +837,10 @@ static int do_passwd(int passed_salt, char **salt_p, char **salt_malloc_p,
         hash = md5crypt(passwd, "", *salt_p);
     if (mode == passwd_sha256 || mode == passwd_sha512)
         hash = shacrypt(passwd, (mode == passwd_sha256 ? "5" : "6"), *salt_p);
-    assert(hash != NULL);
+    if (hash == NULL) {
+        BIO_printf(bio_err, "Error computing password hash\n");
+        goto end;
+    }
 
     if (table && !reverse)
         BIO_printf(out, "%s\t%s\n", passwd, hash);

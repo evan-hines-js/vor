@@ -674,6 +674,7 @@ impl Identity {
     /// if serializing it fails.
     pub fn key_package(&self) -> Result<Vec<u8>, CryptoError> {
         let kp_bundle = KeyPackage::builder()
+            .key_package_lifetime(self.provider.key_package_lifetime()?)
             .leaf_node_capabilities(permissions::capabilities())
             .build(
                 CIPHERSUITE,
@@ -751,10 +752,7 @@ impl GroupSession {
             .with_group_context_extensions(
                 permissions::Permissions::creator(&identity, &authority)?.extensions()?,
             )
-            .lifetime(
-                Lifetime::default_with_clock(identity.provider.clock())
-                    .ok_or_else(|| CryptoError::OpenMls("clock unavailable".into()))?,
-            )
+            .lifetime(identity.provider.key_package_lifetime()?)
             .ciphersuite(CIPHERSUITE)
             .use_ratchet_tree_extension(true)
             .wire_format_policy(MIXED_CIPHERTEXT_WIRE_FORMAT_POLICY)
@@ -908,18 +906,18 @@ impl GroupSession {
             let bundle = staged
                 .group
                 .commit_builder()
+                .leaf_node_lifetime_policy(staged.identity.provider.lifetimes()?)
                 .propose_adds([package])
                 .propose_group_context_extensions(permissions.extensions()?)
                 .map_err(|e| CryptoError::OpenMls(format!("permission proposal: {e:?}")))?
                 .force_self_update(true)
                 .load_psks(staged.identity.provider.storage())
                 .map_err(|e| CryptoError::OpenMls(format!("load commit PSKs: {e:?}")))?
-                .build_with_clock(
+                .build(
                     staged.identity.provider.rand(),
                     staged.identity.provider.crypto(),
                     &staged.identity.signature_keys,
                     |_| true,
-                    staged.identity.provider.clock(),
                 )
                 .map_err(|e| CryptoError::OpenMls(format!("build membership: {e:?}")))?
                 .stage_commit(&staged.identity.provider)
@@ -1165,7 +1163,7 @@ pub(crate) fn decode_credential(
 /// Run `f` (openmls processing a commit received from a peer) under
 /// `catch_unwind`. The approval policy's check runs on the processed
 /// result, so any current member can deliver a commit that reaches commit
-/// staging. Vendored openmls 0.9 checks several staging conditions with
+/// staging. Vendored openmls 0.10 checks several staging conditions with
 /// `debug_assert!` before it returns the typed error, for example the
 /// update-path length in `treesync/diff.rs` (`PathLengthMismatch`), and
 /// Vor's dev and test builds keep dependency debug assertions on. A
@@ -1284,17 +1282,17 @@ impl crate::Committer<&mut GroupSession> {
             let bundle = staged
                 .group
                 .commit_builder()
+                .leaf_node_lifetime_policy(staged.identity.provider.lifetimes()?)
                 .propose_removals([LeafNodeIndex::new(leaf_index)])
                 .propose_group_context_extensions(permissions.extensions()?)
                 .map_err(|e| CryptoError::OpenMls(format!("permission proposal: {e:?}")))?
                 .load_psks(staged.identity.provider.storage())
                 .map_err(|e| CryptoError::OpenMls(format!("load commit PSKs: {e:?}")))?
-                .build_with_clock(
+                .build(
                     staged.identity.provider.rand(),
                     staged.identity.provider.crypto(),
                     &staged.identity.signature_keys,
                     |_| true,
-                    staged.identity.provider.clock(),
                 )
                 .map_err(|e| CryptoError::OpenMls(format!("build membership: {e:?}")))?
                 .stage_commit(&staged.identity.provider)
@@ -1363,16 +1361,16 @@ impl crate::Committer<&mut GroupSession> {
             let bundle = staged
                 .group
                 .commit_builder()
+                .leaf_node_lifetime_policy(staged.identity.provider.lifetimes()?)
                 .propose_group_context_extensions(permissions.extensions()?)
                 .map_err(|e| CryptoError::OpenMls(format!("settings proposal: {e:?}")))?
                 .load_psks(staged.identity.provider.storage())
                 .map_err(|e| CryptoError::OpenMls(format!("load commit PSKs: {e:?}")))?
-                .build_with_clock(
+                .build(
                     staged.identity.provider.rand(),
                     staged.identity.provider.crypto(),
                     &staged.identity.signature_keys,
                     |_| true,
-                    staged.identity.provider.clock(),
                 )
                 .map_err(|e| CryptoError::OpenMls(format!("build settings: {e:?}")))?
                 .stage_commit(&staged.identity.provider)
@@ -1469,6 +1467,7 @@ impl GroupSession {
         let bundle = staged
             .group
             .commit_builder()
+            .leaf_node_lifetime_policy(staged.identity.provider.lifetimes()?)
             .propose_adds(adds)
             .propose_removals(removals)
             .propose_group_context_extensions(permissions.extensions()?)
@@ -1476,12 +1475,11 @@ impl GroupSession {
             .force_self_update(true)
             .load_psks(staged.identity.provider.storage())
             .map_err(|e| CryptoError::OpenMls(format!("load commit PSKs: {e:?}")))?
-            .build_with_clock(
+            .build(
                 staged.identity.provider.rand(),
                 staged.identity.provider.crypto(),
                 &staged.identity.signature_keys,
                 |_| true,
-                staged.identity.provider.clock(),
             )
             .map_err(|e| CryptoError::OpenMls(format!("build forged commit: {e:?}")))?
             .stage_commit(&staged.identity.provider)
@@ -1515,15 +1513,15 @@ impl GroupSession {
             let bundle = staged
                 .group
                 .commit_builder()
+                .leaf_node_lifetime_policy(staged.identity.provider.lifetimes()?)
                 .force_self_update(true)
                 .load_psks(staged.identity.provider.storage())
                 .map_err(|e| CryptoError::OpenMls(format!("load commit PSKs: {e:?}")))?
-                .build_with_clock(
+                .build(
                     staged.identity.provider.rand(),
                     staged.identity.provider.crypto(),
                     &staged.identity.signature_keys,
                     |_| true,
-                    staged.identity.provider.clock(),
                 )
                 .map_err(|e| CryptoError::OpenMls(format!("build member commit: {e:?}")))?
                 .stage_commit(&staged.identity.provider)
@@ -1732,6 +1730,7 @@ mod tests {
         let bundle = owner
             .group
             .commit_builder()
+            .leaf_node_lifetime_policy(owner.identity.provider.lifetimes().unwrap())
             .leaf_node_parameters(
                 LeafNodeParameters::builder()
                     .with_credential_with_key(credential)
@@ -1740,12 +1739,11 @@ mod tests {
             .force_self_update(true)
             .load_psks(owner.identity.provider.storage())
             .unwrap()
-            .build_with_clock(
+            .build(
                 owner.identity.provider.rand(),
                 owner.identity.provider.crypto(),
                 &owner.identity.signature_keys,
                 |_| true,
-                owner.identity.provider.clock(),
             )
             .unwrap()
             .stage_commit(&owner.identity.provider)
@@ -1837,16 +1835,16 @@ mod tests {
         let bundle = owner
             .group
             .commit_builder()
+            .leaf_node_lifetime_policy(owner.identity.provider.lifetimes().unwrap())
             .propose_group_context_extensions(malformed)
             .unwrap()
             .load_psks(owner.identity.provider.storage())
             .unwrap()
-            .build_with_clock(
+            .build(
                 owner.identity.provider.rand(),
                 owner.identity.provider.crypto(),
                 &owner.identity.signature_keys,
                 |_| true,
-                owner.identity.provider.clock(),
             )
             .unwrap()
             .stage_commit(&owner.identity.provider)
@@ -2042,8 +2040,22 @@ mod tests {
         )
         .unwrap();
         let key_package = pairing::validate_key_package(&joiner_kp, &inviter.provider).unwrap();
-        let (_, welcome, _) = group
-            .add_members(&inviter.provider, &inviter.signature_keys, &[key_package])
+        let welcome = group
+            .commit_builder()
+            .leaf_node_lifetime_policy(inviter.provider.lifetimes().unwrap())
+            .propose_adds([key_package])
+            .load_psks(inviter.provider.storage())
+            .unwrap()
+            .build(
+                inviter.provider.rand(),
+                inviter.provider.crypto(),
+                &inviter.signature_keys,
+                |_| true,
+            )
+            .unwrap()
+            .stage_commit(&inviter.provider)
+            .unwrap()
+            .into_welcome_msg()
             .unwrap();
         let welcome = crate::Welcome::try_from(welcome.tls_serialize_detached().unwrap()).unwrap();
         assert!(matches!(

@@ -232,7 +232,7 @@ impl<'ast> Visit<'ast> for Audit {
         if test_only(&node.attrs) {
             return;
         }
-        if let (Some((_, trait_path, _)), syn::Type::Path(owner)) =
+        if let (Some((trait_path, _)), syn::Type::Path(owner)) =
             (&node.trait_, node.self_ty.as_ref())
         {
             if let (Some(trait_name), Some(owner_name)) =
@@ -515,9 +515,9 @@ mod tests {
 
     #[test]
     fn skips_test_modules_and_keeps_validated_private_representation_quiet() {
-        assert!(
-            rules("pub struct Count(u64); #[cfg(test)] mod tests { pub fn raw(n: u64) {} }")
-                .is_empty()
+        assert_eq!(
+            rules("pub struct Count(u64); #[cfg(test)] mod tests { pub fn raw(n: u64) {} }").len(),
+            0
         );
     }
 }

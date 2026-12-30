@@ -498,15 +498,18 @@ fn an_entry_and_its_extension_commit_or_roll_back_together() {
             .unwrap(),
         0
     );
-    assert!(local
-        .view()
-        .member()
-        .unwrap()
-        .access()
-        .unwrap()
-        .directory()
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        local
+            .view()
+            .member()
+            .unwrap()
+            .access()
+            .unwrap()
+            .directory()
+            .unwrap()
+            .len(),
+        0
+    );
     local
         .state()
         .member()

@@ -106,7 +106,7 @@ fn offline_policy_catches_up_in_batches_across_restarts_and_lost_receipts() {
         );
         let history = networked.carry_all().remove(0);
         let received = offline.receive(&history, "history").unwrap();
-        assert!(received["inbox"].as_array().unwrap().is_empty());
+        assert_eq!(received["inbox"].as_array().unwrap().len(), 0);
         assert_eq!(
             only(&received, "outbox")["meaning"],
             "Vault history received; return this receipt to continue, for networked desk."
@@ -117,7 +117,7 @@ fn offline_policy_catches_up_in_batches_across_restarts_and_lost_receipts() {
             "catch-up cannot admit the joiner"
         );
         restart(&mut offline, &network, &runtime, &clock, 491, generation);
-        assert!(offline.bundles()["outbox"].as_array().unwrap().is_empty());
+        assert_eq!(offline.bundles()["outbox"].as_array().unwrap().len(), 0);
         // Restart loses the uncarried receipt. Reissue the unacknowledged batch;
         // the durable checkpoint must accept it and regenerate one receipt.
         send(&networked);

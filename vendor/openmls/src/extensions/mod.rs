@@ -2,7 +2,8 @@
 //!
 //! In MLS, extensions appear in the following places:
 //!
-//! - In [`KeyPackages`](`crate::key_packages`), to describe client capabilities
+//! - In [`KeyPackages`](`crate::key_packages`) and [`LeafNode`](`crate::treesync::node::leaf_node::LeafNode`),
+//!   to describe client capabilities
 //!   and aspects of their participation in the group.
 //!
 //! - In `GroupInfo`, to inform new members of the group's parameters and to
@@ -20,6 +21,8 @@
 //! - [`RatchetTreeExtension`] (GroupInfo extension)
 //! - [`RequiredCapabilitiesExtension`] (GroupContext extension)
 //! - [`ExternalPubExtension`] (GroupInfo extension)
+//! - [`ExternalSendersExtension`] (GroupContext extension)
+//! - [`LastResortExtension`] (KeyPackage extension)
 
 use std::{
     collections::HashSet,
@@ -162,8 +165,7 @@ impl ExtensionType {
     }
 
     /// Returns whether an extension type is valid when used in leaf nodes.
-    /// Returns None if validity can not be determined.
-    /// This is the case for unknown extensions.
+    /// Returns [`true`] for unknown extensions.
     //  https://validation.openmls.tech/#valn1601
     pub(crate) fn is_valid_in_leaf_node(self) -> bool {
         match self {
@@ -172,7 +174,11 @@ impl ExtensionType {
             | ExtensionType::RequiredCapabilities
             | ExtensionType::ExternalPub
             | ExtensionType::ExternalSenders => false,
-            ExtensionType::Unknown(_) | ExtensionType::Grease(_) | ExtensionType::ApplicationId => {
+            // GREASE may appear as an extension type in `leaf_node.extensions`
+            // and must be tolerated there. It is still subject to the normal rule
+            // that it must be declared in `capabilities` (checked separately),
+            // so this only permits the type, it does not exempt it from that check.
+            ExtensionType::Grease(_) | ExtensionType::Unknown(_) | ExtensionType::ApplicationId => {
                 true
             }
             #[cfg(feature = "extensions-draft")]
@@ -186,6 +192,9 @@ impl ExtensionType {
             | ExtensionType::ExternalSenders
             | ExtensionType::ApplicationId => Some(false),
             ExtensionType::RatchetTree | ExtensionType::ExternalPub => Some(true),
+            // GREASE is treated like an unknown extension type (tolerated): a
+            // GREASE-valued extension used to be reported as `Unknown` here, and
+            // must not become stricter now that it maps to `Grease`.
             ExtensionType::Grease(_) | ExtensionType::Unknown(_) => None,
             #[cfg(feature = "extensions-draft")]
             ExtensionType::AppDataDictionary => Some(true),
@@ -199,6 +208,10 @@ impl ExtensionType {
             | ExtensionType::ExternalPub
             | ExtensionType::ExternalSenders
             | ExtensionType::ApplicationId => false,
+            // GREASE may appear as an extension type in `key_package.extensions`
+            // and must be tolerated there. It is still subject to the normal rule
+            // that it be declared in `capabilities` (checked separately), so this
+            // only permits the type, it does not exempt it from that check.
             ExtensionType::Grease(_) | ExtensionType::Unknown(_) | ExtensionType::LastResort => {
                 true
             }
@@ -211,11 +224,13 @@ impl ExtensionType {
         match self {
             ExtensionType::RequiredCapabilities
             | ExtensionType::ExternalSenders
-            // Here, we have to allow GREASE in parsing and processing.
-            // We are just not allowed to _send_ it here when creating messages, which this is not
-            // responsible for.
-            | ExtensionType::Grease(_)
             | ExtensionType::Unknown(_) => true,
+            // GREASE is treated like an unknown extension type: structurally
+            // allowed to appear here, but (like any unknown extension in the
+            // GroupContext) still subject to the per-member support check, which
+            // enforces the consensus rule that every member support it. GREASE
+            // does not bypass that check.
+            ExtensionType::Grease(_) => true,
             #[cfg(feature = "extensions-draft")]
             ExtensionType::AppDataDictionary => true,
             _ => false,
@@ -227,7 +242,7 @@ impl ExtensionType {
     /// GREASE values are used to ensure implementations properly handle unknown
     /// extension types. See [RFC 9420 Section 13.5](https://www.rfc-editor.org/rfc/rfc9420.html#section-13.5).
     pub fn is_grease(&self) -> bool {
-        matches!(self, ExtensionType::Grease(_))
+        matches!(self, ExtensionType::Grease(v) if crate::grease::is_grease_value(*v))
     }
 }
 
@@ -262,7 +277,15 @@ impl DeserializeBytes for ExtensionType {
 
 impl TlsSerializeTrait for ExtensionType {
     fn tls_serialize<W: Write>(&self, writer: &mut W) -> Result<usize, Error> {
-        writer.write_all(&u16::from(*self).to_be_bytes())?;
+        let value = u16::from(*self);
+        // `Unknown` and `Grease` accept any value. Refuse to encode one that
+        // would decode as a different extension type.
+        if ExtensionType::from(value) != *self {
+            return Err(Error::EncodingError(format!(
+                "{self:?} is encoded as {value:#06x}, which decodes as a different extension type"
+            )));
+        }
+        writer.write_all(&value.to_be_bytes())?;
 
         Ok(2)
     }
@@ -370,6 +393,10 @@ pub enum Extension {
 pub struct UnknownExtension(pub Vec<u8>);
 
 /// A Extension for Object of type T
+///
+/// Deserializing `Extensions` with serde does not run the checks of
+/// [`Extensions::from_vec`]. Only deserialize data that was serialized by this
+/// application.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Extensions<T> {
     unique: Vec<Extension>,
@@ -402,7 +429,7 @@ impl<T> TlsSerializeTrait for Extensions<T> {
     }
 }
 
-impl<T: ExtensionValidator> TlsDeserializeTrait for Extensions<T>
+impl<T: ExtensionValidator<Error: ToString>> TlsDeserializeTrait for Extensions<T>
 where
     InvalidExtensionError: From<T::Error>,
 {
@@ -416,7 +443,7 @@ where
     }
 }
 
-impl<T: ExtensionValidator> DeserializeBytes for Extensions<T>
+impl<T: ExtensionValidator<Error: ToString>> DeserializeBytes for Extensions<T>
 where
     InvalidExtensionError: From<T::Error>,
 {
@@ -476,7 +503,7 @@ where
 {
     /// Create an extension list with a single extension.
     pub fn single(extension: Extension) -> Result<Self, InvalidExtensionError> {
-        T::validate_extension_type(&extension)?;
+        T::validate_extension_type(extension.extension_type())?;
         Ok(Self {
             unique: vec![extension],
             _object: PhantomData,
@@ -496,7 +523,7 @@ where
         extensions: impl Iterator<Item = &'a Extension>,
     ) -> Result<(), InvalidExtensionError> {
         for ext in extensions {
-            T::validate_extension_type(ext)?;
+            T::validate_extension_type(ext.extension_type())?;
         }
         Ok(())
     }
@@ -506,7 +533,7 @@ where
     /// Returns an error when there already is an extension with the same
     /// extension type.
     pub fn add(&mut self, extension: Extension) -> Result<(), InvalidExtensionError> {
-        T::validate_extension_type(&extension)?;
+        T::validate_extension_type(extension.extension_type())?;
         if self.contains(extension.extension_type()) {
             return Err(InvalidExtensionError::Duplicate);
         }
@@ -523,7 +550,7 @@ where
         &mut self,
         extension: Extension,
     ) -> Result<Option<Extension>, InvalidExtensionError> {
-        T::validate_extension_type(&extension)?;
+        T::validate_extension_type(extension.extension_type())?;
         let replaced = self.remove(extension.extension_type());
         self.unique.push(extension);
         Ok(replaced)
@@ -545,40 +572,28 @@ impl Extensions<AnyObject> {
     }
 }
 
+mod private {
+    /// Used to seal other traits
+    pub trait Sealed {}
+}
+
 /// Can be implemented by a type to validate extensions.
-pub trait ExtensionValidator {
+pub trait ExtensionValidator: private::Sealed {
     /// The error returned by the validator
     type Error;
 
     /// Check if the extension is valid.
-    fn validate_extension_type(ext: &Extension) -> Result<(), Self::Error> {
-        #[allow(deprecated)]
-        Self::really_validate_extension_type(ext.extension_type())
-    }
-
-    /// Check if the extension type is valid in this context.
-    #[allow(unused_variables)]
-    #[deprecated(
-        since = "0.9.1",
-        note = "shipped as part of a patch release. In the next breaking release, this will replace `validate_extension_type`."
-    )]
-    fn really_validate_extension_type(extension_type: ExtensionType) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    /// Tries to convert the error to a string.
-    #[allow(unused_variables)]
-    #[deprecated(
-        since = "0.9.1",
-        note = "shipped as part of a patch release. Will be removed in a future breaking release."
-    )]
-    fn error_to_string(err: Self::Error) -> String {
-        "validation error".to_string()
-    }
+    fn validate_extension_type(ext: ExtensionType) -> Result<(), Self::Error>;
 }
+
+impl private::Sealed for AnyObject {}
 
 impl ExtensionValidator for AnyObject {
     type Error = Infallible;
+
+    fn validate_extension_type(_ext: ExtensionType) -> Result<(), Infallible> {
+        Ok(())
+    }
 }
 
 impl<T: ExtensionValidator> TryFrom<Vec<Extension>> for Extensions<T>
@@ -590,7 +605,7 @@ where
     fn try_from(candidate: Vec<Extension>) -> Result<Self, Self::Error> {
         let mut seen = HashSet::with_capacity(candidate.len());
         for extension in candidate.iter() {
-            T::validate_extension_type(extension)?;
+            T::validate_extension_type(extension.extension_type())?;
 
             if !seen.insert(extension.extension_type()) {
                 return Err(InvalidExtensionError::Duplicate);
@@ -604,47 +619,49 @@ where
     }
 }
 
+impl private::Sealed for GroupInfo {}
+
 // https://validation.openmls.tech/#valn1602
 impl ExtensionValidator for GroupInfo {
     type Error = ExtensionTypeNotValidInGroupInfoError;
 
-    fn really_validate_extension_type(extension_type: ExtensionType) -> Result<(), Self::Error> {
-        let extension_type_supported = extension_type.is_valid_in_group_info() == Some(true)
-            || extension_type.is_valid_in_group_info().is_none();
-        if extension_type_supported {
+    fn validate_extension_type(
+        extension_type: ExtensionType,
+    ) -> Result<(), ExtensionTypeNotValidInGroupInfoError> {
+        if extension_type.is_valid_in_group_info() == Some(true)
+            || extension_type.is_valid_in_group_info().is_none()
+        {
             Ok(())
         } else {
             Err(ExtensionTypeNotValidInGroupInfoError(extension_type))
         }
     }
-
-    fn error_to_string(err: Self::Error) -> String {
-        err.to_string()
-    }
 }
+
+impl private::Sealed for GroupContext {}
 
 // https://validation.openmls.tech/#valn1603
 impl ExtensionValidator for GroupContext {
     type Error = ExtensionTypeNotValidInGroupContextError;
 
-    fn really_validate_extension_type(extension_type: ExtensionType) -> Result<(), Self::Error> {
+    fn validate_extension_type(
+        extension_type: ExtensionType,
+    ) -> Result<(), ExtensionTypeNotValidInGroupContextError> {
         if extension_type.is_valid_in_group_context() {
             Ok(())
         } else {
             Err(ExtensionTypeNotValidInGroupContextError(extension_type))
         }
     }
-
-    fn error_to_string(err: Self::Error) -> String {
-        err.to_string()
-    }
 }
+
+impl private::Sealed for KeyPackage {}
 
 // https://validation.openmls.tech/#valn1604
 impl ExtensionValidator for KeyPackage {
     type Error = ExtensionTypeNotValidInKeyPackageError;
 
-    fn really_validate_extension_type(
+    fn validate_extension_type(
         extension_type: ExtensionType,
     ) -> Result<(), ExtensionTypeNotValidInKeyPackageError> {
         if extension_type.is_valid_in_key_package() {
@@ -653,17 +670,15 @@ impl ExtensionValidator for KeyPackage {
             Err(ExtensionTypeNotValidInKeyPackageError(extension_type))
         }
     }
-
-    fn error_to_string(err: Self::Error) -> String {
-        err.to_string()
-    }
 }
+
+impl private::Sealed for LeafNode {}
 
 // https://validation.openmls.tech/#valn1601
 impl ExtensionValidator for LeafNode {
     type Error = ExtensionTypeNotValidInLeafNodeError;
 
-    fn really_validate_extension_type(
+    fn validate_extension_type(
         extension_type: ExtensionType,
     ) -> Result<(), ExtensionTypeNotValidInLeafNodeError> {
         if extension_type.is_valid_in_leaf_node() {
@@ -671,10 +686,6 @@ impl ExtensionValidator for LeafNode {
         } else {
             Err(ExtensionTypeNotValidInLeafNodeError(extension_type))
         }
-    }
-
-    fn error_to_string(err: Self::Error) -> String {
-        err.to_string()
     }
 }
 
@@ -746,10 +757,12 @@ impl<T> Extensions<T> {
         let extension_type: ExtensionType = extension_type_id.into();
 
         match extension_type {
-            ExtensionType::Unknown(_) => self.find_by_type(extension_type).and_then(|e| match e {
-                Extension::Unknown(_, e) => Some(e),
-                _ => None,
-            }),
+            ExtensionType::Grease(_) | ExtensionType::Unknown(_) => {
+                self.find_by_type(extension_type).and_then(|e| match e {
+                    Extension::Unknown(_, e) => Some(e),
+                    _ => None,
+                })
+            }
             _ => None,
         }
     }
@@ -846,6 +859,13 @@ impl Extension {
             #[cfg(feature = "extensions-draft")]
             Extension::AppDataDictionary(_) => ExtensionType::AppDataDictionary,
             Extension::LastResort(_) => ExtensionType::LastResort,
+            // Map GREASE-valued extension types to `Grease`, consistent with
+            // `ExtensionType::from(u16)`. Without this an extension carrying a
+            // GREASE value would be reported as `Unknown`, so GREASE-aware
+            // validation (which ignores `Grease(_)`) would not recognize it.
+            Extension::Unknown(kind, _) if crate::grease::is_grease_value(*kind) => {
+                ExtensionType::Grease(*kind)
+            }
             Extension::Unknown(kind, _) => ExtensionType::Unknown(*kind),
         }
     }
@@ -869,6 +889,7 @@ macro_rules! impl_from_extensions_validator {
                 value
                     .unique
                     .iter()
+                    .map(Extension::extension_type)
                     .try_for_each(<$validator as ExtensionValidator>::validate_extension_type)?;
 
                 Ok(Extensions {
@@ -914,6 +935,47 @@ mod test {
                 RequiredCapabilitiesExtension::default()
             ))
             .is_err());
+    }
+
+    #[test]
+    fn grease_extension_type_mapping() {
+        // A GREASE-valued extension must report a `Grease` extension type
+        // (consistent with `ExtensionType::from(u16)`), not `Unknown`. Otherwise
+        // GREASE-aware validation would fail to recognize it and reject peers
+        // (e.g. MLS++) that decorate leaf/key-package extensions with GREASE.
+        let grease = Extension::Unknown(0x5A5A, UnknownExtension(vec![1, 2, 3]));
+        assert_eq!(grease.extension_type(), ExtensionType::Grease(0x5A5A));
+        assert!(grease.extension_type().is_grease());
+
+        // A non-GREASE unknown value stays `Unknown`.
+        let unknown = Extension::Unknown(0xABCD, UnknownExtension(vec![]));
+        assert_eq!(unknown.extension_type(), ExtensionType::Unknown(0xABCD));
+    }
+
+    #[test]
+    fn grease_extension_must_be_declared_in_capabilities() {
+        // GREASE does NOT bypass the capability check: a GREASE extension type is
+        // "contained" only if it is advertised in the capabilities (RFC 9420:
+        // extensions in leaf_node.extensions/key_package.extensions MUST be in
+        // capabilities). The fix that makes this work is that a GREASE-valued
+        // extension now reports a `Grease(_)` type that matches the `Grease(_)`
+        // parsed into the capabilities list.
+        let advertised = crate::treesync::node::leaf_node::Capabilities::new(
+            None,
+            None,
+            Some(&[ExtensionType::Grease(0x5A5A)]),
+            None,
+            None,
+        );
+        assert!(advertised.contains_extension_type(&ExtensionType::Grease(0x5A5A)));
+        // A GREASE value that is not advertised is not contained.
+        assert!(!advertised.contains_extension_type(&ExtensionType::Grease(0xAAAA)));
+
+        // Empty capabilities contain no (non-default) extension, GREASE included.
+        let empty =
+            crate::treesync::node::leaf_node::Capabilities::new(None, None, None, None, None);
+        assert!(!empty.contains_extension_type(&ExtensionType::Grease(0x5A5A)));
+        assert!(!empty.contains_extension_type(&ExtensionType::Unknown(0xABCD)));
     }
 
     #[test]

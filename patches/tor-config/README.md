@@ -1,7 +1,7 @@
 # Shared duration configuration through Jiff
 
-Base: published tor-config 0.48.0, Arti commit
-`7c038125baef924a4bf287429c192c5af606f79c` (`crates/tor-config`).
+Base: published tor-config 0.49.0, Arti commit
+`1feb307b60d84e6e87d5477728d2465b785e2f42` (`crates/tor-config`).
 Upstream: https://gitlab.torproject.org/tpo/core/arti. Not yet submitted.
 
 Apply 0001 with `git am` from the stated base. The normalized manifest and

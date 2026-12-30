@@ -467,13 +467,12 @@ fn an_offline_home_approves_joins_for_the_vault_its_networked_home_runs() {
         let waiting = |desk: &Desk| -> Vec<String> {
             desk.membership()["awaiting_elsewhere"]
                 .as_array()
-                .map(|items| {
+                .map_or_default(|items| {
                     items
                         .iter()
                         .filter_map(|item| item["code"].as_str().map(str::to_owned))
                         .collect()
                 })
-                .unwrap_or_default()
         };
         syncing_until(&runtime, &networked, || waiting(&networked).len() == 2);
         let mut shown = waiting(&networked);
@@ -647,14 +646,14 @@ fn cancel_carried_review(desk: &Desk, bytes: &[u8]) -> serde_json::Value {
         })),
         Err(AppError::PlanChanged)
     ));
-    assert!(desk.bundles()["outbox"].as_array().unwrap().is_empty());
+    assert_eq!(desk.bundles()["outbox"].as_array().unwrap().len(), 0);
     desk.command(serde_json::json!({"kind": "cancel_approval", "plan": plan}))
         .unwrap();
     assert!(matches!(
         desk.command(serde_json::json!({"kind": "confirm_approval", "plan": plan})),
         Err(AppError::PlanChanged)
     ));
-    assert!(desk.bundles()["outbox"].as_array().unwrap().is_empty());
+    assert_eq!(desk.bundles()["outbox"].as_array().unwrap().len(), 0);
     plan
 }
 
@@ -667,14 +666,14 @@ fn unpair_carried_review(offline: &Desk, networked: &Desk, bytes: &[u8]) {
         offline.command(serde_json::json!({"kind": "approval_plan", "plan": plan})),
         Err(AppError::PlanChanged)
     ));
-    assert!(offline.bundles()["outbox"].as_array().unwrap().is_empty());
+    assert_eq!(offline.bundles()["outbox"].as_array().unwrap().len(), 0);
     networked.run(serde_json::json!({"kind": "unpair", "computer": networked.computer()}));
     pair(offline, networked);
     assert!(matches!(
         offline.command(serde_json::json!({"kind": "confirm_approval", "plan": plan})),
         Err(AppError::PlanChanged)
     ));
-    assert!(offline.bundles()["outbox"].as_array().unwrap().is_empty());
+    assert_eq!(offline.bundles()["outbox"].as_array().unwrap().len(), 0);
 }
 
 /// History created after the split is unknown to the offline owner. The
@@ -793,5 +792,5 @@ fn a_home_holding_the_authority_key_sends_nothing_across() {
     ));
     assert_eq!(owner.membership()["authority"], true);
     assert!(owner.membership().get("approvals_on").is_none());
-    assert!(owner.bundles()["outbox"].as_array().unwrap().is_empty());
+    assert_eq!(owner.bundles()["outbox"].as_array().unwrap().len(), 0);
 }

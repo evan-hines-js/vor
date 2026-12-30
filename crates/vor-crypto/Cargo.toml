@@ -27,11 +27,9 @@ snow = { workspace = true }
 ml-kem = { workspace = true }
 subtle = { workspace = true }
 chacha20poly1305 = { workspace = true }
-# The MLS ciphersuite runs AES-128-GCM inside OpenMLS and HPKE, on aes-gcm
-# 0.10 over aes 0.8; these entries turn on its key-schedule wiping there.
-mls-aes-gcm = { package = "aes-gcm", version = "0.10", default-features = false, features = ["aes", "zeroize"] }
-mls-aes = { package = "aes", version = "0.8", features = ["zeroize"] }
-mls-ghash = { package = "ghash", version = "0.5", features = ["zeroize"] }
+# The MLS ciphersuite runs AES-128-GCM inside OpenMLS and HPKE, on this same
+# crate; naming it here turns on its key-schedule wiping there.
+aes-gcm = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { workspace = true }
@@ -56,11 +54,8 @@ sha3 = "0.12"
 data-encoding = "2"
 vor-test-fixtures.workspace = true
 # The invitation QR code the app renders, checked at its error-correction level.
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 rand_chacha = "0.10"
-# The generator `openmls_rust_crypto::RustCrypto::with_rng` takes: OpenMLS
-# 0.9's RustCrypto provider is built on rand_chacha 0.3.
-openmls_chacha = { package = "rand_chacha", version = "0.3" }
 vor-sim.workspace = true
 # Enable fast Argon2 in tests — see `vor-keys` `test-utils` feature.
 vor-keys = { workspace = true, features = ["test-utils"] }

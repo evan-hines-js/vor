@@ -11,8 +11,9 @@
 
 [package]
 edition = "2021"
+rust-version = "1.89.0"
 name = "hpke-rs-rust-crypto"
-version = "0.7.0"
+version = "0.8.1"
 authors = ["Franziskus Kiefer <franziskuskiefer@gmail.com>"]
 build = false
 autolib = false
@@ -32,18 +33,23 @@ default = [
     "p384",
     "k256",
 ]
-deterministic-prng = [
-    "hpke-rs-crypto/std",
-    "rand/std",
-]
-fast-key-erasure = []
 experimental = [
     "dep:x-wing",
     "dep:ml-kem",
 ]
-k256 = ["dep:k256"]
-p256 = ["dep:p256"]
-p384 = ["dep:p384"]
+fast-key-erasure = ["dep:zeroize"]
+k256 = [
+    "dep:k256",
+    "dep:elliptic-curve",
+]
+p256 = [
+    "dep:p256",
+    "dep:elliptic-curve",
+]
+p384 = [
+    "dep:p384",
+    "dep:elliptic-curve",
+]
 std = [
     "rand/std",
     "rand_chacha/std",
@@ -84,24 +90,31 @@ path = "benches/bench_x25519.rs"
 harness = false
 
 [dependencies.aes-gcm]
-version = "0.10"
-features = ["aes"]
+version = "0.11"
+features = [
+    "aes",
+    "alloc",
+]
 default-features = false
 
 [dependencies.chacha20poly1305]
-version = "0.10"
+version = "0.11"
 features = ["alloc"]
 default-features = false
+
+[dependencies.elliptic-curve]
+version = "0.14"
+optional = true
 
 [dependencies.hkdf]
 version = "0.13"
 
 [dependencies.hpke-rs-crypto]
-version = "=0.7.0"
+version = "=0.8.1"
 default-features = false
 
 [dependencies.k256]
-version = "0.13"
+version = "0.14"
 optional = true
 features = [
     "arithmetic",
@@ -110,12 +123,12 @@ features = [
 default-features = false
 
 [dependencies.ml-kem]
-version = "0.3.0-rc.0"
+version = "0.3"
 optional = true
 default-features = false
 
 [dependencies.p256]
-version = "0.13"
+version = "0.14"
 optional = true
 features = [
     "arithmetic",
@@ -124,9 +137,12 @@ features = [
 default-features = false
 
 [dependencies.p384]
-version = "0.13"
+version = "0.14"
 optional = true
-features = ["arithmetic"]
+features = [
+    "arithmetic",
+    "ecdh",
+]
 default-features = false
 
 [dependencies.rand]
@@ -142,11 +158,6 @@ default-features = false
 version = "0.10"
 default-features = false
 
-[dependencies.rand_core_0_6]
-version = "0.6"
-default-features = false
-package = "rand_core"
-
 [dependencies.sha2]
 version = "0.11"
 default-features = false
@@ -156,16 +167,18 @@ version = "2.6.1"
 default-features = false
 
 [dependencies.x-wing]
-version = "0.1.0-rc.0"
+version = "0.1"
 optional = true
 default-features = false
 
 [dependencies.x25519-dalek]
-version = "2"
+version = "3"
 features = ["static_secrets"]
 
 [dependencies.zeroize]
-version = "1.8.2"
+version = "1.8"
+optional = true
+default-features = false
 
 [dev-dependencies.criterion]
 version = "0.8"

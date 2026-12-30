@@ -245,6 +245,6 @@ fn an_empty_roster_ends_the_goal_without_an_attempt() {
         &mut entropy,
         |_| Exchange::Completed,
     );
-    assert!(dialed.is_empty());
+    assert_eq!(dialed.len(), 0);
     assert_eq!(ended, Ended::Exhausted);
 }

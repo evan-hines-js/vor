@@ -75,8 +75,7 @@ fn current(vault: &Vault, name: &str) -> BTreeSet<RevisionId> {
         .unwrap()
         .into_iter()
         .find(|row| row.name() == name)
-        .map(|row| row.revisions())
-        .unwrap_or_default()
+        .map_or_default(|row| row.revisions())
 }
 
 fn history(vault: &Vault, name: &str) -> Vec<RevisionId> {
@@ -181,7 +180,7 @@ fn a_deletion_shows_as_a_notice_until_kept_or_erased() {
         )
         .unwrap();
     assert_eq!(notice(&world.owner, "Bank"), None);
-    assert!(history(&world.owner, "Bank").is_empty());
+    assert_eq!(history(&world.owner, "Bank").len(), 0);
     world.sync();
     let settled = generation(&world.owner);
     world.sync();
@@ -190,7 +189,7 @@ fn a_deletion_shows_as_a_notice_until_kept_or_erased() {
         settled,
         "sync brought something back"
     );
-    assert!(history(&world.owner, "Bank").is_empty());
+    assert_eq!(history(&world.owner, "Bank").len(), 0);
     assert_eq!(notice(&world.reader, "Bank"), None);
     for vault in [&world.writer, &world.reader] {
         assert_eq!(history(vault, "Bank"), written);
@@ -213,7 +212,7 @@ fn a_deletion_shows_as_a_notice_until_kept_or_erased() {
     for member in [&mut writer, &mut reader] {
         vor_test_fixtures::sync(member, &mut owner).unwrap();
     }
-    assert!(history(&owner, "Bank").is_empty());
+    assert_eq!(history(&owner, "Bank").len(), 0);
 }
 
 /// An erased version is never taken back here, however a peer sends it,
@@ -245,7 +244,7 @@ fn an_erased_version_never_returns_and_later_versions_still_arrive() {
     )
     .unwrap();
     world.sync();
-    assert!(history(&world.reader, "Bank").is_empty());
+    assert_eq!(history(&world.reader, "Bank").len(), 0);
     let restored = world
         .writer
         .write(&path("Bank"), value(9), &[written[2]].into())

@@ -65,7 +65,7 @@ index 56cd3b8..91aab97 100644
  
          if size == 0 {
 diff --git a/src/format/kdbx3.rs b/src/format/kdbx3.rs
-index 05a2f11..9161d9a 100644
+index 0e7d9c7..0e4ab59 100644
 --- a/src/format/kdbx3.rs
 +++ b/src/format/kdbx3.rs
 @@ -2,7 +2,7 @@ use crate::{
@@ -130,7 +130,7 @@ index 05a2f11..9161d9a 100644
  }
  
  /// Open, decrypt and parse a KeePass database from a source and a password
-@@ -282,8 +294,12 @@ pub(crate) fn decrypt_kdbx3(
+@@ -286,8 +298,12 @@ pub(crate) fn decrypt_kdbx3(
              break;
          }
  
@@ -144,7 +144,7 @@ index 05a2f11..9161d9a 100644
              .ok_or(DatabaseOpenError::UnexpectedEof)?;
  
          // Test block hash
-@@ -297,7 +313,7 @@ pub(crate) fn decrypt_kdbx3(
+@@ -301,7 +317,7 @@ pub(crate) fn decrypt_kdbx3(
          // Decompress block_buffer_compressed
          buf.append(&mut block_buffer_compressed.to_vec());
  
@@ -153,7 +153,7 @@ index 05a2f11..9161d9a 100644
          block_index += 1;
      }
  
-@@ -306,6 +322,28 @@ pub(crate) fn decrypt_kdbx3(
+@@ -310,6 +326,28 @@ pub(crate) fn decrypt_kdbx3(
      Ok((config, inner_decryptor, xml))
  }
  
@@ -355,7 +355,7 @@ index 2498e3a..86788ce 100644
  pub const KEEPASS_1_ID: u32 = 0xb54bfb65;
  /// Identifier for KeePass 2 pre-release format.
 diff --git a/src/format/variant_dictionary.rs b/src/format/variant_dictionary.rs
-index 9454b5d..61faaff 100644
+index b4e90e2..14042c0 100644
 --- a/src/format/variant_dictionary.rs
 +++ b/src/format/variant_dictionary.rs
 @@ -9,6 +9,7 @@ use std::{
@@ -366,7 +366,7 @@ index 9454b5d..61faaff 100644
  #[cfg(feature = "save_kdbx4")]
  use crate::format::io::WriteLengthTaggedExt;
  
-@@ -69,11 +70,15 @@ impl VariantDictionary {
+@@ -73,11 +74,15 @@ impl VariantDictionary {
              let key_length = LittleEndian::read_u32(key_length) as usize;
              pos += 4;
  
@@ -384,7 +384,7 @@ index 9454b5d..61faaff 100644
  
              let value_length = buffer
                  .get(pos..(pos + 4))
-@@ -81,17 +86,30 @@ impl VariantDictionary {
+@@ -85,17 +90,30 @@ impl VariantDictionary {
              let value_length = LittleEndian::read_u32(value_length) as usize;
              pos += 4;
  
@@ -421,7 +421,7 @@ index 9454b5d..61faaff 100644
                  STR_TYPE_ID => {
                      VariantDictionaryValue::String(String::from_utf8_lossy(value_buffer).to_string())
                  }
-@@ -344,6 +362,13 @@ pub enum VariantDictionaryError {
+@@ -348,6 +366,13 @@ pub enum VariantDictionaryError {
          value_type: u8,
      },
  
@@ -435,7 +435,7 @@ index 9454b5d..61faaff 100644
      /// A required key was missing from the VariantDictionary.
      #[error("Missing key: {}", key)]
      MissingKey {
-@@ -402,6 +427,23 @@ mod variant_dictionary_tests {
+@@ -430,6 +455,23 @@ mod variant_dictionary_tests {
          Ok(())
      }
  
@@ -460,7 +460,7 @@ index 9454b5d..61faaff 100644
      #[cfg(feature = "save_kdbx4")]
      fn variant_dictionary() {
 diff --git a/src/format/xml_db/entry.rs b/src/format/xml_db/entry.rs
-index a9a5149..9d86643 100644
+index 97b902d..7d05b9f 100644
 --- a/src/format/xml_db/entry.rs
 +++ b/src/format/xml_db/entry.rs
 @@ -128,17 +128,26 @@ impl Entry {
@@ -489,14 +489,14 @@ index a9a5149..9d86643 100644
  
 -                let historical = EntryMut::new_historical(target.database_mut(), id, Some(i));
 +                let historical = EntryMut::new_historical(target.database_mut(), entry_id, Some(i));
-                 e.xml_to_db_handle(historical, attachments, custom_icons, inner_decryptor)?;
+                 e.xml_to_db_handle(historical, attachments, custom_icons)?;
              }
          }
 diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
-index 67592c1..7cb135a 100644
+index 6da3a7f..afddc54 100644
 --- a/src/format/xml_db/mod.rs
 +++ b/src/format/xml_db/mod.rs
-@@ -322,6 +322,36 @@ mod tests {
+@@ -341,6 +341,36 @@ mod tests {
      #[derive(Serialize, Deserialize)]
      struct Test<T>(T);
  
@@ -534,16 +534,21 @@ index 67592c1..7cb135a 100644
      fn test_deserialize_uuid() {
          let uuid_str = "AAECAwQFBgcICQoLDA0ODw==";
 diff --git a/src/format/xml_db/timestamp.rs b/src/format/xml_db/timestamp.rs
-index f289ce2..27fe2f0 100644
+index 0a89e9c..56152e7 100644
 --- a/src/format/xml_db/timestamp.rs
 +++ b/src/format/xml_db/timestamp.rs
-@@ -72,11 +72,15 @@ impl<'de> Deserialize<'de> for Timestamp {
+@@ -80,16 +80,15 @@ impl<'de> Deserialize<'de> for Timestamp {
                      .decode(t)
                      .map_err(serde::de::Error::custom)?;
  
 -                // Cast the decoded base64 Vec into the array expected by i64::from_le_bytes
 -                let mut a: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
--                #[allow(clippy::indexing_slicing)] // v is guaranteed to be at least 8 bytes long
+-                if v.len() < a.len() {
+-                    return Err(serde::de::Error::custom(
+-                        "timestamp: the base64 value is shorter than 8 bytes",
+-                    ));
+-                }
+-                #[allow(clippy::indexing_slicing)] // checked above: at least 8 bytes
 -                a.copy_from_slice(&v[0..8]);
 -                let ndt = get_epoch_baseline() + chrono::Duration::seconds(i64::from_le_bytes(a));
 +                // The decoded value comes from the file: it may be shorter than eight bytes, and
@@ -558,8 +563,8 @@ index f289ce2..27fe2f0 100644
  
                  Ok(Timestamp::new_base64(ndt))
              }
-@@ -138,6 +142,18 @@ mod tests {
-         }
+@@ -175,6 +174,18 @@ mod tests {
+         assert!(Timestamp::deserialize(de).is_err());
      }
  
 +    #[test]

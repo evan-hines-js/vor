@@ -362,7 +362,7 @@ async fn rapid_admissions_keep_every_device_reachable_while_descriptors_publish(
     let restricted = launches.len() - open;
     assert_eq!(open, JOINERS, "{launches:?}");
     assert_eq!(restricted, 1, "{launches:?}");
-    assert!(!world.hosted(0).is_empty());
+    assert_ne!(world.hosted(0).len(), 0);
 }
 
 /// Right after an admission, a member's newest address for the owner is not

@@ -12,9 +12,12 @@ fn registry_purposes_are_unique_across_cryptographic_uses() {
         assert!(tags.insert(tag), "duplicate domain {tag}");
         assert!(tag.starts_with("vor.") && tag.rsplit_once(".v").is_some());
     }
-    assert!(!Statement::new(SignDomain::AccessGrant, &[b"body"])
-        .as_bytes()
-        .is_empty());
+    assert_ne!(
+        Statement::new(SignDomain::AccessGrant, &[b"body"])
+            .as_bytes()
+            .len(),
+        0
+    );
 }
 
 #[test]

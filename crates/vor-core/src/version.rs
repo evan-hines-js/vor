@@ -507,7 +507,7 @@ mod tests {
         named.encode(&mut encoded);
         let mut bytes = &encoded[..];
         assert_eq!(Parents::decode(&mut bytes), Ok(named));
-        assert!(bytes.is_empty());
+        assert_eq!(bytes.len(), 0);
         let mut swapped = encoded.clone();
         let (a, b) = (2..2 + PARENT_BYTES, 2 + PARENT_BYTES..2 + 2 * PARENT_BYTES);
         let (low, high) = (swapped[a.clone()].to_vec(), swapped[b.clone()].to_vec());

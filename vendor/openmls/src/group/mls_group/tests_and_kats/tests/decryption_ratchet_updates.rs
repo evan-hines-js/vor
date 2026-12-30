@@ -109,6 +109,8 @@ fn forge_private_message(
                     generation,
                     &SenderRatchetConfiguration::default(),
                 )
+                .unwrap()
+                .available()
                 .unwrap();
             let mut serialized_content = Vec::new();
             content

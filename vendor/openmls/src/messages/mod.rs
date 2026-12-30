@@ -6,6 +6,7 @@
 use hash_ref::HashReference;
 use openmls_traits::{
     crypto::OpenMlsCrypto,
+    storage::StorageProvider,
     types::{Ciphersuite, HpkeCiphertext, HpkeKeyPair},
 };
 use serde::{Deserialize, Serialize};
@@ -19,8 +20,9 @@ use crate::{
     credentials::CredentialWithKey,
     error::LibraryError,
     framing::SenderContext,
-    group::{errors::ValidationError, LeafNodeLifetimePolicy},
+    group::{errors::ValidationError, LeafNodeLifetimePolicy, WelcomeError, WelcomeKeyMaterial},
     schedule::{psk::PreSharedKeyId, JoinerSecret},
+    storage::OpenMlsProvider,
     treesync::{
         node::{
             encryption_keys::{EncryptionKey, EncryptionKeyPair, EncryptionPrivateKey},
@@ -119,6 +121,40 @@ impl Welcome {
     #[cfg(test)]
     pub fn set_encrypted_group_info(&mut self, encrypted_group_info: Vec<u8>) {
         self.encrypted_group_info = encrypted_group_info.into();
+    }
+
+    /// Resolve the own key material from the welcome's encrypted group secrets.
+    ///
+    /// Read-only: nothing is deleted or consumed, in contrast to
+    /// [`crate::group::ProcessedWelcome::new_from_welcome`]. Returns `None` if no secret addresses
+    /// this client (not found in the provider's storage).
+    #[openmls_traits::maybe_async]
+    pub async fn resolve_own_key_material<Provider: OpenMlsProvider>(
+        &self,
+        provider: &Provider,
+    ) -> Result<Option<WelcomeKeyMaterial>, WelcomeError<Provider::StorageError>> {
+        for egs in &self.secrets {
+            let hash_ref = egs.new_member();
+
+            if let Some(bundle) = provider
+                .storage()
+                .key_package(&hash_ref)
+                .await
+                .map_err(WelcomeError::StorageError)?
+            {
+                return Ok(Some(WelcomeKeyMaterial::with_key_package_bundle(bundle)));
+            }
+
+            #[cfg(feature = "virtual-clients-draft")]
+            if let Some(material) =
+                crate::group::resolve_vc_welcome_material(provider, self.ciphersuite(), &hash_ref)
+                    .await?
+            {
+                return Ok(Some(WelcomeKeyMaterial::with_vc_welcome_material(material)));
+            }
+        }
+
+        Ok(None)
     }
 }
 
@@ -219,6 +255,13 @@ pub(crate) struct CommitIn {
 }
 
 impl CommitIn {
+    /// Returns the proposals covered by this commit. The commit has not been
+    /// validated at this point.
+    #[cfg(feature = "extensions-draft")]
+    pub(crate) fn unverified_proposals(&self) -> &[ProposalOrRefIn] {
+        &self.proposals
+    }
+
     pub(crate) fn unverified_credential(&self) -> Option<CredentialWithKey> {
         self.path.as_ref().map(|p| {
             let credential = p.leaf_node().credential().clone();
@@ -237,13 +280,12 @@ impl CommitIn {
         crypto: &impl OpenMlsCrypto,
         sender_context: SenderContext,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<Commit, ValidationError> {
         let proposals = self
             .proposals
             .into_iter()
-            .map(|p| p.validate(crypto, ciphersuite, protocol_version, clock, lifetimes))
+            .map(|p| p.validate(crypto, ciphersuite, protocol_version, lifetime_policy))
             .collect::<Result<Vec<_>, _>>()?;
 
         let path = if let Some(path) = self.path {
@@ -336,11 +378,11 @@ pub struct ConfirmationTag(pub(crate) Mac);
 
 /// PathSecret
 ///
-/// > 11.2.2. Welcoming New Members
+/// > RFC 9420 12.4.3.1. Joining via Welcome Message
 ///
 /// ```text
 /// struct {
-///   opaque path_secret<1..255>;
+///   opaque path_secret<V>;
 /// } PathSecret;
 /// ```
 #[derive(

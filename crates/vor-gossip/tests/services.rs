@@ -990,7 +990,7 @@ async fn a_join_relaunches_nothing() {
 async fn a_device_alone_in_its_vault_hosts_no_member_address() {
     let world = World::new(1);
     let set = world.serve(0).await;
-    assert!(world.network.hosted_by(0).is_empty());
+    assert_eq!(world.network.hosted_by(0).len(), 0);
     assert_eq!(set.status(), ServiceStatus::Alone);
 }
 

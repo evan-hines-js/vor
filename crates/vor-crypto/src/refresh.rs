@@ -26,6 +26,7 @@ impl RefreshBatch {
         &self.commit
     }
 
+    #[must_use]
     pub fn decisions(&self) -> &[Result<(), RefreshRefusal>] {
         &self.decisions
     }
@@ -129,10 +130,11 @@ impl GroupSession {
             return Ok(Err(RefreshRefusal::Invalid));
         };
         let provider = &self.identity.provider;
+        let lifetimes = provider.lifetimes()?;
         let group = &mut self.group;
         let Ok(processed) = catch_openmls_panic("process refresh", || {
             group
-                .process_message(provider, protocol)
+                .process_message_with_lifetime_policy(provider, protocol, lifetimes)
                 .map_err(|e| CryptoError::OpenMls(format!("process refresh: {e:?}")))
         }) else {
             return Ok(Err(RefreshRefusal::Invalid));
@@ -186,15 +188,15 @@ impl crate::Committer<&mut GroupSession> {
             let bundle = staged
                 .group
                 .commit_builder()
+                .leaf_node_lifetime_policy(staged.identity.provider.lifetimes()?)
                 .force_self_update(true)
                 .load_psks(staged.identity.provider.storage())
                 .map_err(|e| CryptoError::OpenMls(format!("load commit PSKs: {e:?}")))?
-                .build_with_clock(
+                .build(
                     staged.identity.provider.rand(),
                     staged.identity.provider.crypto(),
                     &staged.identity.signature_keys,
                     |_| true,
-                    staged.identity.provider.clock(),
                 )
                 .map_err(|e| CryptoError::OpenMls(format!("build refresh: {e:?}")))?
                 .stage_commit(&staged.identity.provider)

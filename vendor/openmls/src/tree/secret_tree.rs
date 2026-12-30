@@ -72,6 +72,27 @@ impl From<&PublicMessage> for SecretType {
     }
 }
 
+/// Outcome of looking up a decryption secret in the [`SecretTree`].
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) enum DecryptionSecret {
+    Available(RatchetKeyMaterial),
+    /// The generation belongs to a message we created and confirmed earlier, so
+    /// its secret was deleted.
+    #[cfg(feature = "virtual-clients-draft")]
+    OwnMessageConfirmed,
+}
+
+#[cfg(any(feature = "test-utils", test))]
+impl DecryptionSecret {
+    pub(crate) fn available(self) -> Option<RatchetKeyMaterial> {
+        match self {
+            Self::Available(ratchet_key_material) => Some(ratchet_key_material),
+            #[cfg(feature = "virtual-clients-draft")]
+            Self::OwnMessageConfirmed => None,
+        }
+    }
+}
+
 /// A sender ratchet change computed by [`SecretTree::prepare_decryption`],
 /// not yet applied to the tree.
 pub(crate) struct PendingRatchetUpdate {
@@ -205,6 +226,11 @@ impl SecretTree {
         );
 
         secret_tree
+    }
+
+    /// The leaf index this tree was built for.
+    pub(crate) fn own_index(&self) -> LeafNodeIndex {
+        self.own_index
     }
 
     /// Get current generation for a specific SenderRatchet
@@ -359,8 +385,9 @@ impl SecretTree {
         self.set_node(index.into(), None)
     }
 
-    /// Returns the RatchetSecrets for a given index and generation without
-    /// changing the sender's ratchet, together with the change that
+    /// Returns the [`DecryptionSecret`] for a given index and generation
+    /// without changing the sender's ratchet. If the secret is
+    /// [`DecryptionSecret::Available`], also returns the change that
     /// [`Self::apply_decryption_update`] applies to mark the generation as
     /// used. Until then, the generation can be requested again.
     ///
@@ -376,7 +403,7 @@ impl SecretTree {
         secret_type: SecretType,
         generation: u32,
         configuration: &SenderRatchetConfiguration,
-    ) -> Result<(RatchetKeyMaterial, PendingRatchetUpdate), SecretTreeError> {
+    ) -> Result<(DecryptionSecret, Option<PendingRatchetUpdate>), SecretTreeError> {
         log::debug!(
             "Generating {secret_type:?} decryption secret for {index:?} in generation {generation} with {ciphersuite}",
         );
@@ -389,7 +416,7 @@ impl SecretTree {
             log::trace!("   initialize sender ratchets");
             self.initialize_sender_ratchets(ciphersuite, crypto, index)?;
         }
-        let (ratchet_key_material, peeked) = match self.ratchet_mut(index, secret_type)? {
+        let (decryption_secret, peeked) = match self.ratchet_mut(index, secret_type)? {
             SenderRatchet::EncryptionRatchet(_) => {
                 log::error!("This is the wrong ratchet type.");
                 return Err(SecretTreeError::RatchetTypeError);
@@ -399,27 +426,27 @@ impl SecretTree {
                 let (ratchet_key_material, peeked) =
                     dec_ratchet.peek(ciphersuite, crypto, generation, configuration)?;
                 (
-                    ratchet_key_material,
-                    PeekedRatchetGeneration::Decryption(peeked),
+                    DecryptionSecret::Available(ratchet_key_material),
+                    Some(PeekedRatchetGeneration::Decryption(peeked)),
                 )
             }
             #[cfg(feature = "virtual-clients-draft")]
             SenderRatchet::DualUse(dual_ratchet) => {
                 log::trace!("   getting secret for decryption (own dual-use ratchet)");
-                let (ratchet_key_material, peeked) =
+                let (decryption_secret, peeked) =
                     dual_ratchet.peek(ciphersuite, crypto, generation, configuration)?;
                 (
-                    ratchet_key_material,
-                    PeekedRatchetGeneration::DualUse(peeked),
+                    decryption_secret,
+                    peeked.map(PeekedRatchetGeneration::DualUse),
                 )
             }
         };
-        let update = PendingRatchetUpdate {
+        let update = peeked.map(|peeked| PendingRatchetUpdate {
             index,
             secret_type,
             peeked: Box::new(peeked),
-        };
-        Ok((ratchet_key_material, update))
+        });
+        Ok((decryption_secret, update))
     }
 
     /// Marks the generation in `update` as used in the sender's ratchet.
@@ -442,8 +469,8 @@ impl SecretTree {
         }
     }
 
-    /// Return RatchetSecrets for a given index and generation and mark the
-    /// generation as used.
+    /// Return the [`DecryptionSecret`] for a given index and generation and
+    /// mark the generation as used.
     /// Returns an error if index or generation are out of bound.
     #[cfg(any(feature = "test-utils", test))]
     pub(crate) fn secret_for_decryption(
@@ -454,8 +481,8 @@ impl SecretTree {
         secret_type: SecretType,
         generation: u32,
         configuration: &SenderRatchetConfiguration,
-    ) -> Result<RatchetKeyMaterial, SecretTreeError> {
-        let (ratchet_key_material, update) = self.prepare_decryption(
+    ) -> Result<DecryptionSecret, SecretTreeError> {
+        let (decryption_secret, update) = self.prepare_decryption(
             ciphersuite,
             crypto,
             index,
@@ -463,8 +490,10 @@ impl SecretTree {
             generation,
             configuration,
         )?;
-        self.apply_decryption_update(update, configuration)?;
-        Ok(ratchet_key_material)
+        if let Some(update) = update {
+            self.apply_decryption_update(update, configuration)?;
+        }
+        Ok(decryption_secret)
     }
 
     /// Return the next RatchetSecrets that should be used for encryption and

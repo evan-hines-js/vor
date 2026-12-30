@@ -215,9 +215,7 @@ mod tests {
         let drives = mount_points(root.path()).unwrap();
         assert!(drives.iter().all(|drive| drive.name() != "Macintosh HD"));
         assert!(drives.iter().all(|drive| drive.name() != "file"));
-        assert!(mount_points(&root.path().join("missing"))
-            .unwrap()
-            .is_empty());
+        assert_eq!(mount_points(&root.path().join("missing")).unwrap().len(), 0);
     }
 
     /// A read-only volume, such as a mounted disk image, can't hold a vault,

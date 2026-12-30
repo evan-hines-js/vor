@@ -71,8 +71,7 @@ pub(crate) fn keys(home: &Home) -> HomeKeys {
 pub(crate) fn pairings(home: &Home) -> Result<Pairings, AppError> {
     Ok(home
         .setting::<StoredPairings>()?
-        .map(|stored| stored.0)
-        .unwrap_or_default())
+        .map_or_default(|stored| stored.0))
 }
 
 /// Keep `pairings` in the home's record.

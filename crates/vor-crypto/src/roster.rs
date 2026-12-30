@@ -152,20 +152,18 @@ impl Roster {
             .find(|member| member.device == device)
             .map(|member| &member.permission)
     }
-    #[must_use]
+
     pub fn members(&self) -> impl ExactSizeIterator<Item = (LeafIndex, DeviceKey)> + '_ {
         self.members
             .iter()
             .map(|(leaf, member)| (*leaf, member.device))
     }
     /// Every current member's device, in leaf order.
-    #[must_use]
     pub fn devices(&self) -> impl ExactSizeIterator<Item = DeviceKey> + '_ {
         self.members.values().map(|member| member.device)
     }
     /// Every current member's device with the transport keys its
     /// credential carries.
-    #[must_use]
     pub fn transport_keys(
         &self,
     ) -> impl ExactSizeIterator<Item = (DeviceKey, &TransportKeys)> + '_ {

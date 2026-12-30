@@ -1650,7 +1650,7 @@ mod tests {
             ),
             Err(NativeFault::Cleared)
         );
-        assert!(desk.native().asked().is_empty());
+        assert_eq!(desk.native().asked().len(), 0);
         assert!(desk.native().read().is_empty());
         // A fresh view works, while any number of subsequent clears cannot
         // make a token from the old view valid again.

@@ -306,7 +306,7 @@ fn an_erased_entry_stays_erased_here_and_later_versions_still_arrive() {
     drop(store);
     let mut store = EntryStore::open(&path, group(GROUP), test_master_key()).unwrap();
     assert!(kept(&store, "k").is_empty());
-    assert!(store.current_rows().unwrap().is_empty());
+    assert_eq!(store.current_rows().unwrap().len(), 0);
     for entry in [&first, &deleted] {
         assert!(settled(&store, entry.revision()));
         assert_eq!(merge(&mut store, entry), Merged::Pruned);

@@ -7,11 +7,10 @@ categories = ["parser-implementations", "security"]
 edition = "2018"
 rust-version = "1.89"
 
-homepage = "https://github.com/sseemayer/keepass-rs"
 repository = "https://github.com/sseemayer/keepass-rs"
 documentation = "https://docs.rs/keepass"
 
-version = "0.17.0"
+version = "0.18.14"
 authors = ["Stefan Seemayer <stefan@seemayer.de>"]
 license = "MIT"
 
@@ -27,7 +26,7 @@ include = [
 utilities = ["anyhow", "clap", "rpassword", "serialization", "totp"]
 serialization = ["serde_json", "jiff/serde"]
 totp = ["totp-lite", "url", "base32"]
-save_kdbx4 = []
+save_kdbx4 = ["getrandom"]
 challenge_response = ["sha1", "dep:challenge_response"]
 _merge = []
 
@@ -56,7 +55,7 @@ byteorder = "1"
 flate2 = "1"
 base64 = "0.23"
 serde = { version = "1",  features = ["derive"] }
-quick-xml = { version = "0.42", features = ["serialize"] }
+quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 hex-literal = "1"
 secrecy = "0.10.3"
 jiff = { version = "0.2.43", default-features = false, features = ["std", "serde"] }
@@ -66,7 +65,6 @@ argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 sha1 = { version = "0.11", optional = true }
 sha2 = "0.11"
 aes = "0.9"
-block-modes = "0.9"
 hmac = "0.13"
 salsa20 = "0.11"
 chacha20 = "0.10"
@@ -76,11 +74,11 @@ cbc = "0.2"
 
 challenge_response = { version = "0.5", optional = true, default-features = false, features = ["nusb"] }
 
-uuid = { version = "1.18.1", features = ["v4", "serde"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 hex = { version = "0.4" }
 hybrid-array = "0.4"
-getrandom = { version = "0.4", features = ["std"] }
+getrandom = { version = "0.4", features = ["std"], optional = true }
 zeroize = { version = "1", features = ["zeroize_derive"] }
 
 # dependencies for command-line utilities
@@ -114,7 +112,7 @@ js-sys = "0.3"
 # For wasm32-unknown-unknown, use the JS backend of getrandom. This mirrors the
 # configuration used in the database crate and ensures that random bytes work
 # correctly in WebAssembly environments.
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }
 uuid = { version = "1.18.1", features = ["js"] }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]

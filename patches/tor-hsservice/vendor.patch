@@ -1,6 +1,67 @@
+diff --git a/crates/tor-hsservice/Cargo.toml b/crates/tor-hsservice/Cargo.toml
+index f635310..37c195b 100644
+--- a/crates/tor-hsservice/Cargo.toml
++++ b/crates/tor-hsservice/Cargo.toml
+@@ -164,9 +164,6 @@ version = "2.1.1"
+ [dependencies.hex]
+ version = "0.4"
+ 
+-[dependencies.humantime]
+-version = "2"
+-
+ [dependencies.itertools]
+ version = "0.15.0"
+ 
+@@ -250,7 +247,7 @@ version = "0.49.0"
+ 
+ [dependencies.tor-dirclient]
+ version = "0.49.0"
+-features = ["hs-service"]
++features = ["hs-service", "hs-client"]
+ default-features = false
+ 
+ [dependencies.tor-error]
+@@ -375,3 +372,8 @@ version = "0.2.6"
+ 
+ [dev-dependencies.walkdir]
+ version = "2"
++
++[dev-dependencies.jiff]
++version = "0.2.43"
++default-features = false
++features = ["std"]
+diff --git a/crates/tor-hsservice/Cargo.toml.orig b/crates/tor-hsservice/Cargo.toml.orig
+index 391e0fa..d49b428 100644
+--- a/crates/tor-hsservice/Cargo.toml.orig
++++ b/crates/tor-hsservice/Cargo.toml.orig
+@@ -100,7 +100,6 @@ fs-mistrust = { path = "../fs-mistrust", version = "0.16.1", features = ["serde"
+ futures = "0.3.34"
+ growable-bloom-filter = "2.1.1"
+ hex = "0.4"
+-humantime = "2"
+ itertools = "0.15.0"
+ k12 = "0.5.1"
+ metrics = { version = "0.24.6", optional = true }
+@@ -124,7 +123,7 @@ tor-checkable = { version = "0.49.0", path = "../tor-checkable", optional = true
+ tor-circmgr = { version = "0.49.0", path = "../tor-circmgr", features = ["hs-service", "send-control-msg"] }
+ tor-config = { version = "0.49.0", path = "../tor-config" }
+ tor-config-path = { version = "0.49.0", path = "../tor-config-path" }
+-tor-dirclient = { path = "../tor-dirclient", version = "0.49.0", default-features = false, features = ["hs-service"] }
++tor-dirclient = { path = "../tor-dirclient", version = "0.49.0", default-features = false, features = ["hs-service", "hs-client"] }
+ tor-error = { version = "0.49.0", path = "../tor-error" }
+ tor-hscrypto = { version = "0.49.0", path = "../tor-hscrypto", features = ["ope"] }
+ tor-keymgr = { version = "0.49.0", path = "../tor-keymgr", features = ["keymgr"] }
+@@ -147,6 +146,7 @@ void = "1"
+ web-time-compat = { version = "0.3.0", path = "../web-time-compat" }
+ 
+ [dev-dependencies]
++jiff = { version = "0.2.43", default-features = false, features = ["std"] }
+ libc = { version = "0.2", default-features = false }
+ rmp-serde = "1"
+ serde_json = "1.0.154"
 diff --git a/crates/tor-hsservice/LICENSE-APACHE b/crates/tor-hsservice/LICENSE-APACHE
 new file mode 100644
-index 0000000000000000000000000000000000000000..d645695673349e3947e8e5ae42332d0ac3164cd7
+index 0000000..d645695
 --- /dev/null
 +++ b/crates/tor-hsservice/LICENSE-APACHE
 @@ -0,0 +1,202 @@
@@ -208,7 +269,7 @@ index 0000000000000000000000000000000000000000..d645695673349e3947e8e5ae42332d0a
 +   limitations under the License.
 diff --git a/crates/tor-hsservice/LICENSE-MIT b/crates/tor-hsservice/LICENSE-MIT
 new file mode 100644
-index 0000000000000000000000000000000000000000..46f0bc9287a5da523702aaf1265f16422e7c9d65
+index 0000000..46f0bc9
 --- /dev/null
 +++ b/crates/tor-hsservice/LICENSE-MIT
 @@ -0,0 +1,19 @@
@@ -231,62 +292,3 @@ index 0000000000000000000000000000000000000000..46f0bc9287a5da523702aaf1265f1642
 +LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 +OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 +SOFTWARE.
-diff --git a/crates/tor-hsservice/Cargo.toml b/crates/tor-hsservice/Cargo.toml
---- a/crates/tor-hsservice/Cargo.toml
-+++ b/crates/tor-hsservice/Cargo.toml
-@@ -164,9 +164,6 @@
- [dependencies.hex]
- version = "0.4"
-
--[dependencies.humantime]
--version = "2"
--
- [dependencies.itertools]
- version = "0.15.0"
-
-@@ -250,7 +247,7 @@
-
- [dependencies.tor-dirclient]
- version = "0.48.0"
--features = ["hs-service"]
-+features = ["hs-service", "hs-client"]
- default-features = false
-
- [dependencies.tor-error]
-@@ -375,3 +372,8 @@
-
- [dev-dependencies.walkdir]
- version = "2"
-+
-+[dev-dependencies.jiff]
-+version = "0.2.43"
-+default-features = false
-+features = ["std"]
-diff --git a/crates/tor-hsservice/Cargo.toml.orig b/crates/tor-hsservice/Cargo.toml.orig
---- a/crates/tor-hsservice/Cargo.toml.orig
-+++ b/crates/tor-hsservice/Cargo.toml.orig
-@@ -100,7 +100,6 @@
- futures = "0.3.34"
- growable-bloom-filter = "2.1.1"
- hex = "0.4"
--humantime = "2"
- itertools = "0.15.0"
- k12 = "0.5.1"
- metrics = { version = "0.24.6", optional = true }
-@@ -124,7 +123,7 @@
- tor-circmgr = { version = "0.48.0", path = "../tor-circmgr", features = ["hs-service", "send-control-msg"] }
- tor-config = { version = "0.48.0", path = "../tor-config" }
- tor-config-path = { version = "0.48.0", path = "../tor-config-path" }
--tor-dirclient = { path = "../tor-dirclient", version = "0.48.0", default-features = false, features = ["hs-service"] }
-+tor-dirclient = { path = "../tor-dirclient", version = "0.48.0", default-features = false, features = ["hs-service", "hs-client"] }
- tor-error = { version = "0.48.0", path = "../tor-error" }
- tor-hscrypto = { version = "0.48.0", path = "../tor-hscrypto", features = ["ope"] }
- tor-keymgr = { version = "0.48.0", path = "../tor-keymgr", features = ["keymgr"] }
-@@ -147,6 +146,7 @@
- web-time-compat = { version = "0.3.0", path = "../web-time-compat" }
-
- [dev-dependencies]
-+jiff = { version = "0.2.43", default-features = false, features = ["std"] }
- libc = { version = "0.2", default-features = false }
- rmp-serde = "1"
- serde_json = "1.0.154"

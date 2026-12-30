@@ -10,6 +10,18 @@ use crate::{
     prelude::ExtensionValidator,
 };
 
+/// The initial capacity of the HashSet used to aggregate which extension types are in use.
+/// We pre-allocate using with_capacity to avoid heap re-allocations. We could just use the number
+/// of extensions in the list, but that is a user-provided number, so the user could make us
+/// allocate a lot of memory. Therefore, we make this a fixed number.
+///
+/// On the number choice:
+/// - Most applications are unlikely to use many extension types in a single list (>10 or so)
+/// - The entries are small (2 bytes each), so overestimating is not very expensive.
+///   However, the allocation size doubles at 29 from ~100B to ~200B, and 28 extension types should
+///   be enough anyway.
+const EXTENSION_TYPE_SET_INITIAL_CAP: usize = 28;
+
 /// An [`Extension`] decoded in the context of `T`, i.e. its extension type
 /// was checked with `T::validate_extension_type` during deserialization.
 /// Only used as an intermediate when deserializing [`Extensions<T>`].
@@ -19,10 +31,12 @@ use crate::{
 pub struct ExtensionIn<T>(Extension, PhantomData<T>);
 
 impl<T: ExtensionValidator> ExtensionIn<T> {
+    /// Extracts the Extension
     pub fn into_extension(self) -> Extension {
         self.0
     }
 
+    /// Returns the [`ExtensionType`] of the extension
     pub fn extension_type(&self) -> ExtensionType {
         self.0.extension_type()
     }
@@ -35,7 +49,7 @@ where
     type Error = InvalidExtensionError;
 
     fn try_from(candidate: Vec<ExtensionIn<T>>) -> Result<Self, Self::Error> {
-        let mut seen = HashSet::with_capacity(candidate.len());
+        let mut seen = HashSet::with_capacity(EXTENSION_TYPE_SET_INITIAL_CAP);
         for extension in candidate.iter() {
             if !seen.insert(extension.extension_type()) {
                 return Err(InvalidExtensionError::Duplicate);
@@ -58,7 +72,7 @@ impl<T: ExtensionValidator> Size for ExtensionIn<T> {
     }
 }
 
-impl<T: ExtensionValidator> Deserialize for ExtensionIn<T> {
+impl<T: ExtensionValidator<Error: ToString>> Deserialize for ExtensionIn<T> {
     fn tls_deserialize<R: Read>(bytes: &mut R) -> Result<Self, tls_codec::Error>
     where
         Self: Sized,
@@ -68,9 +82,8 @@ impl<T: ExtensionValidator> Deserialize for ExtensionIn<T> {
         let extension_data = VLBytes::tls_deserialize(bytes)?;
 
         // Ensure the extension type is valid in this context
-        #[allow(deprecated)]
-        T::really_validate_extension_type(extension_type)
-            .map_err(|e| tls_codec::Error::DecodingError(T::error_to_string(e)))?;
+        T::validate_extension_type(extension_type)
+            .map_err(|e| tls_codec::Error::DecodingError(e.to_string()))?;
 
         // Now deserialize the extension itself from the extension data.
         let extension_data = extension_data.as_slice();

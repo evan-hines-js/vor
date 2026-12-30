@@ -1,11 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index fc9f5e3..086b848 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -12,6 +12,22 @@
- 
- pub fn version() -> &'static str {
+@@ -14,6 +14,22 @@ pub fn version() -> &'static str {
      env!("CARGO_PKG_VERSION")
-+}
-+
+ }
+ 
 +/// Where the library looks for dynamically loaded engines and providers.
 +/// Fixed, so the build directory never ends up in the library: libcrypto
 +/// embeds these paths, and `OpenSSL_version` returns them.
@@ -20,10 +20,12 @@
 +    ["-ffile-prefix-map=", "-fdebug-prefix-map=", "-fmacro-prefix-map="]
 +        .iter()
 +        .any(|prefix| arg.starts_with(prefix))
- }
- 
++}
++
  pub struct Build {
-@@ -451,6 +467,10 @@
+     out_dir: Option<PathBuf>,
+     target: Option<String>,
+@@ -465,6 +481,10 @@ impl Build {
              // `CROSS_COMPILE` environment variable. So to avoid double
              // prefix, we unset `CROSS_COMPILE` for `./Configure`.
              configure.env_remove("CROSS_COMPILE");
@@ -34,7 +36,7 @@
  
              let ar = cc.get_archiver();
              configure.env("AR", ar.get_program());
-@@ -509,6 +529,10 @@
+@@ -523,6 +543,10 @@ impl Build {
                      continue;
                  }
  
@@ -45,7 +47,7 @@
                  configure.arg(arg);
              }
  
-@@ -656,7 +680,11 @@
+@@ -673,7 +697,11 @@ impl Build {
              self.run_command(depend, "building OpenSSL dependencies")?;
  
              let mut build = self.cmd_make()?;
@@ -58,16 +60,12 @@
              if !cfg!(windows) {
                  if let Some(s) = env::var_os("CARGO_MAKEFLAGS") {
                      build.env("MAKEFLAGS", s);
-@@ -672,7 +700,11 @@
-             self.run_command(build, "building OpenSSL")?;
- 
-             let mut install = self.cmd_make()?;
--            install.arg("install_dev").current_dir(&inner_dir);
-+            install
-+                .arg("install_dev")
+@@ -692,6 +720,8 @@ impl Build {
+             install
+                 .arg("install_dev")
+                 .arg(format!("DESTDIR={destdir}"))
 +                .arg(format!("ENGINESDIR={ENGINES_DIR}"))
 +                .arg(format!("MODULESDIR={MODULES_DIR}"))
-+                .current_dir(&inner_dir);
+                 .current_dir(&inner_dir);
              self.run_command(install, "installing OpenSSL")?;
          }
- 

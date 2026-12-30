@@ -599,53 +599,6 @@ impl Objects {
     }
 }
 
-#[cfg(test)]
-mod object_tests {
-    use super::*;
-
-    fn object(id: u8, facts: u8) -> ObjectRef {
-        ObjectRef::new([id; 32], ObjectFacts([facts; OBJECT_FACTS_BYTES]))
-    }
-
-    #[test]
-    fn one_identifier_named_twice_does_not_decode() {
-        let mut bytes = Vec::new();
-        Objects::new([object(1, 1), object(2, 2)])
-            .unwrap()
-            .encode(&mut bytes);
-        assert_eq!(
-            Objects::decode(&mut bytes.as_slice()).unwrap().0.len(),
-            2,
-            "two files decode"
-        );
-        let second = 2 + OBJECT_BYTES;
-        bytes[second..second + 32].copy_from_slice(&[1; 32]);
-        assert_eq!(
-            Objects::decode(&mut bytes.as_slice()),
-            Err(VaultError::InvalidEncoding),
-            "one file under two sets of facts"
-        );
-        bytes[second + 32..second + OBJECT_BYTES].copy_from_slice(&[1; OBJECT_FACTS_BYTES]);
-        assert_eq!(
-            Objects::decode(&mut bytes.as_slice()),
-            Err(VaultError::InvalidEncoding),
-            "one file named twice"
-        );
-    }
-
-    #[test]
-    fn one_identifier_with_two_sets_of_facts_is_refused() {
-        assert_eq!(
-            Objects::new([object(1, 1), object(1, 1)]).unwrap().0.len(),
-            1
-        );
-        assert_eq!(
-            Objects::new([object(1, 1), object(1, 2)]),
-            Err(VaultError::ConflictingObjects)
-        );
-    }
-}
-
 /// What a version seals: its name, when its author saved it, and what it
 /// holds. Only a reader opens it.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -1524,5 +1477,52 @@ impl<'a> History<'a> {
     #[must_use]
     pub fn versions(&self) -> &[HistoryVersion<'a>] {
         &self.versions
+    }
+}
+
+#[cfg(test)]
+mod object_tests {
+    use super::*;
+
+    fn object(id: u8, facts: u8) -> ObjectRef {
+        ObjectRef::new([id; 32], ObjectFacts([facts; OBJECT_FACTS_BYTES]))
+    }
+
+    #[test]
+    fn one_identifier_named_twice_does_not_decode() {
+        let mut bytes = Vec::new();
+        Objects::new([object(1, 1), object(2, 2)])
+            .unwrap()
+            .encode(&mut bytes);
+        assert_eq!(
+            Objects::decode(&mut bytes.as_slice()).unwrap().0.len(),
+            2,
+            "two files decode"
+        );
+        let second = 2 + OBJECT_BYTES;
+        bytes[second..second + 32].copy_from_slice(&[1; 32]);
+        assert_eq!(
+            Objects::decode(&mut bytes.as_slice()),
+            Err(VaultError::InvalidEncoding),
+            "one file under two sets of facts"
+        );
+        bytes[second + 32..second + OBJECT_BYTES].copy_from_slice(&[1; OBJECT_FACTS_BYTES]);
+        assert_eq!(
+            Objects::decode(&mut bytes.as_slice()),
+            Err(VaultError::InvalidEncoding),
+            "one file named twice"
+        );
+    }
+
+    #[test]
+    fn one_identifier_with_two_sets_of_facts_is_refused() {
+        assert_eq!(
+            Objects::new([object(1, 1), object(1, 1)]).unwrap().0.len(),
+            1
+        );
+        assert_eq!(
+            Objects::new([object(1, 1), object(1, 2)]),
+            Err(VaultError::ConflictingObjects)
+        );
     }
 }
