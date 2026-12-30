@@ -465,7 +465,7 @@ fn hibernation_on() -> Option<bool> {
     let mut capabilities = SYSTEM_POWER_CAPABILITIES::default();
     // SAFETY: `capabilities` is a writable SYSTEM_POWER_CAPABILITIES.
     let read = unsafe { GetPwrCapabilities(&raw mut capabilities) };
-    read.then_some(capabilities.HiberFilePresent)
+    (read != 0).then_some(capabilities.HiberFilePresent != 0)
 }
 
 #[cfg(test)]

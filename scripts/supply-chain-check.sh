@@ -21,7 +21,7 @@ if [ "${1:-}" = advisories ]; then
     step "cargo deny: advisories"
     cargo deny --locked check advisories
     step "cargo deny: the fuzz harness's advisories"
-    cargo deny --locked --manifest-path fuzz/Cargo.toml check --config deny.toml advisories
+    cargo deny --config deny.toml --locked --manifest-path fuzz/Cargo.toml check advisories
     step "npm: advisories"
     npm audit --include=dev
     exit 0
@@ -36,9 +36,9 @@ fi
 
 step "cargo deny: the fuzz harness's own lockfile, under the same policy"
 if [ "$offline" = 1 ]; then
-    cargo deny --locked --manifest-path fuzz/Cargo.toml check --config deny.toml --disable-fetch
+    cargo deny --config deny.toml --locked --manifest-path fuzz/Cargo.toml check --disable-fetch
 else
-    cargo deny --locked --manifest-path fuzz/Cargo.toml check --config deny.toml
+    cargo deny --config deny.toml --locked --manifest-path fuzz/Cargo.toml check
 fi
 
 step "fuzz lockfile: every shared package at the version the application ships"

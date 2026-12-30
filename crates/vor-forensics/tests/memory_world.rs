@@ -985,16 +985,13 @@ impl Memory {
                 "entry",
                 &json!({"kind": "entry", "vault": {"shared": 0}, "revision": revision}),
             )?;
-            let secret: Vec<Value> = opened["fields"]
-                .as_array()
-                .map(|fields| {
-                    fields
-                        .iter()
-                        .filter(|field| field["secret"] == true)
-                        .map(|field| field["name"].clone())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let secret: Vec<Value> = opened["fields"].as_array().map_or_default(|fields| {
+                fields
+                    .iter()
+                    .filter(|field| field["secret"] == true)
+                    .map(|field| field["name"].clone())
+                    .collect()
+            });
             for field in secret {
                 self.expect(
                     "reveal",
@@ -1139,16 +1136,13 @@ impl Memory {
             "history",
             &json!({"kind": "history", "vault": {"shared": 0}, "key": key}),
         )?;
-        let old: Vec<Value> = history["versions"]
-            .as_array()
-            .map(|versions| {
-                versions
-                    .iter()
-                    .filter(|version| version["current"] == false)
-                    .map(|version| version["revision"].clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let old: Vec<Value> = history["versions"].as_array().map_or_default(|versions| {
+            versions
+                .iter()
+                .filter(|version| version["current"] == false)
+                .map(|version| version["revision"].clone())
+                .collect()
+        });
         if old.is_empty() {
             return Ok(());
         }
@@ -1862,15 +1856,12 @@ fn swap_world(swap: &SwapDevice, may_swap: bool) -> SwapRun {
             .filter(|hit| hit.canary != planted)
             .map(|hit| world.canaries[hit.canary].kind)
             .collect(),
-        findings: checked["findings"]
-            .as_array()
-            .map(|findings| {
-                findings
-                    .iter()
-                    .filter_map(|finding| finding.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        findings: checked["findings"].as_array().map_or_default(|findings| {
+            findings
+                .iter()
+                .filter_map(|finding| finding.as_str().map(str::to_owned))
+                .collect()
+        }),
     };
     // The process ends before its group goes.
     drop(world);
