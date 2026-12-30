@@ -30,6 +30,7 @@ RUN go mod download && go mod verify && go build -trimpath -ldflags="-s -w -X ma
 # Upstream Tor for the in-cluster bridges, from the signed release tarball whose
 # SHA-256 is pinned here.
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS tor-build
+# releases: https://gitlab.torproject.org/tpo/core/tor
 ARG TOR_VERSION=0.4.9.17
 ARG TOR_SHA256=ff372c41ee7013557fe5b7acd96c909950b27a7959c59fcb87c02591682fabe2
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config libevent-dev libssl-dev zlib1g-dev && rm -rf /var/lib/apt/lists/*
