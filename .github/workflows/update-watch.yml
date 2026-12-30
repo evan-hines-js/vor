@@ -19,9 +19,10 @@ jobs:
     uses: evan-hines-js/rust-pipeline/.github/workflows/update-watch.yml@9c0dc125b92fc487d42e2bd16fef10f025eec0d7
     with:
       # The vault's simulations take longer than an update may, the forensics
-      # need root, and vor-fs tests the system's own sandbox. ci.yml runs all
-      # three on the pull request.
-      untested: '["vor-vault", "vor-forensics", "vor-fs"]'
+      # need root, vor-fs tests the system's own sandbox, and the app, files and
+      # gossip tests lock more memory for their keys than the update's sandbox
+      # gives. ci.yml runs them all on the pull request.
+      untested: '["vor-vault", "vor-forensics", "vor-fs", "vor-app", "vor-files", "vor-gossip"]'
       vendored: '{"run": "scripts/update-vendor.py", "writes": ["patches", "vendor"]}'
       held: |
         {"rsa": {"below": "0.10.0", "why": "arti's newest release still takes 0.9; deny.toml says why its advisory does not reach Vor"},
