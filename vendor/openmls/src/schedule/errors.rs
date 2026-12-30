@@ -5,7 +5,8 @@ use thiserror::Error;
 
 use crate::{
     error::LibraryError,
-    schedule::psk::{PskType, ResumptionPskUsage},
+    group::GroupId,
+    schedule::psk::{PreSharedKeyId, PskType, ResumptionPskUsage},
 };
 
 /// PSK secret error
@@ -60,6 +61,25 @@ pub enum PskError {
         expected: usize,
         /// Got nonce length.
         got: usize,
+    },
+    /// Duplicate PSK ID.
+    #[error("Duplicate PSK ID. First detected duplicate is `{first:?}`.")]
+    Duplicate {
+        /// First detected duplicate.
+        first: PreSharedKeyId,
+    },
+    /// PSK not allowed in this place.
+    #[error("PSK not allowed in this place.")]
+    NotAllowed,
+    /// Application resumption PSK for different group_id.
+    #[error(
+        "Application resumption PSK for different group_id `{got:?}`, expected `{expected:?}`."
+    )]
+    DifferentGroupId {
+        /// Group ID for which PSKs are being loaded
+        expected: GroupId,
+        /// Group ID found in PreSharedKeyId
+        got: GroupId,
     },
 }
 

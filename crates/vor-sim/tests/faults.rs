@@ -47,13 +47,17 @@ fn regressions_round_trip_through_readable_json() {
     let loaded: Vec<(_, Regression<u8>)> = regression::load_all(directory.path(), &toy).unwrap();
     assert_eq!(loaded, vec![(path, recorded)]);
     let other = WorldName::new("other".into()).unwrap();
-    assert!(regression::load_all::<u8>(directory.path(), &other)
-        .unwrap()
-        .is_empty());
-    assert!(
+    assert_eq!(
+        regression::load_all::<u8>(directory.path(), &other)
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
         regression::load_all::<u8>(&directory.path().join("absent"), &toy)
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
 }
 

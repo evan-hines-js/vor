@@ -1,7 +1,7 @@
 # keepass hardening for untrusted files
 
-Base: published keepass 0.17.0, keepass-rs commit
-`26cb076aa5cbbe36e175326dfdaf5a19799c4085` (tag `v0.17.0`).
+Base: published keepass 0.18.14, keepass-rs commit
+`d9f0a4d9eb33800e84193e6b2d6772e594448b41` (tag `v0.18.14`).
 Upstream: https://github.com/sseemayer/keepass-rs (repository root).
 Not yet submitted.
 

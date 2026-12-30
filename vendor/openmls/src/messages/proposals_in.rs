@@ -104,16 +104,14 @@ impl ProposalIn {
         ciphersuite: Ciphersuite,
         sender_context: Option<SenderContext>,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<Proposal, ValidationError> {
         Ok(match self {
             ProposalIn::Add(add) => Proposal::Add(Box::new(add.validate(
                 crypto,
                 protocol_version,
-                clock,
-                lifetimes,
                 ciphersuite,
+                lifetime_policy,
             )?)),
             ProposalIn::Update(update) => {
                 let sender_context =
@@ -176,17 +174,17 @@ impl AddProposalIn {
         self,
         crypto: &impl OpenMlsCrypto,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
         ciphersuite: Ciphersuite,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<AddProposal, ValidationError> {
-        let key_package =
-            self.key_package
-                .validate_with_clock(crypto, protocol_version, clock, lifetimes)?;
-        // Verify that the ciphersuite is valid
-        if key_package.ciphersuite() != ciphersuite {
+        if self.key_package.unverified_ciphersuite() != ciphersuite {
             return Err(ValidationError::InvalidAddProposalCiphersuite);
         }
+        let key_package = self.key_package.validate_with_lifetime_policy(
+            crypto,
+            protocol_version,
+            lifetime_policy,
+        )?;
         Ok(AddProposal { key_package })
     }
 }
@@ -280,8 +278,7 @@ impl ProposalOrRefIn {
         crypto: &impl OpenMlsCrypto,
         ciphersuite: Ciphersuite,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<ProposalOrRef, ValidationError> {
         Ok(match self {
             ProposalOrRefIn::Proposal(proposal_in) => {
@@ -290,8 +287,7 @@ impl ProposalOrRefIn {
                     ciphersuite,
                     None,
                     protocol_version,
-                    clock,
-                    lifetimes,
+                    lifetime_policy,
                 )?))
             }
             ProposalOrRefIn::Reference(reference) => ProposalOrRef::Reference(reference),

@@ -318,16 +318,17 @@ impl GroupSession {
 
     /// This epoch's 32-byte MLS exporter output under `label` and `context`.
     fn export(&self, label: &str, context: &[u8]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
-        let exported = Zeroizing::new(
-            self.group
-                .export_secret(self.identity.provider.crypto(), label, context, 32)
-                .map_err(|e| CryptoError::OpenMls(format!("export secret: {e:?}")))?,
-        );
+        // Wiped by OpenMLS when dropped.
+        let exported = self
+            .group
+            .export_secret(self.identity.provider.crypto(), label, context, 32)
+            .map_err(|e| CryptoError::OpenMls(format!("export secret: {e:?}")))?;
+        let exported = exported.as_slice();
         if exported.len() != 32 {
             return Err(CryptoError::OpenMls("exported secret length".into()));
         }
         let mut secret = Zeroizing::new([0; 32]);
-        secret.copy_from_slice(&exported);
+        secret.copy_from_slice(exported);
         Ok(secret)
     }
 

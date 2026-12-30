@@ -30,8 +30,9 @@ pub struct AutoTypeAssociation {
 }
 
 /// Obfuscation methods for auto-type data transfer.
-#[derive(Debug, Default, Eq, PartialEq, Clone)]
+#[derive(Debug, Eq, PartialEq, Clone)]
 #[cfg_attr(feature = "serialization", derive(serde::Serialize))]
+#[derive(Default)]
 pub enum DataTransferObfuscation {
     /// No obfuscation. The auto-type sequence is sent as-is.
     #[default]

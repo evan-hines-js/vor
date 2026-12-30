@@ -238,7 +238,7 @@ fn a_server_committer_applies_only_approved_actions() {
             world.sync(2, SERVER);
         }
         assert_eq!(world.vaults[SERVER].epoch(), epoch.next().unwrap());
-        assert!(awaiting(&world.vaults[OWNER]).is_empty());
+        assert_eq!(awaiting(&world.vaults[OWNER]).len(), 0);
     }
 }
 
@@ -292,7 +292,7 @@ fn an_approval_reaches_the_committer_over_several_hops_and_applies_once() {
             assert_eq!(vault.epoch(), epoch.next().unwrap());
             assert!(members(vault).contains(&attempt.device_id()));
         }
-        assert!(awaiting(&world.vaults[OWNER]).is_empty());
+        assert_eq!(awaiting(&world.vaults[OWNER]).len(), 0);
 
         let vor_vault::pairing::AccessPoll::Granted(grant) =
             vor_test_fixtures::poll(&mut world.vaults[SERVER], &attempt, attempt.request())
@@ -802,7 +802,7 @@ fn verify_mailbox_prune_export(mailbox: &Vault, owner: &Vault) {
     let request = &requests[0];
     let (versions, prunes) = mailbox.prune_history(request, 1024 * 1024).unwrap();
     assert_eq!(versions.len(), 3);
-    assert!(prunes.is_empty());
+    assert_eq!(prunes.len(), 0);
     let bytes = versions.iter().map(|version| version.encode().len()).sum();
     assert!(mailbox.prune_history(request, bytes).is_ok());
     assert!(mailbox.prune_history(request, bytes - 1).is_err());

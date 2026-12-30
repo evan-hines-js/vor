@@ -1,5 +1,6 @@
 //! Test and Known Answer Test (KAT) modules for the MLS group.
 
+mod commit_builder_aad;
 mod commit_builder_leaf_node_validation;
 mod decryption_ratchet_updates;
 mod external_init;
@@ -10,4 +11,5 @@ mod past_secrets;
 #[cfg(all(feature = "sqlite-provider", feature = "libcrux-provider"))]
 mod past_secrets_storage_compatibility;
 mod proposals;
+mod replace_group;
 mod secret_tree_persistence;

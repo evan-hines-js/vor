@@ -46,7 +46,6 @@
 #![allow(clippy::collapsible_if)] // See arti#2342
 #![deny(clippy::unused_async)]
 #![deny(clippy::string_slice)] // See arti#2571
-#![allow(recursion_depth_exceeding_limit)] // arti#2715, rust/issues/159228
 //! <!-- @@ end lint list maintained by maint/add_warning @@ -->
 
 // TODO probably remove this at some point - see tpo/core/arti#1060
@@ -271,14 +270,42 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin,
     SP: SleepProvider,
 {
-    send_request_with_response_timeout(runtime, req, stream, source, Duration::from_secs(10)).await
+    // Just like with the other timeouts in this code, this should probably be
+    // configurable and may even be too much.
+    let headers = Duration::from_secs(10);
+    // TODO(cve): This should be configurable.
+    // Originally, this was set to 10s, however we have bumped it to 60s for
+    // the following reasons:
+    // 1. The largest possible netdoc to retrieve is /tor/server/all, which is
+    //    roughly 30MB = 240 Megabit with an average gzip compression applied.
+    // 2. Downloading this before the 10s timeout completes would require an
+    //    internet bandwidth of at least 24Mbit/s.
+    // 3. According to Wikipedia (Nov. 2026), there are at least 17 countries
+    //    where the average internet speed is below 24Mbit/s.  Besides, there
+    //    may be other conditions which might make the connection slower, such
+    //    as a DoS, sharing a coaxial cable with neighbors, etc.
+    // 4. Assuming a speed of 5Mbit/s, downloading /tor/server/all compressed
+    //    would take 48s.  In order to be a bit more tolerant, we round it up
+    //    to 60s.
+    //
+    // I am aware that these estimates are probably unrealistic because
+    // downloading all plain descriptors is an edge-case that almost no client
+    // uses.  However, it should still be a reasonable upper bound, given that
+    // certain bridges may even have a bandwidth as low as 1Mbit/s.
+    //
+    // For directory mirrors and authorities, this should not be a problem,
+    // because they do not download the descriptors in bulk but rather
+    // individually across multiple requests or potentially not at all, in the
+    // case of an authority, which may even get the descriptor POSTed to them.
+    let body = Duration::from_secs(60);
+    send_request_within(runtime, req, stream, source, headers, body).await
 }
 
 /// Fetch or upload a directory object with a caller-selected response timeout.
 ///
 /// This is [`send_request`] with a separate limit for reading the response
 /// headers and body. An anonymized request can use its circuit's adaptive
-/// round-trip estimate instead of the ten-second direct-directory default.
+/// round-trip estimate instead of the direct-directory defaults.
 /// The caller must still bound the whole operation, including writes, if it
 /// requires a total request deadline. Size limits and response validation are
 /// identical to [`send_request`].
@@ -288,6 +315,24 @@ pub async fn send_request_with_response_timeout<R, S, SP>(
     stream: &mut S,
     source: Option<SourceInfo>,
     response_timeout: Duration,
+) -> Result<DirResponse>
+where
+    R: request::Requestable + ?Sized,
+    S: AsyncRead + AsyncWrite + Send + Unpin,
+    SP: SleepProvider,
+{
+    send_request_within(runtime, req, stream, source, response_timeout, response_timeout).await
+}
+
+/// Fetch or upload a directory object, reading its response headers and its
+/// body each within a limit of its own.
+async fn send_request_within<R, S, SP>(
+    runtime: &SP,
+    req: &R,
+    stream: &mut S,
+    source: Option<SourceInfo>,
+    header_timeout: Duration,
+    body_timeout: Duration,
 ) -> Result<DirResponse>
 where
     R: request::Requestable + ?Sized,
@@ -325,7 +370,7 @@ where
     let mut buffered = BufReader::new(stream);
 
     // Handle the response
-    let header = read_headers(runtime, &mut buffered, response_timeout)
+    let header = read_headers(runtime, &mut buffered, header_timeout)
         .await
         .map_err(wrap_err)?;
     if header.status != Some(200) {
@@ -343,8 +388,7 @@ where
         get_decoder(buffered, header.encoding.as_deref(), anonymized).map_err(wrap_err)?;
 
     let mut result = Vec::new();
-    let ok =
-        read_and_decompress(runtime, &mut decoder, maxlen, &mut result, response_timeout).await;
+    let ok = read_and_decompress(runtime, &mut decoder, maxlen, &mut result, body_timeout).await;
 
     let ok = match (partial_ok, ok, result.len()) {
         (true, Err(e), n) if n > 0 => {

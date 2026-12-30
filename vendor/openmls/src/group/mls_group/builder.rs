@@ -10,11 +10,12 @@ use crate::{
     extensions::Extensions,
     group::{
         config::PastEpochDeletionPolicy, past_secrets::MessageSecretsStore,
-        public_group::errors::PublicGroupBuildError, GroupContext, GroupId, MlsGroup,
-        MlsGroupCreateConfig, MlsGroupCreateConfigBuilder, MlsGroupState, NewGroupError,
-        PublicGroup, WireFormatPolicy,
+        public_group::errors::PublicGroupBuildError, BranchInfo, CommitBuilderStageError,
+        CommitMessageBundle, CreateCommitError, GroupContext, GroupId, LeafNodeLifetimePolicy,
+        MlsGroup, MlsGroupCreateConfig, MlsGroupCreateConfigBuilder, MlsGroupState, NewGroupError,
+        PublicGroup, ReInitInfo, WireFormatPolicy,
     },
-    key_packages::Lifetime,
+    key_packages::{KeyPackage, Lifetime},
     schedule::{
         psk::{load_psks, store::ResumptionPskStore, PskSecret},
         EpochSecretsResult, InitSecret, JoinerSecret, KeySchedule, PreSharedKeyId,
@@ -23,9 +24,12 @@ use crate::{
     tree::sender_ratchet::SenderRatchetConfiguration,
     treesync::{
         errors::LeafNodeValidationError,
-        node::leaf_node::{Capabilities, LeafNode},
+        node::leaf_node::{Capabilities, CapabilitiesPolicy, LeafNode},
     },
 };
+
+#[cfg(feature = "virtual-clients-draft")]
+use crate::treesync::node::leaf_node::{resolve_capabilities, LeafNodeConstraints};
 
 /// Builder struct for an [`MlsGroup`].
 #[derive(Default, Debug)]
@@ -34,8 +38,10 @@ pub struct MlsGroupBuilder {
     mls_group_create_config_builder: MlsGroupCreateConfigBuilder,
     replace_old_group: bool,
     psk_ids: Vec<PreSharedKeyId>,
+    /// The emulation group to create this group as a virtual client of. The
+    /// derivation epoch is resolved from its state when [`Self::build`] runs.
     #[cfg(feature = "virtual-clients-draft")]
-    vc_epoch_id: Option<crate::components::vc_derivation_info::EpochId>,
+    vc_emulation_group_id: Option<GroupId>,
 }
 
 impl MlsGroupBuilder {
@@ -49,7 +55,13 @@ impl MlsGroupBuilder {
         self
     }
 
-    /// Create the group as a virtual client on the emulation epoch `epoch_id`.
+    /// Create the group as a virtual client of the emulation group named by
+    /// `emulation_group_id`.
+    ///
+    /// The group is created from the newest derivation epoch of the emulation
+    /// group, which is what the draft requires of every new virtual-client
+    /// operation. The epoch is resolved when [`Self::build`] runs, against the
+    /// emulation group's state at that point.
     ///
     /// The creator's leaf is `key_package`-sourced and its key material is
     /// derived from a fresh `key_package` operation secret of that epoch (so
@@ -60,11 +72,8 @@ impl MlsGroupBuilder {
     ///
     /// [`MlsGroup::vc_join_at_creation`]: crate::group::MlsGroup::vc_join_at_creation
     #[cfg(feature = "virtual-clients-draft")]
-    pub fn vc_emulation(
-        mut self,
-        epoch_id: crate::components::vc_derivation_info::EpochId,
-    ) -> Self {
-        self.vc_epoch_id = Some(epoch_id);
+    pub fn vc_emulation(mut self, emulation_group_id: &GroupId) -> Self {
+        self.vc_emulation_group_id = Some(emulation_group_id.clone());
         self
     }
 
@@ -74,14 +83,58 @@ impl MlsGroupBuilder {
         self
     }
 
+    /// Turn this builder into a [`BranchGroupBuilder`] to build a sub-group
+    /// [RFC 9420 §11.3].
+    ///
+    /// The parent group's parameters are provided via `branch_info`, which the
+    /// parent exports with
+    /// [`MlsGroup::branch_info`](crate::group::MlsGroup::branch_info). The
+    /// sub-group is created with the parent's ciphersuite. Set any other group
+    /// configuration on this builder before calling `branch`, then create the
+    /// sub-group and its branch commit with
+    /// [`BranchGroupBuilder::build_branch`].
+    ///
+    /// [RFC 9420 §11.3]: https://www.rfc-editor.org/rfc/rfc9420.html#name-subgroup-branching
+    pub fn branch(self, branch_info: BranchInfo) -> BranchGroupBuilder {
+        BranchGroupBuilder {
+            group_builder: self,
+            branch_info,
+            extensions: None,
+            force_self_update: false,
+            lifetime_policy: LeafNodeLifetimePolicy::Verify,
+        }
+    }
+
+    /// Turn this builder into a [`ReInitGroupBuilder`] to build a reinitialized successor
+    /// group [RFC 9420 §11.2].
+    ///
+    /// The reinit parameters are provided via `reinit_info`, which the predecessor
+    /// exports with [`MlsGroup::reinit_info`](crate::group::MlsGroup::reinit_info).
+    /// The successor is created with the ReInit proposal's protocol version, group_id,
+    /// ciphersuite, group_context extensions. Set any other group
+    /// configuration on this builder before calling `reinit`, then create the
+    /// new group and its reinit commit with
+    /// [`ReInitGroupBuilder::build_reinit`].
+    ///
+    /// [RFC 9420 §11.2]: https://www.rfc-editor.org/rfc/rfc9420.html#name-reinitialization
+    pub fn reinit(self, reinit_info: ReInitInfo) -> ReInitGroupBuilder {
+        ReInitGroupBuilder {
+            group_builder: self,
+            reinit_info,
+            force_self_update: false,
+        }
+    }
+
     /// Build a new group as configured by this builder.
-    pub fn build<Provider: OpenMlsProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn build<Provider: OpenMlsProvider>(
         self,
         provider: &Provider,
         signer: &impl Signer,
         credential_with_key: CredentialWithKey,
     ) -> Result<MlsGroup, NewGroupError<Provider::StorageError>> {
         self.build_internal(provider, signer, credential_with_key, None)
+            .await
     }
 
     /// Build a new group with the given group ID.
@@ -92,7 +145,8 @@ impl MlsGroupBuilder {
     ///
     /// If a group with the same ID already exists in storage and
     /// `replace_old_group` was not set, an error will be returned.
-    pub(super) fn build_internal<Provider: OpenMlsProvider>(
+    #[openmls_traits::maybe_async]
+    pub(super) async fn build_internal<Provider: OpenMlsProvider>(
         self,
         provider: &Provider,
         signer: &impl Signer,
@@ -101,6 +155,9 @@ impl MlsGroupBuilder {
     ) -> Result<MlsGroup, NewGroupError<Provider::StorageError>> {
         let mls_group_create_config = mls_group_create_config_option
             .unwrap_or_else(|| self.mls_group_create_config_builder.build());
+        // Nothing is stored under a group ID generated here, so there's no
+        // old group state to delete.
+        let random_group_id = self.group_id.is_none();
         let group_id = self
             .group_id
             .unwrap_or_else(|| GroupId::random(provider.rand()));
@@ -112,20 +169,29 @@ impl MlsGroupBuilder {
             .map_err(|_| NewGroupError::UnsupportedCiphersuite(ciphersuite))?;
 
         #[cfg(feature = "virtual-clients-draft")]
-        if let Some(epoch_id) = self.vc_epoch_id.clone() {
+        if let Some(emulation_group_id) = &self.vc_emulation_group_id {
+            let epoch_id =
+                crate::components::vc_derivation_info::require_newest_vc_derivation_epoch(
+                    provider.storage(),
+                    emulation_group_id,
+                )
+                .await?;
             return build_vc_internal(
                 provider,
                 signer,
                 credential_with_key,
                 mls_group_create_config,
                 group_id,
+                random_group_id,
                 self.replace_old_group,
                 epoch_id,
-            );
+            )
+            .await;
         }
 
         if !self.replace_old_group
             && MlsGroup::load(provider.storage(), &group_id)
+                .await
                 .map_err(NewGroupError::StorageError)?
                 .is_some()
         {
@@ -140,10 +206,12 @@ impl MlsGroupBuilder {
                 .with_leaf_node_extensions(mls_group_create_config.leaf_node_extensions.clone())
                 .with_lifetime(*mls_group_create_config.lifetime())
                 .with_capabilities(mls_group_create_config.capabilities.clone())
+                .with_capabilities_policy(mls_group_create_config.capabilities_policy)
                 .get_secrets(provider, signer)
                 .map_err(|e| match e {
                     PublicGroupBuildError::LibraryError(e) => NewGroupError::LibraryError(e),
                     PublicGroupBuildError::InvalidExtensions(e) => e.into(),
+                    PublicGroupBuildError::LeafNodeBuild(e) => e.into(),
                 })?;
 
         let serialized_group_context = public_group_builder
@@ -168,12 +236,19 @@ impl MlsGroupBuilder {
         let mut resumption_psk_store = ResumptionPskStore::new(32);
 
         // Prepare the PskSecret
-        let psk_secret = load_psks(provider.storage(), &resumption_psk_store, &self.psk_ids)
-            .and_then(|psks| PskSecret::new(provider.crypto(), ciphersuite, psks))
-            .map_err(|e| {
-                log::debug!("Unexpected PSK error: {e:?}");
-                LibraryError::custom("Unexpected PSK error")
-            })?;
+        let psk_secret = load_psks(
+            provider.storage(),
+            &resumption_psk_store,
+            Some(public_group_builder.group_context().group_id()),
+            None,
+            &self.psk_ids,
+        )
+        .await
+        .and_then(|psks| PskSecret::new(provider.crypto(), ciphersuite, psks))
+        .map_err(|e| {
+            log::debug!("Unexpected PSK error: {e:?}");
+            LibraryError::custom("Unexpected PSK error")
+        })?;
 
         let mut key_schedule =
             KeySchedule::init(ciphersuite, provider.crypto(), &joiner_secret, psk_secret)?;
@@ -219,8 +294,39 @@ impl MlsGroupBuilder {
         let resumption_psk = group_epoch_secrets.resumption_psk();
         resumption_psk_store.add(public_group.group_context().epoch(), resumption_psk.clone());
 
+        if !random_group_id {
+            MlsGroup::delete_replaced_group(
+                provider.storage(),
+                public_group.group_id(),
+                #[cfg(feature = "virtual-clients-draft")]
+                mls_group_create_config.emulation_group,
+            )
+            .await
+            .map_err(NewGroupError::StorageError)?;
+        }
+
         #[cfg(feature = "extensions-draft")]
-        let application_export_tree = ApplicationExportTree::new(application_exporter);
+        #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_mut))]
+        let mut application_export_tree = ApplicationExportTree::new(application_exporter);
+
+        // The initial epoch of an emulation group is a derivation epoch.
+        #[cfg(feature = "virtual-clients-draft")]
+        if mls_group_create_config.emulation_group {
+            crate::components::vc_derivation_info::register_vc_derivation_epoch(
+                provider.crypto(),
+                provider.storage(),
+                Some(&mut application_export_tree),
+                crate::components::vc_derivation_info::VcDerivationEpochParams::for_public_group(
+                    &public_group,
+                    LeafNodeIndex::new(0),
+                    mls_group_create_config
+                        .join_config
+                        .vc_derivation_epoch_retention_policy()
+                        .clone(),
+                ),
+            )
+            .await?;
+        }
 
         let mls_group = MlsGroup {
             mls_group_config: mls_group_create_config.join_config.clone(),
@@ -236,14 +342,23 @@ impl MlsGroupBuilder {
             resumption_psk_store,
             #[cfg(feature = "extensions-draft")]
             application_export_tree: Some(application_export_tree),
+            #[cfg(feature = "virtual-clients-draft")]
+            emulation_group: mls_group_create_config.emulation_group,
         };
 
         mls_group
             .store(provider.storage())
+            .await
             .map_err(NewGroupError::StorageError)?;
         mls_group
             .store_epoch_keypairs(provider.storage(), &[leaf_keypair])
+            .await
             .map_err(NewGroupError::StorageError)?;
+        if !random_group_id {
+            MlsGroup::delete_unreferenced_vc_derivation_epochs(provider.storage())
+                .await
+                .map_err(NewGroupError::StorageError)?;
+        }
 
         Ok(mls_group)
     }
@@ -310,6 +425,19 @@ impl MlsGroupBuilder {
         self
     }
 
+    /// Sets the derivation-epoch retention policy. See
+    /// [`VcDerivationEpochRetentionPolicy`](crate::group::VcDerivationEpochRetentionPolicy).
+    #[cfg(feature = "virtual-clients-draft")]
+    pub fn set_vc_derivation_epoch_retention_policy(
+        mut self,
+        policy: crate::group::VcDerivationEpochRetentionPolicy,
+    ) -> Self {
+        self.mls_group_create_config_builder = self
+            .mls_group_create_config_builder
+            .set_vc_derivation_epoch_retention_policy(policy);
+        self
+    }
+
     /// Sets the `number_of_resumption_psks` property of the MlsGroup.
     pub fn number_of_resumption_psks(mut self, number_of_resumption_psks: usize) -> Self {
         self.mls_group_create_config_builder = self
@@ -373,19 +501,239 @@ impl MlsGroupBuilder {
     }
 
     /// Sets the group creator's [`Capabilities`]
+    ///
+    /// See [`MlsGroupCreateConfigBuilder::capabilities`] for what setting them
+    /// explicitly implies.
     pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
         self.mls_group_create_config_builder = self
             .mls_group_create_config_builder
             .capabilities(capabilities);
         self
     }
+
+    /// Sets how the group creator's [`Capabilities`] are treated when they
+    /// don't cover what the leaf needs.
+    ///
+    /// See [`MlsGroupCreateConfigBuilder::capabilities_policy`].
+    pub fn with_capabilities_policy(mut self, policy: CapabilitiesPolicy) -> Self {
+        self.mls_group_create_config_builder = self
+            .mls_group_create_config_builder
+            .capabilities_policy(policy);
+        self
+    }
+}
+
+/// Builder that creates a fresh sub-group and its branch commit in a single
+/// step, as described in [RFC 9420 §11.3].
+///
+/// Create this with [`MlsGroupBuilder::branch`].
+///
+/// [RFC 9420 §11.3]: https://www.rfc-editor.org/rfc/rfc9420.html#name-subgroup-branching
+pub struct BranchGroupBuilder {
+    group_builder: MlsGroupBuilder,
+    branch_info: BranchInfo,
+    extensions: Option<Extensions<GroupContext>>,
+    force_self_update: bool,
+    lifetime_policy: LeafNodeLifetimePolicy,
+}
+
+impl BranchGroupBuilder {
+    /// Add a [`GroupContextExtensions`](crate::extensions::Extensions) proposal
+    /// to the branch commit. See
+    /// [`CommitBuilder::propose_group_context_extensions`](crate::group::CommitBuilder::propose_group_context_extensions).
+    pub fn propose_group_context_extensions(
+        mut self,
+        extensions: Extensions<GroupContext>,
+    ) -> Self {
+        self.extensions = Some(extensions);
+        self
+    }
+
+    /// Force a self-update (path) in the branch commit. See
+    /// [`CommitBuilder::force_self_update`](crate::group::CommitBuilder::force_self_update).
+    pub fn force_self_update(mut self, force_self_update: bool) -> Self {
+        self.force_self_update = force_self_update;
+        self
+    }
+
+    /// Sets how the lifetimes of the key packages of the new members are
+    /// checked. See
+    /// [`CommitBuilder::leaf_node_lifetime_policy`](crate::group::CommitBuilder::leaf_node_lifetime_policy).
+    pub fn leaf_node_lifetime_policy(mut self, lifetime_policy: LeafNodeLifetimePolicy) -> Self {
+        self.lifetime_policy = lifetime_policy;
+        self
+    }
+
+    /// Create the sub-group and the branch commit that adds `new_members` to it.
+    ///
+    /// This creates a fresh group with the parent's ciphersuite, adds the branch
+    /// resumption PSK (mixing in the parent's resumption PSK secret), and commits
+    /// the additions (plus any extra proposals set via
+    /// [`Self::propose_group_context_extensions`] / [`Self::force_self_update`]).
+    /// It returns the new (epoch-0) sub-group and the [`CommitMessageBundle`]
+    /// carrying the branch commit and `Welcome`.
+    ///
+    /// The commit is staged but **not** merged: merge it with
+    /// [`MlsGroup::merge_pending_commit`](crate::group::MlsGroup::merge_pending_commit)
+    /// only once the delivery service has confirmed it.
+    #[openmls_traits::maybe_async]
+    pub async fn build_branch<Provider: OpenMlsProvider>(
+        self,
+        provider: &Provider,
+        signer: &impl Signer,
+        credential_with_key: CredentialWithKey,
+        new_members: Vec<KeyPackage>,
+    ) -> Result<(MlsGroup, CommitMessageBundle), BranchError<Provider::StorageError>> {
+        // The sub-group must use the same ciphersuite as the parent group.
+        let group_builder = self
+            .group_builder
+            .ciphersuite(self.branch_info.ciphersuite());
+        let mut group = group_builder
+            .build(provider, signer, credential_with_key)
+            .await?;
+
+        let mut builder = group
+            .commit_builder()
+            .branch(provider.rand(), &self.branch_info)?
+            .propose_adds(new_members)
+            .leaf_node_lifetime_policy(self.lifetime_policy);
+        if let Some(extensions) = self.extensions {
+            builder = builder.propose_group_context_extensions(extensions)?;
+        }
+        if self.force_self_update {
+            builder = builder.force_self_update(true);
+        }
+        let bundle = builder
+            .load_psks(provider.storage())
+            .await?
+            .build(provider.rand(), provider.crypto(), signer, |_| true)?
+            .stage_commit(provider)
+            .await?;
+
+        Ok((group, bundle))
+    }
+}
+
+/// Indicates an error occurred while creating a sub-group branch with
+/// [`BranchGroupBuilder::build_branch`].
+#[derive(Debug, thiserror::Error)]
+pub enum BranchError<StorageError> {
+    /// An error occurred while creating the sub-group.
+    #[error(transparent)]
+    NewGroup(#[from] NewGroupError<StorageError>),
+    /// An error occurred while creating the branch commit.
+    #[error(transparent)]
+    CreateCommit(#[from] CreateCommitError),
+    /// An error occurred while staging the branch commit.
+    #[error(transparent)]
+    CommitBuilderStage(#[from] CommitBuilderStageError<StorageError>),
+}
+
+/// Builder that creates a freshly reinitialized group and its reinit commit in a single
+/// step, as described in [RFC 9420 §11.2].
+///
+/// This overrides the group_id, ciphersuite and group_context.extensions of the group_builder
+/// with value from the ReInit proposal.
+///
+/// Create this with [`MlsGroupBuilder::reinit`].
+///
+/// [RFC 9420 §11.2]: https://www.rfc-editor.org/rfc/rfc9420.html#name-reinitialization
+pub struct ReInitGroupBuilder {
+    group_builder: MlsGroupBuilder,
+    reinit_info: ReInitInfo,
+    force_self_update: bool,
+}
+
+impl ReInitGroupBuilder {
+    /// Force a self-update (path) in the reinit commit. See
+    /// [`CommitBuilder::force_self_update`](crate::group::CommitBuilder::force_self_update).
+    pub fn force_self_update(mut self, force_self_update: bool) -> Self {
+        self.force_self_update = force_self_update;
+        self
+    }
+
+    /// Create the reinitialized group and a reinit commit that adds `members` to it.
+    /// The application must ensure that `members` match the members of the predecessor group,
+    /// otherwise joiners will reject the Welcome, see also [`JoinBuilder::check_members`](crate::group::mls_group::creation::JoinBuilder::check_members).
+    ///
+    /// This creates a fresh group with the ReInit proposal's group_id, ciphersuite and
+    /// group_context.extensions, adds the reinit
+    /// resumption PSK (mixing in the old group's resumption PSK secret), and commits
+    /// the additions (plus [`Self::force_self_update`]).
+    /// It returns the new (epoch-0) group and the [`CommitMessageBundle`]
+    /// carrying the first commit and `Welcome`.
+    ///
+    /// The commit is staged but **not** merged: merge it with
+    /// [`MlsGroup::merge_pending_commit`](crate::group::MlsGroup::merge_pending_commit)
+    /// only once the delivery service has confirmed it.
+    #[openmls_traits::maybe_async]
+    pub async fn build_reinit<Provider: OpenMlsProvider>(
+        self,
+        provider: &Provider,
+        signer: &impl Signer,
+        credential_with_key: CredentialWithKey,
+        members: impl IntoIterator<Item = KeyPackage>,
+    ) -> Result<(MlsGroup, CommitMessageBundle), ReInitError<Provider::StorageError>> {
+        // The group must match the proposal.
+        let ReInitInfo {
+            proposal,
+            old_group_id,
+            old_group_epoch,
+            resumption_psk_secret,
+            member_credentials: _,
+        } = self.reinit_info;
+        let group_builder = self
+            .group_builder
+            .ciphersuite(proposal.ciphersuite)
+            .with_group_id(proposal.group_id)
+            .with_group_context_extensions(proposal.extensions);
+        let mut group = group_builder
+            .build(provider, signer, credential_with_key)
+            .await?;
+
+        let mut commit_builder = group
+            .commit_builder()
+            .reinit(
+                provider.rand(),
+                old_group_id,
+                old_group_epoch,
+                resumption_psk_secret,
+            )?
+            .propose_adds(members);
+        if self.force_self_update {
+            commit_builder = commit_builder.force_self_update(true);
+        }
+        let bundle = commit_builder
+            .load_psks(provider.storage())
+            .await?
+            .build(provider.rand(), provider.crypto(), signer, |_| true)?
+            .stage_commit(provider)
+            .await?;
+
+        Ok((group, bundle))
+    }
+}
+
+/// Indicates an error occurred while creating a reinitialized group with
+/// [`ReInitGroupBuilder::build_reinit`].
+#[derive(Debug, thiserror::Error)]
+pub enum ReInitError<StorageError> {
+    /// An error occurred while creating the sub-group.
+    #[error(transparent)]
+    NewGroup(#[from] NewGroupError<StorageError>),
+    /// An error occurred while creating the reinit commit.
+    #[error(transparent)]
+    CreateCommit(#[from] CreateCommitError),
+    /// An error occurred while staging the reinit commit.
+    #[error(transparent)]
+    CommitBuilderStage(#[from] CommitBuilderStageError<StorageError>),
 }
 
 /// Create a new group with the virtual client as the creator (epoch 0, single
 /// leaf).
 ///
 /// The creator's leaf is `key_package`-sourced and its key material is derived
-/// from a fresh `key_package` operation secret of the emulation epoch
+/// from a fresh `key_package` operation secret of the derivation epoch
 /// `epoch_id` (batch index 0). The epoch-0 `epoch_secret` is derived from the
 /// same KeyPackage seed under the created group's ciphersuite. A sibling
 /// emulator client reconstructs this exact state with
@@ -397,12 +745,14 @@ impl MlsGroupBuilder {
 /// [`MlsGroup::vc_join_at_creation`]: crate::group::MlsGroup::vc_join_at_creation
 #[cfg(feature = "virtual-clients-draft")]
 #[allow(clippy::too_many_arguments)]
-fn build_vc_internal<Provider: OpenMlsProvider>(
+#[openmls_traits::maybe_async]
+async fn build_vc_internal<Provider: OpenMlsProvider>(
     provider: &Provider,
     signer: &impl Signer,
     credential_with_key: CredentialWithKey,
     mls_group_create_config: MlsGroupCreateConfig,
     group_id: GroupId,
+    random_group_id: bool,
     replace_old_group: bool,
     epoch_id: crate::components::vc_derivation_info::EpochId,
 ) -> Result<MlsGroup, NewGroupError<Provider::StorageError>> {
@@ -419,6 +769,7 @@ fn build_vc_internal<Provider: OpenMlsProvider>(
 
     if !replace_old_group
         && MlsGroup::load(provider.storage(), &group_id)
+            .await
             .map_err(NewGroupError::StorageError)?
             .is_some()
     {
@@ -426,7 +777,10 @@ fn build_vc_internal<Provider: OpenMlsProvider>(
     }
 
     let ciphersuite = mls_group_create_config.ciphersuite;
-    let capabilities = mls_group_create_config.capabilities.clone();
+    let (capabilities, capabilities_policy) = resolve_capabilities(
+        mls_group_create_config.capabilities.clone(),
+        mls_group_create_config.capabilities_policy,
+    );
 
     // Validate that the creator's leaf declares `AppDataDictionary` and lists
     // `VC_COMPONENT_ID` before allocating a generation, so a deterministic
@@ -437,11 +791,11 @@ fn build_vc_internal<Provider: OpenMlsProvider>(
         None,
     )?;
 
-    // Load the emulation epoch state and operation tree, allocate a fresh
+    // Load the derivation epoch state and operation tree, allocate a fresh
     // `key_package` generation (empty operation context, matching the KeyPackage
     // batch path), and persist the advanced tree right away. A retried creation
     // consumes a fresh generation.
-    let (state, mut operation_tree) = load_vc_epoch_state_and_tree(provider, &epoch_id)?;
+    let (state, mut operation_tree) = load_vc_epoch_state_and_tree(provider, &epoch_id).await?;
     let (emulation_leaf_index, epoch_encryption_key, emulation_ciphersuite) = state.into_parts();
     let (generation, operation_secret) = operation_tree.next_operation_secret(
         provider.crypto(),
@@ -454,6 +808,7 @@ fn build_vc_internal<Provider: OpenMlsProvider>(
     provider
         .storage()
         .write_vc_operation_tree(&epoch_id, &operation_tree)
+        .await
         .map_err(NewGroupError::StorageError)?;
 
     // The creator batch consists of this single derivation and is closed
@@ -512,6 +867,10 @@ fn build_vc_internal<Provider: OpenMlsProvider>(
         capabilities,
         leaf_extensions,
         leaf_encryption_keypair,
+        LeafNodeConstraints::from_group_context_extensions(
+            &mls_group_create_config.group_context_extensions,
+        ),
+        capabilities_policy,
     )?;
     let group_context = GroupContext::create_initial_group_context(
         ciphersuite,
@@ -571,31 +930,45 @@ fn build_vc_internal<Provider: OpenMlsProvider>(
         // Reconstructed VC groups do not populate the application export tree,
         // matching the other VC group-entry paths.
         application_export_tree: None,
+        // A group a virtual client creates is not itself an emulation group.
+        emulation_group: false,
     };
 
-    // Bind epoch 0 of the new group to the emulation epoch so later VC
-    // operations in this group resolve the right emulation state. Written before
-    // the group itself, so an error between the writes cannot leave a loadable
-    // group without a binding (a bound group is required for the reuse-guard
-    // MUST).
-    let mut bindings: crate::components::vc_derivation_info::VcEmulationBindings = provider
-        .storage()
-        .vc_emulation_bindings(&group_id)
-        .map_err(NewGroupError::StorageError)?
-        .unwrap_or_default();
+    if !random_group_id {
+        MlsGroup::delete_replaced_group(provider.storage(), &group_id, mls_group.emulation_group)
+            .await
+            .map_err(NewGroupError::StorageError)?;
+    }
+
+    // Bind epoch 0 of the new group to the derivation epoch so later VC
+    // operations in this group resolve the right derivation epoch state.
+    // Written before the group itself, so an error between the writes cannot
+    // leave a loadable group without a binding (a bound group is required for
+    // the reuse-guard MUST).
     let max_entries = mls_group.message_secrets_store.max_epochs.saturating_add(1);
-    bindings.insert(mls_group.epoch(), epoch_id, max_entries);
-    provider
-        .storage()
-        .write_vc_emulation_bindings(&group_id, &bindings)
-        .map_err(NewGroupError::StorageError)?;
+    crate::components::vc_derivation_info::write_vc_emulation_binding_with_pruning(
+        provider.storage(),
+        &group_id,
+        mls_group.epoch(),
+        epoch_id,
+        max_entries,
+    )
+    .await
+    .map_err(NewGroupError::StorageError)?;
 
     mls_group
         .store(provider.storage())
+        .await
         .map_err(NewGroupError::StorageError)?;
     mls_group
         .store_epoch_keypairs(provider.storage(), &[leaf_keypair])
+        .await
         .map_err(NewGroupError::StorageError)?;
+    if !random_group_id {
+        MlsGroup::delete_unreferenced_vc_derivation_epochs(provider.storage())
+            .await
+            .map_err(NewGroupError::StorageError)?;
+    }
 
     Ok(mls_group)
 }

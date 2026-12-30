@@ -1536,8 +1536,7 @@ fn versions(app: &mut NativeHost, key: &str) -> Vec<serde_json::Value> {
         .unwrap()
         .iter()
         .find(|row| row["key"] == key)
-        .map(|row| row["versions"].as_array().unwrap().clone())
-        .unwrap_or_default()
+        .map_or_default(|row| row["versions"].as_array().unwrap().clone())
 }
 
 fn cancel(app: &mut NativeHost, job: &serde_json::Value) {
@@ -1851,7 +1850,7 @@ fn connectivity_says_publishing_until_this_devices_address_is_reached() {
     );
     idle(&runtime, 35);
     assert_eq!(list(&mut alone)["shared"][0]["connectivity"], by_itself);
-    assert!(network.hosted_by(7).is_empty());
+    assert_eq!(network.hosted_by(7).len(), 0);
     drop(alone);
     drop(runtime);
 
@@ -1926,7 +1925,7 @@ fn a_locked_vault_directory_holds_no_onion_key_or_onion_state() {
         app.execute(Request::Session(vor_app::SessionRequest::Lock {}))
             .unwrap();
     }
-    assert!(!hosted.is_empty());
+    assert_ne!(hosted.len(), 0);
     for home in &homes {
         for (path, bytes) in files_under(home.path()) {
             let name = path.to_string_lossy();

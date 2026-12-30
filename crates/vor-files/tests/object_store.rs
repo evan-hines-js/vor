@@ -76,7 +76,7 @@ fn roundtrip(store: &dyn ObjectStore) {
     drop(partial);
     assert_eq!(store.list().unwrap(), vec![id]);
     store.remove(id).unwrap();
-    assert!(store.list().unwrap().is_empty());
+    assert_eq!(store.list().unwrap().len(), 0);
 }
 
 #[test]
@@ -278,7 +278,7 @@ fn assert_metadata_only(directory: &std::path::Path, home: &vor_vault::extension
         "only encrypted metadata and the local cleanup journal belong on disk"
     );
     for (_, bytes) in files {
-        assert!(!bytes.is_empty());
+        assert_ne!(bytes.len(), 0);
         assert!(!bytes.starts_with(b"SQLite format 3"));
     }
 }
@@ -344,7 +344,7 @@ fn removing_a_large_copy_deletes_in_batches() {
         "one batch went, from the end"
     );
     store.remove(id).unwrap();
-    assert!(store.list().unwrap().is_empty());
+    assert_eq!(store.list().unwrap().len(), 0);
     assert_eq!(
         disk.seen.load(Ordering::SeqCst),
         2 + 3,

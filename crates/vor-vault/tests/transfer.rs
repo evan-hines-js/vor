@@ -815,13 +815,8 @@ fn shared_conflict(devices: &Devices) -> vor_vault::directory::DirectoryEntry {
         .versions()
         .shown()
         .any(|v| v.kind() == vor_vault::directory::EntryKind::Deleted));
-    for peer in 1..7 {
-        let actual = devices.vaults[peer]
-            .access()
-            .unwrap()
-            .directory()
-            .unwrap()
-            .remove(0);
+    for vault in &devices.vaults[1..7] {
+        let actual = vault.access().unwrap().directory().unwrap().remove(0);
         assert_eq!(actual, expected);
     }
     expected
@@ -1208,12 +1203,15 @@ fn the_owner_never_sends_a_commit_past_an_unproved_epoch() {
         link.run(&mut devices.ends(0, 1)).unwrap(),
         ExchangeOutcome::Retry
     );
-    assert!(devices.vaults[0]
-        .access()
-        .unwrap()
-        .lagging_members()
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        devices.vaults[0]
+            .access()
+            .unwrap()
+            .lagging_members()
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 /// A member that durably applied a commit whose acknowledgement was lost

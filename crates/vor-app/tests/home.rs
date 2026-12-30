@@ -945,9 +945,9 @@ fn reopened_shared_vaults_use_adoption_identities_after_slot_reuse() {
         let forgotten = desk.run(serde_json::json!({
             "kind": "forget_shared", "shared": expected, "password": "pw"
         }));
-        assert!(forgotten["shared"].as_array().unwrap().is_empty());
+        assert_eq!(forgotten["shared"].as_array().unwrap().len(), 0);
         let reopened = desk.lock_and_open();
-        assert!(reopened["shared"].as_array().unwrap().is_empty());
+        assert_eq!(reopened["shared"].as_array().unwrap().len(), 0);
     }
 }
 

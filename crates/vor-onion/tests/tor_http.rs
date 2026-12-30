@@ -113,7 +113,7 @@ async fn absolute_urls_are_rejected_before_any_dial() {
             .unwrap_err(),
         HttpError::InvalidRequest
     );
-    assert!(egress.calls().await.is_empty());
+    assert_eq!(egress.calls().await.len(), 0);
 }
 
 #[tokio::test(start_paused = true)]

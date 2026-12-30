@@ -26,8 +26,7 @@ pub(crate) fn load(local: &LocalVault) -> Result<RelayChoices, AppError> {
     Ok(local
         .device_setting::<Sealed>()
         .map_err(AppError::from)?
-        .map(|sealed| sealed.0)
-        .unwrap_or_default())
+        .map_or_default(|sealed| sealed.0))
 }
 
 /// Seal `choices` as the vault's latest.

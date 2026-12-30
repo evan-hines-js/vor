@@ -132,9 +132,8 @@ fn lock_all_memory() -> SwapProtection {
 }
 
 pub(crate) fn this_computer(protection: Option<SwapProtection>) -> ThisComputer {
-    let random = std::fs::read_to_string("/etc/crypttab")
-        .map(|table| random_key_names(&table))
-        .unwrap_or_default();
+    let random =
+        std::fs::read_to_string("/etc/crypttab").map_or_default(|table| random_key_names(&table));
     let proc_mounted = std::path::Path::new("/proc/self").exists();
     let swaps = swap_list(std::fs::read_to_string("/proc/swaps"), proc_mounted).map(|list| {
         swap_entries(&list)
@@ -357,7 +356,7 @@ mod tests {
                 ("/swap.img".to_owned(), false)
             ]
         );
-        assert!(swap_entries("Filename Type Size Used Priority\n").is_empty());
+        assert_eq!(swap_entries("Filename Type Size Used Priority\n"), []);
     }
 
     #[test]

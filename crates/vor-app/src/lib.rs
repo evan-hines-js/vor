@@ -5261,7 +5261,7 @@ mod tests {
             );
             assert_eq!(applied(&app, shared).len(), copies + 1);
         }
-        assert!(applied(&app, VaultName::Private).is_empty());
+        assert_eq!(applied(&app, VaultName::Private).len(), 0);
         let first = applied(&app, shared)[0];
         assert!(matches!(app.unapplied(first), Err(AppError::BundleApplied)));
     }
@@ -6158,7 +6158,7 @@ mod tests {
             let reply = answer(&mut app, request);
             assert_eq!(reply["kind"], "approval", "{request}: {reply}");
             assert_eq!(reply["approval"]["factor"], "password");
-            assert!(!reply["approval"]["lines"].as_array().unwrap().is_empty());
+            assert_ne!(reply["approval"]["lines"].as_array().unwrap().len(), 0);
             shown.push(reply["approval"]["plan"].clone());
             assert_eq!(
                 shared(&mut app)["onion_retention"],

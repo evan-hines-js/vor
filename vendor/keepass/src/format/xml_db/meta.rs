@@ -292,17 +292,11 @@ pub struct Binary {
 }
 
 impl Binary {
-    pub(crate) fn xml_to_db(
-        self,
-        inner_decryptor: &mut dyn crate::crypt::ciphers::Cipher,
-        limits: &crate::db::OpenLimits,
-    ) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
-        let mut data = crate::secret::secret(base64_engine::STANDARD.decode(self.value)?);
+    pub(crate) fn xml_to_db(self, limits: &crate::db::OpenLimits) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
+        // the document's text is the decrypted attachment, encoded
+        let encoded = crate::secret::secret(self.value);
+        let mut data = crate::secret::secret(base64_engine::STANDARD.decode(&*encoded)?);
         let protected = self.protected.unwrap_or(false);
-
-        if protected {
-            data = inner_decryptor.decrypt(&data)?;
-        }
 
         // A self-closing element carries no gzip stream even when marked Compressed.
         if self.compressed.unwrap_or(false) && !data.is_empty() {

@@ -1,7 +1,7 @@
 # Format period timestamps without calendar-range panics
 
-Base: published tor-hscrypto 0.48.0, Arti commit
-`7c038125baef924a4bf287429c192c5af606f79c` (`crates/tor-hscrypto`).
+Base: published tor-hscrypto 0.49.0, Arti commit
+`1feb307b60d84e6e87d5477728d2465b785e2f42` (`crates/tor-hscrypto`).
 Not yet submitted upstream. MIT OR Apache-2.0, like Arti.
 
 0001 uses checked Jiff timestamps for onion-service period diagnostics.

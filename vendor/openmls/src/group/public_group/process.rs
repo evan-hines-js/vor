@@ -2,8 +2,6 @@
 //! public groups.
 
 use openmls_traits::crypto::OpenMlsCrypto;
-
-use crate::group::LeafNodeLifetimePolicy;
 use tls_codec::Serialize;
 
 use crate::{
@@ -17,7 +15,7 @@ use crate::{
     },
     group::{
         errors::ValidationError, past_secrets::MessageSecretsStore, proposal_store::QueuedProposal,
-        PublicProcessMessageError,
+        LeafNodeLifetimePolicy, PublicProcessMessageError,
     },
     messages::proposals::Proposal,
 };
@@ -174,23 +172,24 @@ impl PublicGroup {
         crypto: &impl OpenMlsCrypto,
         message: impl Into<ProtocolMessage>,
     ) -> Result<ProcessedMessage, PublicProcessMessageError> {
-        self.process_message_with_clock(crypto, message, &openmls_traits::clock::SystemClock)
+        self.process_message_with_lifetime_policy(crypto, message, LeafNodeLifetimePolicy::Verify)
     }
 
-    /// Process a public message with the provider's crypto backend and validation clock.
-    pub fn process_message_with_provider(
-        &self,
-        provider: &impl openmls_traits::OpenMlsProvider,
-        message: impl Into<ProtocolMessage>,
-    ) -> Result<ProcessedMessage, PublicProcessMessageError> {
-        self.process_message_with_clock(provider.crypto(), message, provider.clock())
-    }
-
-    fn process_message_with_clock(
+    /// Like [`Self::process_message`], but checks the lifetimes of the key
+    /// packages in Add proposals under `lifetime_policy`.
+    /// [`Self::process_message`] uses [`LeafNodeLifetimePolicy::Verify`].
+    ///
+    #[cfg_attr(
+        feature = "extensions-draft",
+        doc = "If the call returns a [`ProcessedMessageContent::UnresolvedAppDataCommit`],\n\
+        [`PublicGroup::stage_app_data_commit()`] checks the commit under the same\n\
+        policy.\n"
+    )]
+    pub fn process_message_with_lifetime_policy(
         &self,
         crypto: &impl OpenMlsCrypto,
         message: impl Into<ProtocolMessage>,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<ProcessedMessage, PublicProcessMessageError> {
         let protocol_message = message.into();
         // Checks the following semantic validation:
@@ -218,7 +217,7 @@ impl PublicGroup {
         let unverified_message = self
             .parse_message(decrypted_message, None)
             .map_err(PublicProcessMessageError::from)?;
-        self.process_unverified_message(crypto, unverified_message, clock)
+        self.process_unverified_message(crypto, unverified_message, lifetime_policy)
     }
 
     #[cfg(feature = "extensions-draft")]
@@ -240,11 +239,12 @@ impl PublicGroup {
         unresolved_commit: UnresolvedAppDataCommit,
         app_data_dict_updates: Option<AppDataUpdates>,
     ) -> Result<StagedCommit, StageCommitError> {
+        let lifetime_policy = unresolved_commit.lifetime_policy();
         self.stage_commit_with_app_data_updates(
             &unresolved_commit.into_content(),
             crypto,
             app_data_dict_updates,
-            &openmls_traits::clock::SystemClock,
+            lifetime_policy,
         )
     }
 
@@ -269,9 +269,11 @@ impl PublicGroup {
         processed_message: ProcessedMessage,
         app_data_dict_updates: Option<AppDataUpdates>,
     ) -> Result<ProcessedMessage, ResolveAppDataCommitError> {
-        processed_message.resolve_app_data_commit(|unresolved_commit| {
-            self.stage_app_data_commit(crypto, unresolved_commit, app_data_dict_updates)
-        })
+        let (unresolved_commit, with_staged_commit) =
+            processed_message.split_unresolved_app_data_commit()?;
+        let staged_commit =
+            self.stage_app_data_commit(crypto, unresolved_commit, app_data_dict_updates)?;
+        Ok(with_staged_commit(staged_commit))
     }
 }
 
@@ -306,28 +308,30 @@ impl PublicGroup {
         &self,
         crypto: &impl OpenMlsCrypto,
         unverified_message: UnverifiedMessage,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<ProcessedMessage, PublicProcessMessageError> {
         // Checks the following semantic validation:
         //  - ValSem010
         //  - ValSem246 (as part of ValSem010)
         //  - https://validation.openmls.tech/#valn1203
-        let verified =
-            unverified_message.verify(
-                self.ciphersuite(),
-                crypto,
-                self.version(),
-                clock,
-                LeafNodeLifetimePolicy::Verify,
-            )?;
+        let verified = unverified_message.verify(
+            self.ciphersuite(),
+            crypto,
+            self.version(),
+            lifetime_policy,
+        )?;
         let content = verified.content;
         let credential = verified.credential;
 
         #[cfg_attr(not(feature = "extensions-draft"), allow(unused_mut))]
         let mut processed = match content.sender() {
-            Sender::Member(_) | Sender::NewMemberCommit | Sender::NewMemberProposal => {
-                self.process_internal_authenticated_content(crypto, content, credential, clock)?
-            }
+            Sender::Member(_) | Sender::NewMemberCommit | Sender::NewMemberProposal => self
+                .process_internal_authenticated_content(
+                    crypto,
+                    content,
+                    credential,
+                    lifetime_policy,
+                )?,
             Sender::External(_) => {
                 self.process_external_authenticated_content(crypto, content, credential)?
             }
@@ -346,7 +350,7 @@ impl PublicGroup {
         crypto: &impl OpenMlsCrypto,
         content: AuthenticatedContent,
         credential: Credential,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<ProcessedMessage, PublicProcessMessageError> {
         let sender = content.sender().clone();
         let authenticated_data = content.authenticated_data().to_owned();
@@ -381,8 +385,11 @@ impl PublicGroup {
                     let app_data_update_proposals =
                         committed_app_data_update_proposals(commit, &self.proposal_store);
                     if !app_data_update_proposals.is_empty() {
-                        let unresolved_commit =
-                            UnresolvedAppDataCommit::new(content, app_data_update_proposals);
+                        let unresolved_commit = UnresolvedAppDataCommit::new(
+                            content,
+                            app_data_update_proposals,
+                            lifetime_policy,
+                        );
                         return Ok(ProcessedMessage::new(
                             self.group_id().clone(),
                             self.group_context().epoch(),
@@ -400,7 +407,7 @@ impl PublicGroup {
                 #[cfg(not(feature = "extensions-draft"))]
                 let _ = commit;
 
-                let staged_commit = self.stage_commit(&content, crypto, clock)?;
+                let staged_commit = self.stage_commit(&content, crypto, lifetime_policy)?;
                 ProcessedMessageContent::StagedCommitMessage(Box::new(staged_commit))
             }
         };
@@ -474,6 +481,48 @@ impl PublicGroup {
                 ))
             }
             FramedContentBody::Proposal(Proposal::Add(_)) => {
+                let content = ProcessedMessageContent::ProposalMessage(Box::new(
+                    QueuedProposal::from_authenticated_content_by_ref(
+                        self.ciphersuite(),
+                        crypto,
+                        content,
+                    )?,
+                ));
+                Ok(ProcessedMessage::new(
+                    self.group_id().clone(),
+                    self.group_context().epoch(),
+                    sender,
+                    data,
+                    content,
+                    credential,
+                    #[cfg(feature = "virtual-clients-draft")]
+                    None,
+                ))
+            }
+            // RFC 9420 §12.1.8 permits external senders to send PreSharedKey
+            // proposals.
+            FramedContentBody::Proposal(Proposal::PreSharedKey(_)) => {
+                let content = ProcessedMessageContent::ProposalMessage(Box::new(
+                    QueuedProposal::from_authenticated_content_by_ref(
+                        self.ciphersuite(),
+                        crypto,
+                        content,
+                    )?,
+                ));
+                Ok(ProcessedMessage::new(
+                    self.group_id().clone(),
+                    self.group_context().epoch(),
+                    sender,
+                    data,
+                    content,
+                    credential,
+                    #[cfg(feature = "virtual-clients-draft")]
+                    None,
+                ))
+            }
+            // RFC 9420 §12.1.8.2 permits external senders to send ReInit
+            // proposals.
+            FramedContentBody::Proposal(Proposal::ReInit(_)) => {
                 let content = ProcessedMessageContent::ProposalMessage(Box::new(
                     QueuedProposal::from_authenticated_content_by_ref(
                         self.ciphersuite(),

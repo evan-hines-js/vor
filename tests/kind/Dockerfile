@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # The base image carries the toolchain rust-toolchain.toml pins, which the
 # build then uses.
-FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
+FROM rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-dev pkg-config libssl-dev libdbus-1-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./

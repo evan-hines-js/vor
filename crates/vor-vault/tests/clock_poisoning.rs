@@ -160,8 +160,7 @@ fn revisions(vault: &Vault, name: &str) -> std::collections::BTreeSet<vor_core::
         .unwrap()
         .into_iter()
         .find(|row| row.name() == name)
-        .map(|row| row.revisions())
-        .unwrap_or_default()
+        .map_or_default(|row| row.revisions())
 }
 
 /// Every revision `vault` shows for `secret`.
@@ -324,7 +323,7 @@ fn valid_signatures_under_a_foreign_authority_do_not_authorize_clock_claims() {
     assert!(vor_core::vault::SealedVersion::decode(&entry.sealed().encode()).is_ok());
     let frame = sealed(&entry.sealed().encode());
     assert!(inject(&mut writer_vault, &mut owner, vec![frame]).is_err());
-    assert!(owner.access().unwrap().directory().unwrap().is_empty());
+    assert_eq!(owner.access().unwrap().directory().unwrap().len(), 0);
 }
 
 /// Two colluding writers sign many throwaway versions of one key and publish

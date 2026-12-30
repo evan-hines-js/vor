@@ -1,4 +1,3 @@
-use openmls_traits::clock::{OpenMlsClock, SystemClock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(target_arch = "wasm32")]
@@ -7,7 +6,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tls_codec::{TlsDeserialize, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use crate::treesync::errors::LifetimeError;
+use crate::{group::LeafNodeLifetimePolicy, treesync::errors::LifetimeError};
 
 /// This value is used as the default lifetime if no default  lifetime is configured.
 /// The value is in seconds and amounts to 3 * 28 Days, i.e. about 3 months.
@@ -63,29 +62,17 @@ impl Lifetime {
     /// Note that the lifetime is extended 1h into the past to adapt to skewed
     /// clocks, i.e. `not_before` is set to now - 1h.
     pub fn new(t: u64) -> Self {
-        Self::with_clock(t, &SystemClock).expect("SystemTime before UNIX EPOCH!")
-    }
-
-    /// Construct a lifetime using supplied time, failing on unavailable time or overflow.
-    pub fn with_clock(t: u64, clock: &dyn OpenMlsClock) -> Option<Self> {
-        let now = clock.unix_seconds()?;
-        Some(Self {
-            not_before: now.saturating_sub(DEFAULT_KEY_PACKAGE_LIFETIME_MARGIN_SECONDS),
-            not_after: now.checked_add(t)?,
-        })
-    }
-
-    /// Construct a default lifetime with supplied time, failing on unavailable time or overflow.
-    pub fn default_with_clock(clock: &dyn OpenMlsClock) -> Option<Self> {
-        Self::with_clock(DEFAULT_KEY_PACKAGE_LIFETIME_SECONDS, clock)
-    }
-
-    /// Validate with caller-supplied Unix time and the standard lifetime boundaries.
-    pub fn validate_with_clock(&self, clock: &dyn OpenMlsClock) -> Result<(), LifetimeError> {
-        let now = clock
-            .unix_seconds()
-            .ok_or(LifetimeError::SystemTimeBeforeUnixEpoch)?;
-        self.validate_at(now)
+        let lifetime_margin: u64 = DEFAULT_KEY_PACKAGE_LIFETIME_MARGIN_SECONDS;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("SystemTime before UNIX EPOCH!")
+            .as_secs();
+        let not_before = now - lifetime_margin;
+        let not_after = now + t;
+        Self {
+            not_before,
+            not_after,
+        }
     }
 
     /// Initialize raw lifetime without skew and explicit dates.
@@ -98,7 +85,20 @@ impl Lifetime {
 
     /// Returns a [`LifetimeError`] if the lifetime is not valid.
     pub fn validate(&self) -> Result<(), LifetimeError> {
-        self.validate_with_clock(&SystemClock)
+        self.validate_with_time(SystemTime::now())
+    }
+
+    /// Returns a [`LifetimeError`] if the lifetime is not valid under
+    /// `policy`.
+    pub(crate) fn validate_with_policy(
+        &self,
+        policy: LeafNodeLifetimePolicy,
+    ) -> Result<(), LifetimeError> {
+        match policy {
+            LeafNodeLifetimePolicy::Verify => self.validate(),
+            LeafNodeLifetimePolicy::Skip => Ok(()),
+            LeafNodeLifetimePolicy::VerifyAt(unix_seconds) => self.validate_at(unix_seconds),
+        }
     }
 
     /// Returns a [`LifetimeError`] if the lifetime is not valid at the given
@@ -111,16 +111,18 @@ impl Lifetime {
         self.validate_at(duration_since_unix_epoch)
     }
 
-    fn validate_at(&self, duration_since_unix_epoch: u64) -> Result<(), LifetimeError> {
-        if self.not_after <= duration_since_unix_epoch {
+    /// Returns a [`LifetimeError`] if the lifetime is not valid at `now`, in
+    /// seconds since the Unix epoch.
+    fn validate_at(&self, now: u64) -> Result<(), LifetimeError> {
+        if self.not_after <= now {
             Err(LifetimeError::Expired {
                 not_after: self.not_after,
-                now: duration_since_unix_epoch,
+                now,
             })
-        } else if self.not_before > duration_since_unix_epoch {
+        } else if self.not_before > now {
             Err(LifetimeError::NotValidYet {
                 not_before: self.not_before,
-                now: duration_since_unix_epoch,
+                now,
             })
         } else {
             Ok(())
@@ -192,36 +194,5 @@ mod tests {
         ext_deserialized
             .validate_with_time(now_plus_1s)
             .expect_err("Lifetime should be expired");
-    }
-}
-
-#[cfg(test)]
-mod clock_tests {
-    use super::*;
-    struct FixedClock(Option<u64>);
-    impl OpenMlsClock for FixedClock {
-        fn unix_seconds(&self) -> Option<u64> {
-            self.0
-        }
-    }
-    #[test]
-    fn injected_clock_covers_boundaries_and_unavailable_time() {
-        let lifetime = Lifetime::with_clock(100, &FixedClock(Some(10_000))).unwrap();
-        assert!(lifetime
-            .validate_with_clock(&FixedClock(Some(6_399)))
-            .is_err());
-        assert!(lifetime
-            .validate_with_clock(&FixedClock(Some(6_400)))
-            .is_ok());
-        assert!(lifetime
-            .validate_with_clock(&FixedClock(Some(10_099)))
-            .is_ok());
-        assert!(lifetime
-            .validate_with_clock(&FixedClock(Some(10_100)))
-            .is_err());
-        assert!(lifetime.validate_with_clock(&FixedClock(None)).is_err());
-        assert!(Lifetime::with_clock(1, &FixedClock(None)).is_none());
-        assert!(Lifetime::with_clock(1, &FixedClock(Some(u64::MAX))).is_none());
-        assert!(Lifetime::with_clock(100, &FixedClock(Some(1))).is_some());
     }
 }

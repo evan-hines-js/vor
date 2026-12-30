@@ -9,10 +9,10 @@ Subject: [PATCH] Allow bounded response timeouts for anonymized directory
  1 file changed, 136 insertions(+), 14 deletions(-)
 
 diff --git a/crates/tor-dirclient/src/lib.rs b/crates/tor-dirclient/src/lib.rs
-index db2de3a..d06e910 100644
+index f079fe3..ec986d2 100644
 --- a/crates/tor-dirclient/src/lib.rs
 +++ b/crates/tor-dirclient/src/lib.rs
-@@ -266,6 +266,29 @@ pub async fn send_request<R, S, SP>(
+@@ -265,6 +265,75 @@ pub async fn send_request<R, S, SP>(
      stream: &mut S,
      source: Option<SourceInfo>,
  ) -> Result<DirResponse>
@@ -21,14 +21,42 @@ index db2de3a..d06e910 100644
 +    S: AsyncRead + AsyncWrite + Send + Unpin,
 +    SP: SleepProvider,
 +{
-+    send_request_with_response_timeout(runtime, req, stream, source, Duration::from_secs(10)).await
++    // Just like with the other timeouts in this code, this should probably be
++    // configurable and may even be too much.
++    let headers = Duration::from_secs(10);
++    // TODO(cve): This should be configurable.
++    // Originally, this was set to 10s, however we have bumped it to 60s for
++    // the following reasons:
++    // 1. The largest possible netdoc to retrieve is /tor/server/all, which is
++    //    roughly 30MB = 240 Megabit with an average gzip compression applied.
++    // 2. Downloading this before the 10s timeout completes would require an
++    //    internet bandwidth of at least 24Mbit/s.
++    // 3. According to Wikipedia (Nov. 2026), there are at least 17 countries
++    //    where the average internet speed is below 24Mbit/s.  Besides, there
++    //    may be other conditions which might make the connection slower, such
++    //    as a DoS, sharing a coaxial cable with neighbors, etc.
++    // 4. Assuming a speed of 5Mbit/s, downloading /tor/server/all compressed
++    //    would take 48s.  In order to be a bit more tolerant, we round it up
++    //    to 60s.
++    //
++    // I am aware that these estimates are probably unrealistic because
++    // downloading all plain descriptors is an edge-case that almost no client
++    // uses.  However, it should still be a reasonable upper bound, given that
++    // certain bridges may even have a bandwidth as low as 1Mbit/s.
++    //
++    // For directory mirrors and authorities, this should not be a problem,
++    // because they do not download the descriptors in bulk but rather
++    // individually across multiple requests or potentially not at all, in the
++    // case of an authority, which may even get the descriptor POSTed to them.
++    let body = Duration::from_secs(60);
++    send_request_within(runtime, req, stream, source, headers, body).await
 +}
 +
 +/// Fetch or upload a directory object with a caller-selected response timeout.
 +///
 +/// This is [`send_request`] with a separate limit for reading the response
 +/// headers and body. An anonymized request can use its circuit's adaptive
-+/// round-trip estimate instead of the ten-second direct-directory default.
++/// round-trip estimate instead of the direct-directory defaults.
 +/// The caller must still bound the whole operation, including writes, if it
 +/// requires a total request deadline. Size limits and response validation are
 +/// identical to [`send_request`].
@@ -39,29 +67,46 @@ index db2de3a..d06e910 100644
 +    source: Option<SourceInfo>,
 +    response_timeout: Duration,
 +) -> Result<DirResponse>
++where
++    R: request::Requestable + ?Sized,
++    S: AsyncRead + AsyncWrite + Send + Unpin,
++    SP: SleepProvider,
++{
++    send_request_within(runtime, req, stream, source, response_timeout, response_timeout).await
++}
++
++/// Fetch or upload a directory object, reading its response headers and its
++/// body each within a limit of its own.
++async fn send_request_within<R, S, SP>(
++    runtime: &SP,
++    req: &R,
++    stream: &mut S,
++    source: Option<SourceInfo>,
++    header_timeout: Duration,
++    body_timeout: Duration,
++) -> Result<DirResponse>
  where
      R: request::Requestable + ?Sized,
      S: AsyncRead + AsyncWrite + Send + Unpin,
-@@ -302,7 +325,7 @@ where
+@@ -301,7 +370,7 @@ where
      let mut buffered = BufReader::new(stream);
  
      // Handle the response
 -    let header = read_headers(runtime, &mut buffered)
-+    let header = read_headers(runtime, &mut buffered, response_timeout)
++    let header = read_headers(runtime, &mut buffered, header_timeout)
          .await
          .map_err(wrap_err)?;
      if header.status != Some(200) {
-@@ -320,7 +343,8 @@ where
+@@ -319,7 +388,7 @@ where
          get_decoder(buffered, header.encoding.as_deref(), anonymized).map_err(wrap_err)?;
  
      let mut result = Vec::new();
 -    let ok = read_and_decompress(runtime, &mut decoder, maxlen, &mut result).await;
-+    let ok =
-+        read_and_decompress(runtime, &mut decoder, maxlen, &mut result, response_timeout).await;
++    let ok = read_and_decompress(runtime, &mut decoder, maxlen, &mut result, body_timeout).await;
  
      let ok = match (partial_ok, ok, result.len()) {
          (true, Err(e), n) if n > 0 => {
-@@ -351,14 +375,15 @@ const MAX_HEADERS_LEN: usize = 16384;
+@@ -350,14 +419,15 @@ const MAX_HEADERS_LEN: usize = 16384;
  /// Read and parse HTTP/1 headers from `stream`.
  ///
  /// Wraps around [`read_headers_internal()`] with a timeout.
@@ -81,7 +126,7 @@ index db2de3a..d06e910 100644
      runtime
          .timeout(read_timeout, read_headers_internal(stream))
          .await
-@@ -461,6 +486,7 @@ async fn read_and_decompress<S, SP>(
+@@ -460,6 +530,7 @@ async fn read_and_decompress<S, SP>(
      mut stream: S,
      maxlen: usize,
      result: &mut Vec<u8>,
@@ -89,17 +134,39 @@ index db2de3a..d06e910 100644
  ) -> RequestResult<()>
  where
      S: AsyncRead + Unpin,
-@@ -468,9 +494,6 @@ where
+@@ -467,31 +538,6 @@ where
  {
      let buffer_window_size = 1024;
      let mut written_total: usize = 0;
--    // TODO(nickm): This should be an option, and is maybe too long.
--    // Though for some users it may be too short?
--    let read_timeout = Duration::from_secs(10);
+-    // TODO(cve): This should be configurable.
+-    // Originally, this was set to 10s, however we have bumped it to 60s for
+-    // the following reasons:
+-    // 1. The largest possible netdoc to retrieve is /tor/server/all, which is
+-    //    roughly 30MB = 240 Megabit with an average gzip compression applied.
+-    // 2. Downloading this before the 10s timeout completes would require an
+-    //    internet bandwidth of at least 24Mbit/s.
+-    // 3. According to Wikipedia (Nov. 2026), there are at least 17 countries
+-    //    where the average internet speed is below 24Mbit/s.  Besides, there
+-    //    may be other conditions which might make the connection slower, such
+-    //    as a DoS, sharing a coaxial cable with neighbors, etc.
+-    // 4. Assuming a speed of 5Mbit/s, downloading /tor/server/all compressed
+-    //    would take 48s.  In order to be a bit more tolerant, we round it up
+-    //    to 60s.
+-    //
+-    // I am aware that these estimates are probably unrealistic because
+-    // downloading all plain descriptors is an edge-case that almost no client
+-    // uses.  However, it should still be a reasonable upper bound, given that
+-    // certain bridges may even have a bandwidth as low as 1Mbit/s.
+-    //
+-    // For directory mirrors and authorities, this should not be a problem,
+-    // because they do not download the descriptors in bulk but rather
+-    // individually across multiple requests or potentially not at all, in the
+-    // case of an authority, which may even get the descriptor POSTed to them.
+-    let read_timeout = Duration::from_secs(60);
      let timer = runtime.sleep(read_timeout).fuse();
      futures::pin_mut!(timer);
  
-@@ -618,6 +641,78 @@ mod test {
+@@ -639,6 +685,78 @@ mod test {
  
      use futures_await_test::async_test;
  
@@ -178,7 +245,7 @@ index db2de3a..d06e910 100644
      // Basic decompression wrapper.
      async fn decomp_basic(
          encoding: Option<&str>,
-@@ -635,7 +730,14 @@ mod test {
+@@ -656,7 +774,14 @@ mod test {
              Err(e) => return (Err(e), output),
          };
  
@@ -194,7 +261,7 @@ index db2de3a..d06e910 100644
  
          (r, output)
      }
-@@ -739,20 +841,35 @@ mod test {
+@@ -760,20 +885,35 @@ mod test {
          let text = b"HTTP/1.0 200 OK\r\nDate: ignored\r\nContent-Encoding: Waffles\r\n\r\n";
  
          let mut s = &text[..];
@@ -233,7 +300,7 @@ index db2de3a..d06e910 100644
  
          assert_eq!(h.status, Some(404));
          assert!(h.encoding.is_none());
-@@ -764,7 +881,12 @@ mod test {
+@@ -785,7 +925,12 @@ mod test {
      fn headers_bogus() {
          let text = b"HTTP/999.0 WHAT EVEN\r\n\r\n";
          let mut s = &text[..];

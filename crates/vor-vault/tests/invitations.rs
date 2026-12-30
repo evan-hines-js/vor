@@ -455,14 +455,14 @@ fn an_invitation_is_served_at_its_own_address_only_while_answerable() {
         .unwrap()
         .cancel_invitation(revoked.id())
         .unwrap();
-    assert!(hosted_invitations(&owner).is_empty());
+    assert_eq!(hosted_invitations(&owner).len(), 0);
 
     // Gone once it expires unused.
     let expiring = owner.create_invitation(free).unwrap();
     assert!(clock.advance(std::time::Duration::from_secs(
         vor_crypto::pairing::INVITATION_LIFETIME_SECONDS
     )));
-    assert!(hosted_invitations(&owner).is_empty());
+    assert_eq!(hosted_invitations(&owner).len(), 0);
     owner.access_mut().unwrap().expire_invitations().unwrap();
     drop(expiring);
 
@@ -520,7 +520,7 @@ fn an_invitation_is_served_at_its_own_address_only_while_answerable() {
     assert!(!hosted_invitations(&owner)
         .iter()
         .any(|(id, _)| *id == other_invitation));
-    assert!(hosted_invitations(&owner).is_empty());
+    assert_eq!(hosted_invitations(&owner).len(), 0);
 
     // Used by a device removed before it met the owner: gone with the removal.
     let departing = vor_test_fixtures::invitation_attempt(&mut owner, provider("departing"));
@@ -529,7 +529,7 @@ fn an_invitation_is_served_at_its_own_address_only_while_answerable() {
         .unwrap();
     assert_eq!(hosted_invitations(&owner).len(), 1);
     vor_test_fixtures::remove(&mut owner, departed);
-    assert!(hosted_invitations(&owner).is_empty());
+    assert_eq!(hosted_invitations(&owner).len(), 0);
 
     // A join hello on an epoch address gets no reply.
     let pending = vor_test_fixtures::invitation_attempt(&mut owner, provider("pending"));
@@ -613,7 +613,7 @@ fn a_used_invitation_ends_at_its_bound_lifetime_or_its_device_admission() {
     let checkpoint = met.save_sealed(&key).unwrap();
     let mut joined = vor_test_fixtures::installed(&mut owner, met, &dir.path().join("met.db"));
     vor_test_fixtures::connect(&mut joined.state().member().unwrap(), &mut owner).unwrap();
-    assert!(hosted_invitations(&owner).is_empty());
+    assert_eq!(hosted_invitations(&owner).len(), 0);
     let met = JoinAttempt::load(&key, &checkpoint, provider("met again")).unwrap();
     assert!(!join_answer(&mut owner, &met));
 
@@ -635,7 +635,7 @@ fn a_used_invitation_ends_at_its_bound_lifetime_or_its_device_admission() {
             ))
             .expect("a bound invitation outlives an open one")
     ));
-    assert!(hosted_invitations(&owner).is_empty());
+    assert_eq!(hosted_invitations(&owner).len(), 0);
     assert!(!join_answer(&mut owner, &used));
 }
 

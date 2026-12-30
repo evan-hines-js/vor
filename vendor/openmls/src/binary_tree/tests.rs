@@ -275,6 +275,7 @@ fn diff_regrow_after_shrink() {
     tree.merge_diff(staged);
     assert_eq!(tree.leaf_by_index(LeafNodeIndex::new(2)), &0);
     assert_eq!(tree.leaf_by_index(LeafNodeIndex::new(3)), &0);
+    assert_eq!(tree.parent_by_index(ParentNodeIndex::new(1)), &0);
     assert_eq!(tree.parent_by_index(ParentNodeIndex::new(2)), &0);
 }
 

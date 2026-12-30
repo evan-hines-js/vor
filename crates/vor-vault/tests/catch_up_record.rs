@@ -59,7 +59,7 @@ fn a_member_keeps_no_catch_up_record() {
         .access()
         .and_then(|grant| grant.lagging_members())
         .is_err());
-    assert!(retained(&directory.path().join("1.db")).is_empty());
+    assert_eq!(retained(&directory.path().join("1.db")).len(), 0);
 }
 
 /// The owner limits how long superseded onion routes remain hosted, not how

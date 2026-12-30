@@ -18,22 +18,14 @@ yanked = "deny"
 unmaintained = "all"
 unsound = "all"
 ignore = [
-    # Only the transitive 4.1.3 line still needs the workaround. Its AVX-512
-    # backend requires nightly; scripts/fuzz.sh selects serial on nightly.
-    { id = "RUSTSEC-2026-0620", reason = "4.1.3 on pinned stable or serial on nightly; workspace dalek 5 is patched" },
     # rsa 0.9 Marvin timing attack on private-key decryption/signing. Reached
     # through arti's ssh-key fork for keystore parsing and Tor's legacy RSA
     # identity verification; Vor performs no RSA private-key operation.
     { id = "RUSTSEC-2023-0071", reason = "arti uses RSA public-key verification only; no RSA private-key op" },
-    # glib 0.18 VariantStrIter unsoundness. Linux-only, pulled by Tauri's
-    # gtk 0.18 stack; Vor never calls GVariant string iteration. Fixed in
-    # glib 0.20, which Tauri/wry/tao/muda have not adopted.
-    { id = "RUSTSEC-2024-0429", reason = "Tauri gtk 0.18 stack; VariantStrIter unused by Vor" },
     # Unmaintained build-time proc macros with no successor in the upstream
     # crates that pull them: paste (arti pwd-grp/tor-config),
-    # proc-macro-error (Tauri glib-macros), proc-macro-error2 (arti getset).
+    # proc-macro-error2 (arti getset).
     { id = "RUSTSEC-2024-0436", reason = "build-time proc macro via arti; no upstream replacement yet" },
-    { id = "RUSTSEC-2024-0370", reason = "build-time proc macro via Tauri glib-macros; no upstream replacement yet" },
     { id = "RUSTSEC-2026-0173", reason = "build-time proc macro via arti getset; no upstream replacement yet" },
 ]
 
@@ -110,7 +102,7 @@ skip-tree = []
 
 [sources]
 # crates.io only. No git dependencies. The vendored OpenMLS, HPKE,
-# openssl-src, clipboard-plugin and Arti 0.48 (arti-client,
+# openssl-src, clipboard-plugin and Arti 0.49 (arti-client,
 # tor-circmgr, tor-dirmgr, tor-persist, tor-hsservice) packages under vendor/
 # are path dependencies selected by `[patch.crates-io]`; cargo-deny treats
 # path sources as local and they are reviewed through patches/ (see

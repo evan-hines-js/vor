@@ -63,7 +63,7 @@ fn access_request_binds_the_joining_device_and_vault_before_approval() {
             &vor_test_fixtures::admission(&verified, vor_core::vault::MemberAccess::ReadWrite),
         )
         .unwrap();
-    assert!(!added.welcome().as_bytes().is_empty());
+    assert_ne!(added.welcome().as_bytes().len(), 0);
     assert_eq!(owner.epoch().get(), 1);
     assert!(owner.contains_device(attempt.device_id()));
     let foreign = GroupSession::create(

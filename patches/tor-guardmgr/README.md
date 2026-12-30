@@ -1,7 +1,7 @@
 # Checked guard history and maintained duration diagnostics
 
-Base: published tor-guardmgr 0.48.0, Arti commit
-`7c038125baef924a4bf287429c192c5af606f79c` (`crates/tor-guardmgr`).
+Base: published tor-guardmgr 0.49.0, Arti commit
+`1feb307b60d84e6e87d5477728d2465b785e2f42` (`crates/tor-guardmgr`).
 Upstream: https://gitlab.torproject.org/tpo/core/arti. Not yet submitted.
 
 Apply 0001 with `git am`. The normalized manifest and Arti licenses live in

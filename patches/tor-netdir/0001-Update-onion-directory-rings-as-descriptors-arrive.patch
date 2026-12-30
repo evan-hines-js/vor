@@ -28,10 +28,10 @@ index 2378ada..e729857 100644
      pub(crate) fn params(&self) -> &HsDirParams {
          &self.params
 diff --git a/crates/tor-netdir/src/lib.rs b/crates/tor-netdir/src/lib.rs
-index 72004f6..1f77e3d 100644
+index 36d6946..271916d 100644
 --- a/crates/tor-netdir/src/lib.rs
 +++ b/crates/tor-netdir/src/lib.rs
-@@ -990,7 +990,7 @@ impl PartialNetDir {
+@@ -981,7 +981,7 @@ impl PartialNetDir {
      #[allow(clippy::needless_pass_by_value)] // prev might, or might not, be stored
      pub fn fill_from_previous_netdir(&mut self, prev: Arc<NetDir>) {
          for md in prev.mds.iter().flatten() {
@@ -40,7 +40,7 @@ index 72004f6..1f77e3d 100644
          }
  
          #[cfg(feature = "hs-common")]
-@@ -1037,7 +1037,7 @@ impl MdReceiver for PartialNetDir {
+@@ -1028,7 +1028,7 @@ impl MdReceiver for PartialNetDir {
          self.netdir.missing_microdescs()
      }
      fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool {
@@ -49,7 +49,7 @@ index 72004f6..1f77e3d 100644
      }
      fn n_missing(&self) -> usize {
          self.netdir.n_missing()
-@@ -1052,8 +1052,8 @@ impl NetDir {
+@@ -1043,8 +1043,8 @@ impl NetDir {
  
      /// Add `md` to this NetDir.
      ///
@@ -60,7 +60,7 @@ index 72004f6..1f77e3d 100644
          if let Some(rsidx) = self.rsidx_by_missing.remove(md.digest()) {
              assert_eq!(self.c_relays()[rsidx].md_digest(), md.digest());
  
-@@ -1070,11 +1070,11 @@ impl NetDir {
+@@ -1061,11 +1061,11 @@ impl NetDir {
                  self.rsidx_by_missing.shrink_to_fit();
              }
  
@@ -74,7 +74,7 @@ index 72004f6..1f77e3d 100644
      }
  
      /// Construct a (possibly invalid) Relay object from a routerstatus and its
-@@ -2109,7 +2109,29 @@ impl MdReceiver for NetDir {
+@@ -2102,7 +2102,29 @@ impl MdReceiver for NetDir {
          Box::new(self.rsidx_by_missing.keys())
      }
      fn add_microdesc(&mut self, md: MicrodescAndHash) -> bool {
@@ -105,7 +105,7 @@ index 72004f6..1f77e3d 100644
      }
      fn n_missing(&self) -> usize {
          self.rsidx_by_missing.len()
-@@ -3128,3 +3150,82 @@ mod test {
+@@ -3105,3 +3127,91 @@ mod test {
          }
      }
  }
@@ -115,13 +115,22 @@ index 72004f6..1f77e3d 100644
 +    use crate as tor_netdir;
 +    use std::collections::BTreeSet;
 +    use tor_netdir::{MdReceiver, PartialNetDir};
++    use tor_netdoc::doc::netstatus::SharedRandStatusConstructor;
 +
 +    #[test]
 +    fn late_microdescriptors_join_the_onion_directory_ring() {
 +        let (consensus, descriptors) = tor_netdir::testnet::construct_custom_network(
-+            |_, _, bld| {
-+                bld.shared_rand_cur(7, [1; 32].into(), None)
-+                    .shared_rand_prev(7, [2; 32].into(), None);
++            |_, _, consensus| {
++                let drawn = |value: [u8; 32]| {
++                    SharedRandStatusConstructor {
++                        n_reveals: 7,
++                        value: value.into(),
++                    }
++                    .construct()
++                };
++                let drawn_values = &mut consensus.preamble.shared_rand;
++                drawn_values.shared_rand_current_value = Some(drawn([1; 32]));
++                drawn_values.shared_rand_previous_value = Some(drawn([2; 32]));
 +            },
 +            None,
 +        )

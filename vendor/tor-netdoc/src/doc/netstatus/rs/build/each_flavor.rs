@@ -21,7 +21,7 @@ ns_use_this_variety! {
 /// A Builder object for creating a RouterStatus and adding it to a
 /// consensus.
 #[cfg_attr(docsrs, doc(cfg(feature = "build_docs")))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RouterStatusBuilder {
     /// See [`RouterStatus::nickname`].
     nickname: Option<String>,
@@ -38,22 +38,13 @@ pub struct RouterStatusBuilder {
     /// See [`RouterStatus::protos`].
     protos: Option<Protocols>,
     /// See [`RouterStatus::weight`].
-    weight: Option<RelayWeight>,
+    weight: Option<RelayBandwidth>,
 }
 
 impl RouterStatusBuilder {
     /// Construct a new RouterStatusBuilder.
-    pub(crate) fn new() -> Self {
-        RouterStatusBuilder {
-            nickname: None,
-            identity: None,
-            addrs: Vec::new(),
-            doc_digest: None,
-            flags: RelayFlags::empty(),
-            version: None,
-            protos: None,
-            weight: None,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Set the nickname for this routerstatus.
@@ -122,7 +113,7 @@ impl RouterStatusBuilder {
     /// Set the weight of this routerstatus for random selection.
     ///
     /// This value is optional; it defaults to 0.
-    pub fn weight(&mut self, weight: RelayWeight) -> &mut Self {
+    pub fn weight(&mut self, weight: RelayBandwidth) -> &mut Self {
         self.weight = Some(weight);
         self
     }
@@ -150,8 +141,8 @@ impl RouterStatusBuilder {
             .as_ref()
             .ok_or(Error::CannotBuild("Missing protocols"))?
             .clone();
-        let weight = self.weight.unwrap_or(RelayWeight::Unmeasured(0));
-        let weight = RelayWeightsItem {
+        let weight = self.weight.unwrap_or(RelayBandwidth::Unmeasured(0));
+        let weight = RelayBandwidthItem {
             effective: weight,
             params: Unknown::new_discard(),
         };
@@ -206,7 +197,7 @@ impl RouterStatusBuilder {
                 known: self.flags,
                 unknown: Unknown::new_discard(),
             },
-            weight,
+            w: weight,
             port_policy: ns_expr!(None, NotPresent, Void {}),
             ed25519_id: NotPresent,
             stats: NotPresent,

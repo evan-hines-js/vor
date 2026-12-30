@@ -51,17 +51,18 @@ diff --git a/Cargo.toml b/Cargo.toml
  # default crypto provider
  getrandom = { version = "0.3", optional = true }
 diff --git a/src/handshakestate.rs b/src/handshakestate.rs
+index b2d7c32..3be5e0c 100644
 --- a/src/handshakestate.rs
 +++ b/src/handshakestate.rs
-@@ -14,6 +14,7 @@
+@@ -15,6 +15,7 @@ use crate::{
      transportstate::TransportState,
-     types::{Dh, Hash, Random},
+     types::{Checkpoint, Dh, Hash, Random},
      utils::Toggle,
 +    wipe::Wipe,
  };
  #[cfg(not(feature = "std"))]
  use alloc::boxed::Box;
-@@ -268,8 +269,9 @@
+@@ -283,8 +284,9 @@ impl HandshakeState {
                      },
                  },
                  Token::Dh(t) => {
@@ -72,7 +73,7 @@ diff --git a/src/handshakestate.rs b/src/handshakestate.rs
                  },
                  #[cfg(feature = "hfs")]
                  Token::E1 => {
-@@ -402,8 +404,9 @@
+@@ -418,8 +420,9 @@ impl HandshakeState {
                      },
                  },
                  Token::Dh(t) => {
@@ -83,22 +84,19 @@ diff --git a/src/handshakestate.rs b/src/handshakestate.rs
                  },
                  #[cfg(feature = "hfs")]
                  Token::E1 => {
-@@ -511,7 +514,10 @@
-     pub fn dangerously_get_raw_split(&mut self) -> ([u8; CIPHERKEYLEN], [u8; CIPHERKEYLEN]) {
-         let mut output = ([0u8; MAXHASHLEN], [0u8; MAXHASHLEN]);
-         self.symmetricstate.split_raw(&mut output.0, &mut output.1);
--        (output.0[..CIPHERKEYLEN].try_into().unwrap(), output.1[..CIPHERKEYLEN].try_into().unwrap())
-+        let split =
-+            (output.0[..CIPHERKEYLEN].try_into().unwrap(), output.1[..CIPHERKEYLEN].try_into().unwrap());
+@@ -530,6 +533,7 @@ impl HandshakeState {
+         let mut keys = ([0_u8; CIPHERKEYLEN], [0_u8; CIPHERKEYLEN]);
+         keys.0.copy_from_slice(&output.0[..CIPHERKEYLEN]);
+         keys.1.copy_from_slice(&output.1[..CIPHERKEYLEN]);
 +        output.zeroize();
-+        split
+         keys
      }
  
-     /// Convert this `HandshakeState` into a `TransportState` with an internally stored nonce.
 diff --git a/src/lib.rs b/src/lib.rs
+index 3e62aad..1a5fe60 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -162,6 +162,7 @@
+@@ -171,6 +171,7 @@ mod stateless_transportstate;
  mod symmetricstate;
  mod transportstate;
  mod utils;
@@ -107,12 +105,13 @@ diff --git a/src/lib.rs b/src/lib.rs
  pub mod params;
  pub mod resolvers;
 diff --git a/src/symmetricstate.rs b/src/symmetricstate.rs
+index 6ce9cd5..3c04b06 100644
 --- a/src/symmetricstate.rs
 +++ b/src/symmetricstate.rs
-@@ -6,14 +6,31 @@
+@@ -6,9 +6,10 @@ use crate::{
      constants::{CIPHERKEYLEN, MAXHASHLEN},
      error::Error,
-     types::Hash,
+     types::{Checkpoint, Hash},
 +    wipe::Wipe,
  };
  
@@ -121,13 +120,15 @@ diff --git a/src/symmetricstate.rs b/src/symmetricstate.rs
  pub(crate) struct SymmetricStateData {
      h: [u8; MAXHASHLEN],
      ck: [u8; MAXHASHLEN],
-     has_key: bool,
+@@ -23,6 +24,23 @@ pub(crate) struct SymmetricStateCheckpoint {
+     cipher_n: u64,
  }
-+
+ 
 +impl SymmetricStateData {
 +    fn wipe(&mut self) {
 +        self.h.zeroize();
 +        self.ck.zeroize();
++        self.cipher_key.zeroize();
 +    }
 +}
 +
@@ -139,28 +140,29 @@ diff --git a/src/symmetricstate.rs b/src/symmetricstate.rs
 +
 +#[cfg(feature = "zeroize")]
 +impl zeroize::ZeroizeOnDrop for SymmetricStateData {}
- 
++
  impl Default for SymmetricStateData {
      fn default() -> Self {
-@@ -63,6 +80,8 @@
-         self.inner.ck = hkdf_output.0;
+         SymmetricStateData {
+@@ -77,6 +95,8 @@ impl SymmetricState {
          self.cipherstate.set(&cipher_key, 0);
+         self.inner.cipher_key = cipher_key;
          self.inner.has_key = true;
 +        hkdf_output.zeroize();
 +        cipher_key.zeroize();
      }
  
      pub fn mix_hash(&mut self, data: &[u8]) {
-@@ -91,6 +110,8 @@
-         let mut cipher_key = [0_u8; CIPHERKEYLEN];
-         cipher_key.copy_from_slice(&hkdf_output.2[..CIPHERKEYLEN]);
+@@ -107,6 +127,8 @@ impl SymmetricState {
          self.cipherstate.set(&cipher_key, 0);
+         self.inner.cipher_key = cipher_key;
+         self.inner.has_key = true;
 +        hkdf_output.zeroize();
 +        cipher_key.zeroize();
      }
  
      pub fn has_key(&self) -> bool {
-@@ -139,6 +160,8 @@
+@@ -158,6 +180,8 @@ impl SymmetricState {
          cipher_keys.1.copy_from_slice(&hkdf_output.1[..CIPHERKEYLEN]);
          child1.set(&cipher_keys.0, 0);
          child2.set(&cipher_keys.1, 0);
@@ -169,48 +171,58 @@ diff --git a/src/symmetricstate.rs b/src/symmetricstate.rs
      }
  
      pub fn split_raw(&mut self, out1: &mut [u8], out2: &mut [u8]) {
-@@ -147,7 +170,7 @@
+@@ -173,13 +197,36 @@ impl SymmetricState {
+ 
+ impl Checkpoint<SymmetricStateCheckpoint> for SymmetricState {
+     fn checkpoint(&self) -> SymmetricStateCheckpoint {
+-        SymmetricStateCheckpoint { inner: self.inner, cipher_n: self.cipherstate.nonce() }
++        SymmetricStateCheckpoint { inner: self.inner.clone(), cipher_n: self.cipherstate.nonce() }
      }
  
-     pub(crate) fn checkpoint(&mut self) -> SymmetricStateData {
--        self.inner
-+        self.inner.clone()
-     }
- 
-     pub(crate) fn restore(&mut self, checkpoint: SymmetricStateData) {
-@@ -159,3 +182,20 @@
-         &self.inner.h[..hash_len]
-     }
- }
+     fn restore(&mut self, checkpoint: SymmetricStateCheckpoint) {
+-        self.inner = checkpoint.inner;
+         if checkpoint.inner.has_key {
+             self.cipherstate.set(&checkpoint.inner.cipher_key, checkpoint.cipher_n);
+         }
++        self.inner = checkpoint.inner;
++    }
++}
 +
 +#[cfg(all(test, feature = "zeroize"))]
 +mod tests {
 +    use super::*;
 +
 +    #[test]
-+    fn chaining_key_and_hash_are_wiped_on_drop() {
++    fn keys_and_hash_are_wiped_on_drop() {
 +        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
-+        let mut data = SymmetricStateData { h: [1; MAXHASHLEN], ck: [2; MAXHASHLEN], has_key: true };
++        let mut data = SymmetricStateData {
++            h: [1; MAXHASHLEN],
++            ck: [2; MAXHASHLEN],
++            has_key: true,
++            cipher_key: [3; CIPHERKEYLEN],
++        };
 +        wiped_on_drop(&data);
 +        let checkpoint = data.clone();
 +        data.wipe();
 +        assert_eq!(data.h, [0; MAXHASHLEN]);
 +        assert_eq!(data.ck, [0; MAXHASHLEN]);
++        assert_eq!(data.cipher_key, [0; CIPHERKEYLEN]);
 +        assert_eq!(checkpoint.ck, [2; MAXHASHLEN], "a checkpoint is its own copy");
-+    }
-+}
+     }
+ }
 diff --git a/src/types.rs b/src/types.rs
+index 950bb71..afe3cae 100644
 --- a/src/types.rs
 +++ b/src/types.rs
-@@ -2,6 +2,7 @@
- 
+@@ -3,6 +3,7 @@
  use crate::{
+     Error,
      constants::{CIPHERKEYLEN, MAXBLOCKLEN, MAXHASHLEN, TAGLEN},
 +    wipe::Wipe,
-     Error,
  };
  
-@@ -87,6 +88,8 @@
+ /// CSPRNG operations
+@@ -87,6 +88,8 @@ pub trait Cipher: Send + Sync {
          key.copy_from_slice(&ciphertext[..CIPHERKEYLEN]);
  
          self.set(&key);
@@ -219,7 +231,7 @@ diff --git a/src/types.rs b/src/types.rs
      }
  }
  
-@@ -132,6 +135,9 @@
+@@ -132,6 +135,9 @@ pub trait Hash: Send + Sync {
          self.input(&opad[..block_len]);
          self.input(&inner_output[..hash_len]);
          self.result(out);
@@ -229,7 +241,7 @@ diff --git a/src/types.rs b/src/types.rs
      }
  
      /// Derive keys as specified in the Noise spec.
-@@ -151,6 +157,7 @@
+@@ -151,6 +157,7 @@ pub trait Hash: Send + Sync {
          self.hmac(chaining_key, input_key_material, &mut temp_key);
          self.hmac(&temp_key, &[1_u8], out1);
          if outputs == 1 {
@@ -237,7 +249,7 @@ diff --git a/src/types.rs b/src/types.rs
              return;
          }
  
-@@ -158,7 +165,9 @@
+@@ -158,7 +165,9 @@ pub trait Hash: Send + Sync {
          copy_slices!(out1[0..hash_len], &mut in2);
          in2[hash_len] = 2;
          self.hmac(&temp_key, &in2[..=hash_len], out2);
@@ -247,7 +259,7 @@ diff --git a/src/types.rs b/src/types.rs
              return;
          }
  
-@@ -166,6 +175,8 @@
+@@ -166,6 +175,8 @@ pub trait Hash: Send + Sync {
          copy_slices!(out2[0..hash_len], &mut in3);
          in3[hash_len] = 3;
          self.hmac(&temp_key, &in3[..=hash_len], out3);
@@ -258,6 +270,7 @@ diff --git a/src/types.rs b/src/types.rs
  
 diff --git a/src/wipe.rs b/src/wipe.rs
 new file mode 100644
+index 0000000..745f3ce
 --- /dev/null
 +++ b/src/wipe.rs
 @@ -0,0 +1,13 @@

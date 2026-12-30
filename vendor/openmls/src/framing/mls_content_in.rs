@@ -63,8 +63,7 @@ impl FramedContentIn {
         crypto: &impl OpenMlsCrypto,
         sender_context: Option<SenderContext>,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<FramedContent, ValidationError> {
         Ok(FramedContent {
             group_id: self.group_id,
@@ -76,8 +75,7 @@ impl FramedContentIn {
                 crypto,
                 sender_context,
                 protocol_version,
-                clock,
-                lifetimes,
+                lifetime_policy,
             )?,
         })
     }
@@ -159,8 +157,7 @@ impl FramedContentBodyIn {
         crypto: &impl OpenMlsCrypto,
         sender_context: Option<SenderContext>,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<FramedContentBody, ValidationError> {
         Ok(match self {
             FramedContentBodyIn::Application(bytes) => FramedContentBody::Application(bytes),
@@ -170,8 +167,7 @@ impl FramedContentBodyIn {
                     ciphersuite,
                     sender_context,
                     protocol_version,
-                    clock,
-                    lifetimes,
+                    lifetime_policy,
                 )?)
             }
             FramedContentBodyIn::Commit(commit_in) => {
@@ -182,8 +178,7 @@ impl FramedContentBodyIn {
                     crypto,
                     sender_context,
                     protocol_version,
-                    clock,
-                    lifetimes,
+                    lifetime_policy,
                 )?))
             }
         })

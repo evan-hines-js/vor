@@ -896,13 +896,12 @@ impl Sim {
         engine
             .access()
             .and_then(|access| access.reveal_all_for_test())
-            .map(|entries| {
+            .map_or_default(|entries| {
                 entries
                     .into_iter()
                     .map(|entry| entry.name().as_str().to_owned())
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn epoch(&self, index: usize) -> Option<u64> {

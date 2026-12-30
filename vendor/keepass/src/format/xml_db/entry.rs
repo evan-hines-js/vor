@@ -6,9 +6,11 @@ use thiserror::Error;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "save_kdbx4")]
+use crate::crypt::ciphers::Cipher;
+#[cfg(feature = "save_kdbx4")]
 use crate::format::xml_db::tags::join_tags;
 use crate::{
-    crypt::{ciphers::Cipher, CryptographyError},
+    crypt::CryptographyError,
     db::{AttachmentId, Color, EntryId, EntryMut, GroupId},
     format::xml_db::{
         custom_serde::{cs_bool, cs_opt_bool, cs_opt_fromstr, cs_opt_string},
@@ -84,7 +86,6 @@ impl Entry {
         mut target: crate::db::EntryMut<'_>,
         attachments: &HashMap<crate::db::AttachmentId, crate::db::Attachment>,
         custom_icons: &HashMap<crate::db::CustomIconId, crate::db::CustomIcon>,
-        inner_decryptor: &mut dyn Cipher,
     ) -> Result<(), UnprotectError> {
         target.icon = if let Some(ci) = self.custom_icon_uuid.and_then(|ci| {
             let icon_id = crate::db::CustomIconId::from_uuid(ci.0);
@@ -105,9 +106,11 @@ impl Entry {
         for field in self.string_fields {
             let fval = field.value.value.unwrap_or_default();
             let value = if field.value.protected {
-                let fval = base64_engine::STANDARD.decode(fval)?;
-                // the decrypted bytes become the value's string without another copy
-                let fval = crate::secret::into_string_lossy(inner_decryptor.decrypt(&fval)?);
+                // the document's text is the decrypted value, encoded
+                let encoded = crate::secret::secret(fval);
+                let fval = base64_engine::STANDARD.decode(&*encoded)?;
+                // the decoded bytes become the value's string without another copy
+                let fval = crate::secret::into_string_lossy(crate::secret::secret(fval));
 
                 crate::db::Value::protected(fval)
             } else {
@@ -148,7 +151,7 @@ impl Entry {
                 }
 
                 let historical = EntryMut::new_historical(target.database_mut(), entry_id, Some(i));
-                e.xml_to_db_handle(historical, attachments, custom_icons, inner_decryptor)?;
+                e.xml_to_db_handle(historical, attachments, custom_icons)?;
             }
         }
 
@@ -621,6 +624,59 @@ mod tests {
         );
 
         assert!(deserialized.0.history.is_none());
+    }
+
+    /// pykeepass appends a field it sets to the end of `<Entry>`, after
+    /// `<Times>` and `<AutoType>`. KeePass and KeePassXC read that.
+    #[test]
+    fn test_deserialize_entry_with_fields_after_other_elements() {
+        let xml = r#"<Entry>
+            <UUID>AAECAwQFBgcICQoLDA0ODw==</UUID>
+            <String>
+                <Key>Title</Key>
+                <Value>Example Title</Value>
+            </String>
+            <Binary>
+                <Key>first</Key>
+                <Value Ref="0"/>
+            </Binary>
+            <Times>
+                <CreationTime>2023-10-05T12:34:56Z</CreationTime>
+            </Times>
+            <String>
+                <Key>Notes</Key>
+                <Value>set later</Value>
+            </String>
+            <AutoType>
+                <Enabled>True</Enabled>
+            </AutoType>
+            <String>
+                <Key>Custom</Key>
+                <Value>also later</Value>
+            </String>
+            <Binary>
+                <Key>second</Key>
+                <Value Ref="1"/>
+            </Binary>
+        </Entry>"#;
+
+        let deserialized: Test<Entry> = quick_xml::de::from_str(xml).unwrap();
+        let keys: Vec<&str> = deserialized
+            .0
+            .string_fields
+            .iter()
+            .map(|f| f.key.as_str())
+            .collect();
+        assert_eq!(keys, ["Title", "Notes", "Custom"]);
+        let binaries: Vec<&str> = deserialized
+            .0
+            .binary_fields
+            .iter()
+            .map(|f| f.key.as_str())
+            .collect();
+        assert_eq!(binaries, ["first", "second"]);
+        assert!(deserialized.0.times.is_some());
+        assert!(deserialized.0.auto_type.is_some());
     }
 
     #[test]

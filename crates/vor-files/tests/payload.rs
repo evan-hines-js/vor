@@ -423,9 +423,12 @@ fn holdings_count_only_at_their_members_own_key_and_carry_no_file() {
         SignedHoldings::parse(&found.encode().unwrap()).unwrap(),
         *found
     );
-    assert!(Held::of(&holdings_path(member).unwrap(), &value)
-        .descriptors()
-        .is_empty());
+    assert_eq!(
+        Held::of(&holdings_path(member).unwrap(), &value)
+            .descriptors()
+            .len(),
+        0
+    );
     for elsewhere in [
         ordinary(),
         holdings_path(vor_test_fixtures::clock::fixture_device(3)).unwrap(),

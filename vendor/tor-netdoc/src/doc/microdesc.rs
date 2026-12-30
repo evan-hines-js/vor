@@ -15,7 +15,7 @@
 use crate::parse::keyword::Keyword;
 use crate::parse::parser::SectionRules;
 use crate::parse::tokenize::{ItemResult, NetDocReader};
-use crate::types::family::{RelayFamily, RelayFamilyId, RelayFamilyIds};
+use crate::types::family::{HappyFamilyId, HappyFamilyIds};
 use crate::types::misc::*;
 use crate::types::policy::PortPolicy;
 use crate::util;
@@ -71,13 +71,9 @@ pub struct Microdesc {
     #[deftly(netdoc(single_arg))]
     pub ntor_onion_key: Curve25519Public,
 
-    /// Declared family for this relay.
-    #[deftly(netdoc(default(skip)))]
-    pub family: Intern<RelayFamily>,
-
     /// Family identities for this relay.
     #[deftly(netdoc(default(skip)))]
-    pub family_ids: RelayFamilyIds,
+    pub family_ids: HappyFamilyIds,
 
     /// List of IPv4 ports to which this relay will exit
     #[deftly(netdoc(keyword = "p", default(skip)))]
@@ -109,7 +105,7 @@ pub struct Microdesc {
 /// rather than the new one
 /// (`Microdesc as `[`NetdocParseable`](crate::parse2::NetdocParseable)).
 #[derive(Clone, Debug, Deftly, PartialEq, Eq, derive_more::Deref, derive_more::DerefMut)]
-#[non_exhaustive]
+#[allow(clippy::exhaustive_structs)]
 pub struct MicrodescAndHash {
     /// The microdescriptor
     #[deref]
@@ -136,17 +132,13 @@ impl Microdesc {
     pub fn ipv6_policy(&self) -> &Intern<PortPolicy> {
         &self.ipv6_policy
     }
-    /// Return the relay family for this microdesc
-    pub fn family(&self) -> &RelayFamily {
-        self.family.as_ref()
-    }
     /// Return the ed25519 identity for this microdesc, if its
     /// Ed25519 identity is well-formed.
     pub fn ed25519_id(&self) -> &ed25519::Ed25519Identity {
         &self.ed25519_id.pk.0
     }
     /// Return a list of family ids for this microdesc.
-    pub fn family_ids(&self) -> &[RelayFamilyId] {
+    pub fn family_ids(&self) -> &[HappyFamilyId] {
         self.family_ids.as_ref()
     }
 }
@@ -353,24 +345,14 @@ impl MicrodescAndHash {
             .required(NTOR_ONION_KEY)?
             .parse_arg::<Curve25519Public>(0)?;
 
-        // family
-        //
-        // (We don't need to add the relay's own ID to this family, as we do in
-        // RouterDescs: the authorities already took care of that for us.)
-        let family = body
-            .maybe(FAMILY)
-            .parse_args_as_str::<RelayFamily>()?
-            .unwrap_or_else(RelayFamily::new)
-            .intern();
-
         // Family ids (happy families case).
         let family_ids = body
             .maybe(FAMILY_IDS)
             .args_as_str()
             .unwrap_or("")
             .split_ascii_whitespace()
-            .map(RelayFamilyId::from_str)
-            .collect::<Result<RelayFamilyIds>>()?;
+            .map(HappyFamilyId::from_str)
+            .collect::<Result<HappyFamilyIds>>()?;
 
         // exit policies.
         let ipv4_policy = body
@@ -420,7 +402,6 @@ impl MicrodescAndHash {
         let md = Microdesc {
             onion_key: Default::default(),
             ntor_onion_key,
-            family,
             ipv4_policy: ipv4_policy.intern(),
             ipv6_policy: ipv6_policy.intern(),
             ed25519_id,
@@ -552,6 +533,7 @@ mod test {
     //! <!-- @@ end test lint list maintained by maint/add_warning @@ -->
     use super::*;
     use crate::encode::encode_netdoc_unsigned;
+    use crate::test_support::{raw_find_item_rhs, raw_find_object, raw_item_count};
     use hex_literal::hex;
     const TESTDATA: &str = include_str!("../../testdata/microdesc1.txt");
     const TESTDATA2: &str = include_str!("../../testdata/microdesc2.txt");
@@ -633,7 +615,7 @@ mod test {
                 "other:Example".parse().unwrap()
             ]
         );
-        assert!(matches!(md1.family_ids()[0], RelayFamilyId::Ed25519(_)));
+        assert!(matches!(md1.family_ids()[0], HappyFamilyId::Ed25519(_)));
 
         Ok(())
     }
@@ -688,9 +670,13 @@ mod test {
 
     /// Checks whether parse2 works on [`Microdesc`].
     ///
-    /// Certain values such as public keys are hardcoded and can be simply
-    /// replaced by a copy and paste in the case one replaces the testdata2
-    /// vector's in the future.
+    /// If this test fails when updating testdata2, it probably means that the assert_eq
+    /// is insufficiently sophisticated.  If there has been a one-off change in the way
+    /// the test data is generated, simply update the hardcoded values.
+    ///
+    /// If the testdata2 data is varying more interestingly, add code to extract the
+    /// values ad-hoc with a minimum of use of the existing parsing code,
+    /// eg with `raw_...` from `test_support`.
     #[test]
     fn parse2() -> anyhow::Result<()> {
         use tor_llcrypto::pk::ed25519::Ed25519Identity;
@@ -704,34 +690,23 @@ mod test {
         ))
         .unwrap();
 
-        assert_eq!(mds.len(), 7);
+        assert_eq!(mds.len(), raw_item_count(md, "onion-key"));
         assert_eq!(
             mds[0],
             Microdesc {
                 onion_key: MicrodescIntroItem(rsa::PublicKey::from_der(
-                    pem::parse(
-                        "
------BEGIN RSA PUBLIC KEY-----
-MIGJAoGBANF8Zgxp8amY1esYdPj2Ada1ORiVB/A4sgKLQ5ij/wsasO3yjjLcvHRB
-UJ0mAQWql/nauvjnKUeZFcGm3t7q0v3F9uUsOGTAZ/IKh31UQAm5OS/TJyf8IHky
-Yl0wCKpUZFHs5CHsajLSfXZKHkwfqRXFEJu9aMtmQdQFfqE9JOJHAgMBAAE=
------END RSA PUBLIC KEY-----
-                        "
-                    )
-                    .unwrap()
-                    .contents()
+                    pem::parse(dbg!(raw_find_object(md, "onion-key")))
+                        .unwrap()
+                        .contents()
                 )),
                 ntor_onion_key: curve25519::PublicKey::from(<[u8; 32]>::from(
-                    FixedB64::<32>::from_str("I1S8JfcqPPHWVTxfjq/eGmGiu/OtR+fF0Z86Ge1mq3s")
-                        .unwrap()
+                    FixedB64::<32>::from_str(raw_find_item_rhs(md, "ntor-onion-key")).unwrap()
                 ))
                 .into(),
-                family: Default::default(),
                 ipv4_policy: Default::default(),
                 ipv6_policy: Default::default(),
                 ed25519_id: Ed25519Identity::from(<[u8; 32]>::from(
-                    FixedB64::<32>::from_str("yhO6nETO5AUdvJbLgPnw4mFjozGXWMCqOp30nY6nM8E")
-                        .unwrap()
+                    FixedB64::<32>::from_str(raw_find_item_rhs(md, "id ed25519")).unwrap()
                 ))
                 .into(),
                 family_ids: Default::default(),
@@ -773,7 +748,7 @@ id ed25519 /MU/FVKRGcZAy8XFnzLS6Dgcg6s1VpYeFjkwb6+CVhw
         let md = parse2::parse_netdoc::<Microdesc>(&ParseInput::new(MICRODESC, "")).unwrap();
         assert_eq!(
             md.family_ids,
-            RelayFamilyIds::from_iter(iter::once(RelayFamilyId::Ed25519(
+            HappyFamilyIds::from_iter(iter::once(HappyFamilyId::Ed25519(
                 Ed25519Identity::from_base64("b54cKgML0ykRyhdIRcq1xtW19iEVsMYnGNbdY+vvcas")
                     .unwrap()
             )))

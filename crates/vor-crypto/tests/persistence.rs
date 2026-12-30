@@ -40,8 +40,8 @@ fn identity_seal_unseal_round_trip_lets_invitee_keep_their_identity() {
     // but a restored identity that can produce a KP at all has its
     // signature key + credential intact.
     let restored_kp = restored.key_package().expect("kp post-seal");
-    assert!(!original_kp.is_empty());
-    assert!(!restored_kp.is_empty());
+    assert_ne!(original_kp.len(), 0);
+    assert_ne!(restored_kp.len(), 0);
 }
 
 #[test]

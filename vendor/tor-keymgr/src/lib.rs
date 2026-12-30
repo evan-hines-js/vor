@@ -46,11 +46,12 @@
 #![allow(clippy::collapsible_if)] // See arti#2342
 #![deny(clippy::unused_async)]
 #![deny(clippy::string_slice)] // See arti#2571
-#![allow(recursion_depth_exceeding_limit)] // arti#2715, rust/issues/159228
 //! <!-- @@ end lint list maintained by maint/add_warning @@ -->
 
 // TODO #1645 (either remove this, or decide to have it everywhere)
 #![cfg_attr(not(all(feature = "full", feature = "experimental")), allow(unused))]
+// TODO: add to the list maintained by maint/add_warning once it's available on all crates
+#![warn(unnameable_types)]
 
 // TODO: write more comprehensive documentation when the API is a bit more
 // stable
@@ -82,7 +83,7 @@ pub use key_specifier::{
     KeyPathInfo, KeyPathInfoBuilder, KeyPathInfoExtractor, KeyPathPattern, KeySpecifier,
     KeySpecifierComponent, KeySpecifierComponentViaDisplayFromStr, KeySpecifierPattern,
 };
-#[cfg(feature = "onion-service-cli-extra")]
+#[cfg(any(feature = "onion-service-cli-extra", feature = "experimental-api"))]
 pub use raw::RawEntryId;
 
 #[cfg(feature = "experimental-api")]

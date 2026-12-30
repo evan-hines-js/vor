@@ -1,9 +1,9 @@
 //! The traits for cryptographic implementations that can be used by Noise.
 
 use crate::{
+    Error,
     constants::{CIPHERKEYLEN, MAXBLOCKLEN, MAXHASHLEN, TAGLEN},
     wipe::Wipe,
-    Error,
 };
 
 /// CSPRNG operations
@@ -178,6 +178,14 @@ pub trait Hash: Send + Sync {
         in3.zeroize();
         temp_key.zeroize();
     }
+}
+
+/// A tiny trait to contain the handshake checkpointing to restore good state
+/// upon failure/tainted inputs. This is only ever used during the handshake
+/// phase.
+pub(crate) trait Checkpoint<C> {
+    fn checkpoint(&self) -> C;
+    fn restore(&mut self, checkpoint: C);
 }
 
 /// Kem operations.

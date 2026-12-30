@@ -3,8 +3,6 @@
 
 use std::{borrow::BorrowMut, marker::PhantomData};
 
-use crate::group::LeafNodeLifetimePolicy;
-
 use openmls_traits::{
     crypto::OpenMlsCrypto, random::OpenMlsRand, signatures::Signer, storage::StorageProvider as _,
 };
@@ -18,8 +16,8 @@ use crate::{
     group::{
         diff::compute_path::{CommitType, PathComputationResult},
         CommitBuilderStageError, CreateCommitError, Extension, ExternalPubExtension, GroupContext,
-        ProposalQueue, ProposalQueueError, QueuedProposal, RatchetTreeExtension, StagedCommit,
-        WireFormatPolicy,
+        GroupEpoch, GroupId, LeafNodeLifetimePolicy, ProposalQueue, ProposalQueueError,
+        QueuedProposal, RatchetTreeExtension, StagedCommit, WireFormatPolicy,
     },
     key_packages::KeyPackage,
     messages::{
@@ -27,21 +25,24 @@ use crate::{
         Commit, Welcome,
     },
     prelude::{
-        CredentialWithKey, InvalidExtensionError, LeafNodeParameters, LibraryError, NewSignerBundle,
+        CredentialWithKey, InvalidExtensionError, LeafNodeParameters, LibraryError,
+        NewSignerBundle, PreSharedKeyProposal,
     },
     schedule::{
-        psk::{load_psks, PskSecret},
-        EpochSecretsResult, JoinerSecret, KeySchedule, PreSharedKeyId,
+        errors::PskError,
+        psk::{load_psks, PskSecret, ResumptionPsk, ResumptionPskUsage},
+        EpochSecretsResult, JoinerSecret, KeySchedule, PreSharedKeyId, Psk, ResumptionPskSecret,
     },
     storage::{OpenMlsProvider, StorageProvider},
-    treesync::errors::LeafNodeValidationError,
     versions::ProtocolVersion,
 };
 #[cfg(feature = "virtual-clients-draft")]
 use crate::{
+    components::vc_commit_data::VirtualClientCommitData,
     components::vc_derivation_info::{
-        DerivationInfo, DerivationInfoTbe, EmulationEpochState, EpochEncryptionKey, EpochId,
-        ExternalInitSecret, OperationSecret, VirtualClientOperationType, VirtualClientsError,
+        require_newest_vc_derivation_epoch, DerivationInfo, DerivationInfoTbe, EpochEncryptionKey,
+        EpochId, ExternalInitSecret, OperationSecret, VcDerivationEpochState,
+        VirtualClientOperationType, VirtualClientsError,
     },
     components::vc_operation_tree::OperationSecretTree,
     extensions::AppDataDictionary,
@@ -79,12 +80,15 @@ struct VcLoaded {
 
 pub(crate) mod external_commits;
 
-pub use external_commits::{ExternalCommitBuilder, ExternalCommitBuilderError};
+pub use external_commits::{
+    ExternalCommitBuilder, ExternalCommitBuilderError, VerifiedExternalCommitBuilder,
+};
 
 #[cfg(doc)]
 use super::MlsGroupJoinConfig;
 
 use super::{
+    branch::BranchInfo,
     mls_auth_content::AuthenticatedContent,
     staged_commit::{MemberStagedCommitState, StagedCommitState},
     AddProposal, CreateCommitResult, GroupContextExtensionProposal, MlsGroup, MlsGroupState,
@@ -96,7 +100,6 @@ use super::HandshakeConfirmationData;
 
 #[derive(Debug)]
 struct ExternalCommitInfo {
-    aad: Vec<u8>,
     /// The authoritative credential and signature key for the external
     /// committer's leaf. `build_internal` folds it into the leaf node
     /// parameters and rejects parameters that pin a different credential.
@@ -119,9 +122,19 @@ pub struct Initial {
     leaf_node_parameters: LeafNodeParameters,
     external_commit_info: Option<ExternalCommitInfo>,
 
+    /// The bare AAD to use for this commit. If it is set, the one from the group is not used for
+    /// this commit, but it is still reset by `stage_commit`.
+    bare_aad: Option<Vec<u8>>,
+
     /// Whether or not to clear the proposal queue of the group when staging the commit. Needs to
     /// be done when we include the commits that have already been queued.
     consume_proposal_store: bool,
+
+    /// How the lifetimes of the key packages in Add proposals are checked.
+    lifetime_policy: LeafNodeLifetimePolicy,
+
+    /// Resumption secret for branch or reinit
+    foreign_resumption_psk: Option<(PreSharedKeyId, ResumptionPskSecret)>,
 }
 
 impl Default for Initial {
@@ -132,6 +145,9 @@ impl Default for Initial {
             leaf_node_parameters: LeafNodeParameters::default(),
             own_proposals: vec![],
             external_commit_info: None,
+            lifetime_policy: LeafNodeLifetimePolicy::Verify,
+            bare_aad: None,
+            foreign_resumption_psk: None,
         }
     }
 }
@@ -150,6 +166,12 @@ pub struct LoadedPsks {
 
     /// The GroupInfo creation config
     group_info_config: GroupInfoConfig,
+
+    /// How the lifetimes of the key packages in Add proposals are checked.
+    lifetime_policy: LeafNodeLifetimePolicy,
+    /// The bare AAD to use for this commit. If it is set, the one from the group is not used for
+    /// this commit, but it is still reset by `stage_commit`.
+    bare_aad: Option<Vec<u8>>,
 
     #[cfg(feature = "extensions-draft")]
     app_data_dictionary_updates: Option<AppDataUpdates>,
@@ -215,6 +237,11 @@ pub struct CommitBuilder<'a, T, G: BorrowMut<MlsGroup> = &'a mut MlsGroup> {
     #[cfg(feature = "virtual-clients-draft")]
     vc_loaded: Option<VcLoaded>,
 
+    /// Set by [`Self::derivation_epoch`]. `build` stages the marker action
+    /// in the group's Safe AAD before it assembles the commit.
+    #[cfg(feature = "virtual-clients-draft")]
+    vc_new_derivation_epoch: bool,
+
     pd: PhantomData<&'a ()>,
 }
 
@@ -246,6 +273,8 @@ impl<'a, T, G: BorrowMut<MlsGroup>> CommitBuilder<'a, T, G> {
             stage,
             #[cfg(feature = "virtual-clients-draft")]
             vc_loaded,
+            #[cfg(feature = "virtual-clients-draft")]
+            vc_new_derivation_epoch,
             pd: PhantomData,
         } = self;
 
@@ -258,6 +287,8 @@ impl<'a, T, G: BorrowMut<MlsGroup>> CommitBuilder<'a, T, G> {
                 stage,
                 #[cfg(feature = "virtual-clients-draft")]
                 vc_loaded,
+                #[cfg(feature = "virtual-clients-draft")]
+                vc_new_derivation_epoch,
                 pd: PhantomData,
             },
         )
@@ -266,6 +297,13 @@ impl<'a, T, G: BorrowMut<MlsGroup>> CommitBuilder<'a, T, G> {
     #[cfg(feature = "fork-resolution")]
     pub(crate) fn stage(&self) -> &T {
         &self.stage
+    }
+
+    /// Returns the [`EpochId`] of the derivation epoch this commit acts from,
+    /// or `None` if no virtual-clients material was loaded.
+    #[cfg(feature = "virtual-clients-draft")]
+    pub fn vc_epoch_id(&self) -> Option<&EpochId> {
+        self.vc_loaded.as_ref().map(|loaded| &loaded.epoch_id)
     }
 }
 
@@ -325,6 +363,122 @@ impl<'a> CommitBuilder<'a, Initial, &mut MlsGroup> {
             .push(Proposal::group_context_extensions(proposal));
         Ok(self)
     }
+    /// Adds a PreSharedKey proposal for the provided [`PreSharedKeyId`]s to the
+    /// list of proposals to be committed.
+    ///
+    /// Note that this should not be used for sub-group branching or reinit, as
+    /// those PSKs are not allowed in regular proposals. Please use
+    /// [`MlsGroupBuilder::branch`](crate::group::MlsGroupBuilder::branch) or
+    /// [`MlsGroupBuilder::reinit`](crate::group::MlsGroupBuilder::reinit) instead.
+    pub fn propose_psks(
+        mut self,
+        psk_ids: impl IntoIterator<Item = PreSharedKeyId>,
+    ) -> Result<Self, CreateCommitError> {
+        for psk_id in psk_ids {
+            if let Psk::Resumption(resumption_psk) = psk_id.psk() {
+                let usage = resumption_psk.usage();
+                if matches!(
+                    usage,
+                    ResumptionPskUsage::Branch | ResumptionPskUsage::Reinit
+                ) {
+                    return Err(PskError::UsageMismatch {
+                        allowed: vec![ResumptionPskUsage::Application],
+                        got: usage,
+                    }
+                    .into());
+                }
+            }
+            self.stage
+                .own_proposals
+                .push(Proposal::psk(PreSharedKeyProposal::new(psk_id)));
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn propose_psks_unchecked(
+        mut self,
+        psk_ids: impl IntoIterator<Item = PreSharedKeyId>,
+    ) -> Self {
+        self.stage.own_proposals.extend(
+            psk_ids
+                .into_iter()
+                .map(|psk_id| Proposal::psk(PreSharedKeyProposal::new(psk_id))),
+        );
+        self
+    }
+
+    /// Branches from a parent group into this (freshly created) group to form a
+    /// subgroup, as described in [RFC 9420 §11.3].
+    ///
+    /// This is the internal engine driven by
+    /// [`MlsGroupBuilder::branch`](crate::group::MlsGroupBuilder::branch), which
+    /// is the public entry point for sub-group branching and guarantees this is
+    /// called on a fresh (epoch-0) group with the parent's parameters.
+    ///
+    /// The parent group's parameters are provided via `branch_info`, which the
+    /// parent exports with
+    /// [`MlsGroup::branch_info`](crate::group::MlsGroup::branch_info).
+    ///
+    /// This adds a resumption [`PreSharedKeyId`] of usage `Branch` to the initial
+    /// commit, with a freshly sampled `psk_nonce` of length KDF.Nh.
+    ///
+    /// [RFC 9420 §11.3]: https://www.rfc-editor.org/rfc/rfc9420.html#name-subgroup-branching
+    pub(crate) fn branch(
+        mut self,
+        rand: &impl OpenMlsRand,
+        branch_info: &BranchInfo,
+    ) -> Result<Self, CreateCommitError> {
+        // Sample a fresh random nonce of length KDF.Nh, as required by the RFC.
+        let psk_id = PreSharedKeyId::new(
+            branch_info.ciphersuite(),
+            rand,
+            Psk::Resumption(ResumptionPsk::new(
+                ResumptionPskUsage::Branch,
+                branch_info.group_id().clone(),
+                branch_info.epoch(),
+            )),
+        )
+        .map_err(LibraryError::unexpected_crypto_error)?;
+        self = self.propose_psks_unchecked([psk_id.clone()]);
+        self.stage.foreign_resumption_psk =
+            Some((psk_id, branch_info.resumption_psk_secret().clone()));
+        Ok(self)
+    }
+
+    /// Reinitializes a group into this freshly created group, as described in [RFC 9420 §11.2].
+    ///
+    /// Information about the old group comes from `reinit_info`, which the
+    /// predecessor exports with [`MlsGroup::reinit_info`](crate::group::MlsGroup::reinit_info).
+    /// We accept only the required parts here to avoid unnecessary `clone`.
+    ///
+    /// This adds a resumption [`PreSharedKeyId`] of usage `Reinit` to the initial
+    /// commit, with a freshly sampled `psk_nonce` of length KDF.Nh.
+    ///
+    /// [RFC 9420 §11.2]: https://www.rfc-editor.org/rfc/rfc9420.html#name-reinitialization
+    pub(crate) fn reinit(
+        mut self,
+        rand: &impl OpenMlsRand,
+        old_group_id: GroupId,
+        old_group_epoch: GroupEpoch,
+        resumption_psk_secret: ResumptionPskSecret,
+    ) -> Result<Self, CreateCommitError> {
+        // Sample a fresh random nonce of length KDF.Nh. Unlike branching, the
+        // successor group may use a different ciphersuite than the old group, so
+        // the nonce length is that of the successor group's ciphersuite.
+        let psk_id = PreSharedKeyId::new(
+            self.group.ciphersuite(),
+            rand,
+            Psk::Resumption(ResumptionPsk::new(
+                ResumptionPskUsage::Reinit,
+                old_group_id,
+                old_group_epoch,
+            )),
+        )
+        .map_err(LibraryError::unexpected_crypto_error)?;
+        self = self.propose_psks_unchecked([psk_id.clone()]);
+        self.stage.foreign_resumption_psk = Some((psk_id, resumption_psk_secret));
+        Ok(self)
+    }
 
     /// Adds a proposal to the proposals to be committed. To add multiple
     /// proposals, use [`Self::add_proposals`].
@@ -352,6 +506,8 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
             stage,
             #[cfg(feature = "virtual-clients-draft")]
             vc_loaded: None,
+            #[cfg(feature = "virtual-clients-draft")]
+            vc_new_derivation_epoch: false,
             pd: PhantomData,
         }
     }
@@ -363,15 +519,46 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
         self
     }
 
+    /// Sets how the lifetimes of the key packages in Add proposals are checked
+    /// when the commit is built. The default is [`LeafNodeLifetimePolicy::Verify`].
+    ///
+    /// RFC 9420, Section 7.3, requires a client to check the lifetime of the
+    /// leaf nodes it sends. [`LeafNodeLifetimePolicy::VerifyAt`] is meant for
+    /// applications that use their own clock.
+    pub fn leaf_node_lifetime_policy(mut self, lifetime_policy: LeafNodeLifetimePolicy) -> Self {
+        self.stage.lifetime_policy = lifetime_policy;
+        self
+    }
+
+    /// The AAD to use for this commit. If it is set, the AAD set on the group via
+    /// [`MlsGroup::set_aad`] is not used for this commit. It is still reset when the commit is
+    /// staged, just as it would be if this method had not been called.
+    #[cfg_attr(
+        feature = "extensions-draft",
+        doc = "",
+        doc = "When the GroupContext requires Safe AAD, this sets the tail only. The Safe AAD",
+        doc = "items staged on the group via [`MlsGroup::set_safe_aad`] are still prefixed to it,",
+        doc = "and are also reset when the commit is staged."
+    )]
+    pub fn with_aad(mut self, aad: Vec<u8>) -> Self {
+        self.stage.bare_aad = Some(aad);
+        self
+    }
+
     /// Opt this commit into the virtual-clients-draft sender flow.
     ///
-    /// The application supplies the [`EpochId`] of an already-registered
-    /// emulation epoch (see
-    /// [`MlsGroup::register_vc_emulation_epoch`]). This method loads the
-    /// per-epoch operation secret tree and AEAD key from the storage
-    /// provider, validates the leaf configuration (see the preconditions
-    /// below), then advances the own `LeafNode` operation ratchet by one
-    /// generation and immediately persists the advanced tree. `build` then:
+    /// The commit uses the newest derivation epoch of the emulation group named
+    /// by `emulation_group_id`, which is what the draft requires of every new
+    /// virtual-client operation. The epoch is resolved from the emulation
+    /// group's current state, so a commit that itself asks for a new derivation
+    /// epoch (see [`Self::derivation_epoch`]) still uses the epoch of its
+    /// input state: the requested one only exists once that commit is merged.
+    ///
+    /// This method loads the per-epoch operation secret tree and AEAD key from
+    /// the storage provider, validates the leaf configuration (see the
+    /// preconditions below), then advances the own `LeafNode` operation ratchet
+    /// by one generation and immediately persists the advanced tree. `build`
+    /// then:
     ///
     /// - derives the path secret and the new leaf's encryption keypair
     ///   from the allocated `OperationSecret`, so a sibling virtual
@@ -402,32 +589,66 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
     /// [`CreateCommitError::VirtualClientsError`]) before allocating a
     /// generation, so no operation secret is burned in that case.
     ///
-    /// Fails with `VirtualClientsError::MissingEmulationEpochState` or
-    /// `VirtualClientsError::MissingOperationTree` if the epoch was never
-    /// registered. Neither the state nor the tree is instantiated on the
-    /// fly, since that could diverge from a sibling virtual client's
-    /// already-advanced ratchets.
+    /// Fails with `VirtualClientsError::NoDerivationEpoch` if the emulation
+    /// group has no registered derivation epoch, and with
+    /// `VirtualClientsError::MissingDerivationEpochState` or
+    /// `VirtualClientsError::MissingOperationTree` if the resolved epoch's state
+    /// is gone. Neither the state nor the tree is instantiated on the fly, since
+    /// that could diverge from a sibling virtual client's already-advanced
+    /// ratchets.
     ///
     /// Implies that a self-update takes place: the commit will always have
     /// a path even if no other proposals are queued.
-    ///
-    /// [`MlsGroup::register_vc_emulation_epoch`]: crate::group::MlsGroup::register_vc_emulation_epoch
     #[cfg(feature = "virtual-clients-draft")]
-    pub fn vc_emulation<Crypto: OpenMlsCrypto, Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn vc_emulation<Crypto: OpenMlsCrypto, Storage: StorageProvider>(
+        self,
+        crypto: &Crypto,
+        storage: &Storage,
+        emulation_group_id: &GroupId,
+    ) -> Result<Self, CreateCommitError> {
+        let epoch_id = require_newest_vc_derivation_epoch(storage, emulation_group_id).await?;
+        self.vc_emulation_internal(crypto, storage, epoch_id).await
+    }
+
+    /// Test-only variant of [`Self::vc_emulation`] that commits from the named
+    /// derivation epoch instead of the emulation group's newest one.
+    ///
+    /// Using an epoch other than the newest one violates the draft, which
+    /// requires every new virtual-client operation to use the newest derivation
+    /// epoch of the acting client's current emulation-group state. It exists to
+    /// construct scenarios that an application must not produce, such as a
+    /// sibling that acts on a stale emulation-group state.
+    #[cfg(all(feature = "virtual-clients-draft", any(test, feature = "test-utils")))]
+    #[openmls_traits::maybe_async]
+    pub async fn vc_emulation_at_epoch<Crypto: OpenMlsCrypto, Storage: StorageProvider>(
+        self,
+        crypto: &Crypto,
+        storage: &Storage,
+        epoch_id: EpochId,
+    ) -> Result<Self, CreateCommitError> {
+        self.vc_emulation_internal(crypto, storage, epoch_id).await
+    }
+
+    #[cfg(feature = "virtual-clients-draft")]
+    #[openmls_traits::maybe_async]
+    async fn vc_emulation_internal<Crypto: OpenMlsCrypto, Storage: StorageProvider>(
         mut self,
         crypto: &Crypto,
         storage: &Storage,
         epoch_id: EpochId,
     ) -> Result<Self, CreateCommitError> {
-        let state: EmulationEpochState = storage
-            .vc_emulation_epoch_state(&epoch_id)
+        let state: VcDerivationEpochState = storage
+            .vc_derivation_epoch_state(&epoch_id)
+            .await
             .map_err(|e| {
-                log::error!("vc: load emulation epoch state in vc_emulation failed: {e:?}");
+                log::error!("vc: load derivation epoch state in vc_emulation failed: {e:?}");
                 CreateCommitError::VirtualClientsError(VirtualClientsError::StorageError)
             })?
-            .ok_or(VirtualClientsError::MissingEmulationEpochState)?;
+            .ok_or(VirtualClientsError::MissingDerivationEpochState)?;
         let mut operation_tree: OperationSecretTree = storage
             .vc_operation_tree(&epoch_id)
+            .await
             .map_err(|e| {
                 log::error!("vc: load operation tree in vc_emulation failed: {e:?}");
                 CreateCommitError::VirtualClientsError(VirtualClientsError::StorageError)
@@ -467,6 +688,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
         // be observed on the wire before it is persisted.
         storage
             .write_vc_operation_tree(&epoch_id, &operation_tree)
+            .await
             .map_err(|e| {
                 log::error!("vc: persist advanced operation tree failed: {e:?}");
                 CreateCommitError::VirtualClientsError(VirtualClientsError::StorageError)
@@ -484,8 +706,38 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
         Ok(self)
     }
 
+    /// Ask the emulation group to start a new derivation epoch with this
+    /// commit.
+    ///
+    /// When set, `build` makes sure the commit's virtual-clients Safe AAD item
+    /// carries a `new_derivation_epoch` action, creating the item if the
+    /// application staged none. Every member of the emulation group then
+    /// registers the epoch this commit moves the group into as a derivation
+    /// epoch when the commit is merged, and subsequent virtual-client
+    /// operations resolve to it.
+    ///
+    /// This is the application's cadence knob for post-compromise security of
+    /// the virtual client's secrets. Commits that change membership create a
+    /// derivation epoch on their own, so they do not need this.
+    ///
+    /// Like all actions, the marker applies relative to the commit's input
+    /// state. Operations that reference a derivation epoch keep using the
+    /// newest derivation epoch of that input state, including operations
+    /// carried by this very commit.
+    ///
+    /// The group has to be configured as an emulation group and its
+    /// GroupContext has to require Safe AAD framing. Otherwise `build` fails
+    /// with [`CreateCommitError::NewDerivationEpochOutsideEmulationGroup`] or
+    /// [`CreateCommitError::NewDerivationEpochWithoutSafeAad`].
+    #[cfg(feature = "virtual-clients-draft")]
+    pub fn derivation_epoch(mut self, derivation_epoch: bool) -> Self {
+        self.vc_new_derivation_epoch = derivation_epoch;
+        self
+    }
+
     /// Loads the PSKs for the PskProposals marked for inclusion and moves on to the next phase.
-    pub fn load_psks<Storage: StorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn load_psks<Storage: StorageProvider>(
         self,
         storage: &'a Storage,
     ) -> Result<CommitBuilder<'a, LoadedPsks, G>, CreateCommitError> {
@@ -507,10 +759,20 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
             .collect();
 
         // Load the PSKs and make the PskIds owned.
-        let psks = load_psks(storage, &self.group.borrow().resumption_psk_store, &psk_ids)?
-            .into_iter()
-            .map(|(psk_id_ref, key)| (psk_id_ref.clone(), key))
-            .collect();
+        let psks = load_psks(
+            storage,
+            &self.group.borrow().resumption_psk_store,
+            Some(self.group.borrow().group_id()),
+            self.stage
+                .foreign_resumption_psk
+                .as_ref()
+                .map(|(psk_id, secret)| (psk_id, secret.clone())),
+            &psk_ids,
+        )
+        .await?
+        .into_iter()
+        .map(|(psk_id_ref, key)| (psk_id_ref.clone(), key))
+        .collect();
 
         // Initialize GroupInfoConfig
         let use_ratchet_tree_extension = self
@@ -535,8 +797,10 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, Initial, G> {
                         force_self_update: stage.force_self_update,
                         leaf_node_parameters: stage.leaf_node_parameters,
                         consume_proposal_store: stage.consume_proposal_store,
+                        bare_aad: stage.bare_aad,
                         group_info_config,
                         external_commit_info: stage.external_commit_info,
+                        lifetime_policy: stage.lifetime_policy,
                         #[cfg(feature = "extensions-draft")]
                         app_data_dictionary_updates: None,
                     },
@@ -588,9 +852,14 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
 
         Ok(self)
     }
+
     /// Validates the inputs and builds the commit. The last argument `f` is a function that lets
     /// the caller filter the proposals that are considered for inclusion. This provides a way for
     /// the application to enforce custom policies in the creation of commits.
+    ///
+    /// **Note**: ReInit proposals MUST be the only proposal in the list, others SHOULD be
+    /// preferred. It is the application's responsibility to filter out either all reinit
+    /// or all non-reinit proposals when building a commit.
     pub fn build<S: Signer>(
         self,
         rand: &impl OpenMlsRand,
@@ -598,10 +867,10 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
         signer: &S,
         f: impl FnMut(&QueuedProposal) -> bool,
     ) -> Result<CommitBuilder<'a, Complete, G>, CreateCommitError> {
-        self.build_with_clock(rand, crypto, signer, f, &openmls_traits::clock::SystemClock)
+        self.build_internal(rand, crypto, signer, None::<NewSignerBundle<'_, S>>, f)
     }
 
-    /// Just like `build`, this function validates the inputs and builds the
+    /// Just like [`Self::build`], this function validates the inputs and builds the
     /// commit. The last argument `f` is a function that lets the caller filter
     /// the proposals that are considered for inclusion. This provides a way for
     /// the application to enforce custom policies in the creation of commits.
@@ -628,52 +897,13 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
         new_signer: NewSignerBundle<'_, S>,
         f: impl FnMut(&QueuedProposal) -> bool,
     ) -> Result<CommitBuilder<'a, Complete, G>, CreateCommitError> {
-        self.build_with_new_signer_and_clock(
-            rand,
-            crypto,
-            old_signer,
-            new_signer,
-            f,
-            &openmls_traits::clock::SystemClock,
-        )
-    }
-
-    /// Rotate the signer using supplied validation time.
-    pub fn build_with_new_signer_and_clock<S: Signer>(
-        self,
-        rand: &impl OpenMlsRand,
-        crypto: &impl OpenMlsCrypto,
-        old_signer: &impl Signer,
-        new_signer: NewSignerBundle<'_, S>,
-        f: impl FnMut(&QueuedProposal) -> bool,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-    ) -> Result<CommitBuilder<'a, Complete, G>, CreateCommitError> {
         // On an external commit, the signer passed to the external commit
         // builder signs the Commit, the UpdatePath leaf and the GroupInfo, so
         // a new signer cannot be used.
         if self.stage.external_commit_info.is_some() {
             return Err(CreateCommitError::ExternalCommitWithNewSigner);
         }
-        self.build_internal(rand, crypto, old_signer, Some(new_signer), f, clock)
-    }
-
-    /// Build using supplied validation time; the default build uses system time.
-    pub fn build_with_clock<S: Signer>(
-        self,
-        rand: &impl OpenMlsRand,
-        crypto: &impl OpenMlsCrypto,
-        signer: &S,
-        f: impl FnMut(&QueuedProposal) -> bool,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-    ) -> Result<CommitBuilder<'a, Complete, G>, CreateCommitError> {
-        self.build_internal(
-            rand,
-            crypto,
-            signer,
-            None::<NewSignerBundle<'_, S>>,
-            f,
-            clock,
-        )
+        self.build_internal(rand, crypto, old_signer, Some(new_signer), f)
     }
 
     fn build_internal<S: Signer>(
@@ -683,7 +913,6 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
         old_signer: &impl Signer,
         new_signer: Option<NewSignerBundle<'_, S>>,
         f: impl FnMut(&QueuedProposal) -> bool,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
     ) -> Result<CommitBuilder<'a, Complete, G>, CreateCommitError> {
         #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_mut))]
         let (mut cur_stage, mut builder) = self.take_stage();
@@ -694,8 +923,25 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
             use_ratchet_tree_extension,
             other_extensions,
         } = cur_stage.group_info_config;
+        let lifetime_policy = cur_stage.lifetime_policy;
+
+        // Stage the marker before any proposal validation or path computation,
+        // so a misconfigured group is rejected before an operation generation is
+        // burned. The staged Safe AAD is what gets serialized into the commit's
+        // `authenticated_data` further down.
+        #[cfg(feature = "virtual-clients-draft")]
+        if builder.vc_new_derivation_epoch {
+            stage_vc_new_derivation_epoch(builder.group.borrow_mut())?;
+        }
 
         let group = builder.group.borrow();
+
+        // The staged Safe AAD is authoritative for whether this commit creates a
+        // derivation epoch, so an application that staged the marker itself gets
+        // the same result as one that called `derivation_epoch`.
+        #[cfg(feature = "virtual-clients-draft")]
+        let marks_new_vc_derivation_epoch = staged_vc_commit_data(group)?
+            .is_some_and(|commit_data| commit_data.creates_derivation_epoch());
         let ciphersuite = group.ciphersuite();
         let own_leaf_index = group.own_leaf_index();
         let (sender, is_external_commit) = match cur_stage.external_commit_info {
@@ -764,7 +1010,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
             .filter(|_| cur_stage.consume_proposal_store)
             .cloned();
 
-        // prepare the iterator for the proposal validation and seletion function. That function
+        // prepare the iterator for the proposal validation and selection function. That function
         // assumes that "earlier in the list" means "older", so since our own proposals are
         // newest, we have to put them last.
         let proposal_queue = group_proposal_store_queue.chain(own_proposals).filter(f);
@@ -792,13 +1038,20 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
         // ValSem102
         // ValSem103
         // ValSem104
-        group
-            .public_group
-            .validate_key_uniqueness(&proposal_queue, None)?;
+        let path_leaf_signature_key = cur_stage
+            .leaf_node_parameters
+            .credential_with_key()
+            .map(|credential_with_key| &credential_with_key.signature_key);
+        group.public_group.validate_key_uniqueness(
+            &proposal_queue,
+            None,
+            &sender,
+            path_leaf_signature_key,
+        )?;
         // ValSem105
         group
             .public_group
-            .validate_add_proposals(&proposal_queue, clock, LeafNodeLifetimePolicy::Verify)?;
+            .validate_add_proposals(&proposal_queue, lifetime_policy)?;
         // ValSem106
         // ValSem109
         group.public_group.validate_capabilities(&proposal_queue)?;
@@ -807,16 +1060,23 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
         group
             .public_group
             .validate_remove_proposals(&proposal_queue)?;
+        // Also validates branch PSK proposals: a resumption PSK of usage `Branch` or `ReInit`
+        // is only accepted at epoch 0 (i.e. in the initial commit),
         group
             .public_group
             .validate_pre_shared_key_proposals(&proposal_queue)?;
+        // https://validation.openmls.tech/#valn0309
+        // https://validation.openmls.tech/#valn0901
+        group
+            .public_group
+            .validate_reinit_proposals(&proposal_queue)?;
         // Validate update proposals for member commits
         // ValSem110
         // ValSem111
         // ValSem112
         group
             .public_group
-            .validate_update_proposals(&proposal_queue, own_leaf_index, clock)?;
+            .validate_update_proposals(&proposal_queue, own_leaf_index)?;
 
         // ValSem208
         // ValSem209
@@ -905,6 +1165,12 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
                 } else {
                     CommitType::Member
                 };
+                // Build the leaf node constraints from the old state and add
+                // group context extensions as they may change.
+                let mut leaf_node_constraints = group.public_group.leaf_node_constraints();
+                if let Some(extensions) = &apply_proposals_values.extensions {
+                    leaf_node_constraints.add_group_context_extensions(extensions);
+                }
                 // Process the path. This includes updating the provisional
                 // group context by updating the epoch and computing the new
                 // tree hash.
@@ -918,6 +1184,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
                         &cur_stage.leaf_node_parameters,
                         new_signer,
                         apply_proposals_values.extensions.clone(),
+                        leaf_node_constraints,
                         own_update_override,
                     )?,
                     None => diff.compute_path(
@@ -929,6 +1196,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
                         &cur_stage.leaf_node_parameters,
                         old_signer,
                         apply_proposals_values.extensions.clone(),
+                        leaf_node_constraints,
                         own_update_override,
                     )?,
                 }
@@ -944,67 +1212,39 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
             .as_ref()
             .map(|path| path.leaf_node().clone());
 
-        // Validate that the update path leaf node's capabilities
-        if let Some(ref leaf_node) = update_path_leaf_node {
-            // Check that all extension types in the group context that are valid in leaf nodes
-            // are supported by the leaf node
-            //
-            // This is currently not required by the RFC, likely by mistake:
-            // https://mailarchive.ietf.org/arch/msg/mls/k18P4FP7dfS2cBmP0kL6Uh50-ok/
-            if !diff
-                .group_context()
-                .extensions()
-                .iter()
-                .map(Extension::extension_type)
-                .all(|ext_type| leaf_node.supports_extension(&ext_type))
-            {
-                return Err(CreateCommitError::LeafNodeValidation(
-                    LeafNodeValidationError::UnsupportedExtensions,
-                ));
-            }
-
-            // Check that the leaf node supports everything listed in the required capabilities.
-            // https://validation.openmls.tech/#valn0103
-            if let Some(required_capabilities) =
-                diff.group_context().extensions().required_capabilities()
-            {
-                leaf_node
-                    .capabilities()
-                    .supports_required_capabilities(required_capabilities)?
-            }
-        }
-
         // Create commit message
         let commit = Commit {
             proposals: proposal_reference_list,
             path: path_computation_result.encrypted_path,
         };
 
-        let (outgoing_aad, wire_format): (Vec<u8>, WireFormat) =
-            match &cur_stage.external_commit_info {
-                None => (
-                    group.outgoing_authenticated_data()?,
-                    group.outgoing_wire_format(),
-                ),
-                Some(ExternalCommitInfo { aad, .. }) => {
-                    // The spec requires the SafeAAD prefix even with zero items
-                    // when the target GroupContext has `safe_aad` present, so a
-                    // bare `aad` would be rejected by SafeAAD-aware receivers.
-                    #[cfg(feature = "extensions-draft")]
-                    let aad_bytes = if group.context().safe_aad_required() {
-                        crate::framing::safe_aad::assemble_authenticated_data(
-                            &crate::framing::SafeAad::empty(),
-                            aad,
-                        )
-                        .map_err(|_| LibraryError::custom("SafeAad serialization failed"))?
-                    } else {
-                        aad.clone()
-                    };
-                    #[cfg(not(feature = "extensions-draft"))]
-                    let aad_bytes = aad.clone();
-                    (aad_bytes, WireFormat::PublicMessage)
-                }
-            };
+        let wire_format = if cur_stage.external_commit_info.is_some() {
+            WireFormat::PublicMessage
+        } else {
+            group.outgoing_wire_format()
+        };
+
+        let outgoing_aad = if let Some(aad) = cur_stage.bare_aad {
+            // The spec requires the SafeAAD prefix even with zero items
+            // when the target GroupContext has `safe_aad` present, so a
+            // bare `aad` would be rejected by SafeAAD-aware receivers.
+            // The joining group carries no application-staged items, so
+            // the prefix is empty unless the builder staged the
+            // virtual-clients marker.
+            #[cfg(feature = "extensions-draft")]
+            if group.context().safe_aad_required() {
+                crate::framing::safe_aad::assemble_authenticated_data(&group.safe_aad, &aad)
+                    .map_err(|_| LibraryError::custom("SafeAad serialization failed"))?
+            } else {
+                aad
+            }
+
+            #[cfg(not(feature = "extensions-draft"))]
+            aad
+        } else {
+            group.outgoing_authenticated_data()?
+        };
+
         let framing_parameters = FramingParameters::new(&outgoing_aad, wire_format);
 
         // Build AuthenticatedContent
@@ -1034,7 +1274,7 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
         .map_err(LibraryError::unexpected_crypto_error)?;
 
         // Prepare the PskSecret
-        let psk_secret = { PskSecret::new(crypto, ciphersuite, psks)? };
+        let psk_secret = PskSecret::new(crypto, ciphersuite, psks)?;
 
         // Create key schedule
         let mut key_schedule = KeySchedule::init(ciphersuite, crypto, &joiner_secret, psk_secret)?;
@@ -1210,12 +1450,17 @@ impl<'a, G: BorrowMut<MlsGroup>> CommitBuilder<'a, LoadedPsks, G> {
             #[cfg(feature = "virtual-clients-draft")]
             None,
         );
-        let staged_commit = StagedCommit::new(
+        #[cfg_attr(not(feature = "virtual-clients-draft"), allow(unused_mut))]
+        let mut staged_commit = StagedCommit::new(
             proposal_queue,
             StagedCommitState::GroupMember(Box::new(staged_commit_state)),
             #[cfg(feature = "virtual-clients-draft")]
             vc_loaded.as_ref().map(|loaded| loaded.epoch_id.clone()),
         );
+        #[cfg(feature = "virtual-clients-draft")]
+        {
+            staged_commit.marks_new_vc_derivation_epoch = marks_new_vc_derivation_epoch;
+        }
 
         Ok(builder.into_stage(Complete {
             result: CreateCommitResult {
@@ -1283,7 +1528,8 @@ impl CommitBuilder<'_, Complete, &mut MlsGroup> {
     }
 
     /// Stages the commit and returns the protocol messages.
-    pub fn stage_commit<Provider: OpenMlsProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn stage_commit<Provider: OpenMlsProvider>(
         self,
         provider: &Provider,
     ) -> Result<CommitMessageBundle, CommitBuilderStageError<Provider::StorageError>> {
@@ -1306,6 +1552,7 @@ impl CommitBuilder<'_, Complete, &mut MlsGroup> {
         provider
             .storage()
             .write_group_state(group.group_id(), &group.group_state)
+            .await
             .map_err(CommitBuilderStageError::KeyStoreError)?;
 
         group.reset_aad();
@@ -1315,7 +1562,9 @@ impl CommitBuilder<'_, Complete, &mut MlsGroup> {
         //
         // Note that this performs writes to the storage, so we should do that here, rather than
         // when working with the result.
-        let framing = group.content_to_mls_message(create_commit_result.commit, provider)?;
+        let framing = group
+            .content_to_mls_message(create_commit_result.commit, provider)
+            .await?;
 
         Ok(CommitMessageBundle {
             version: group.version(),
@@ -1328,12 +1577,49 @@ impl CommitBuilder<'_, Complete, &mut MlsGroup> {
     }
 }
 
+/// The virtual-clients commit data staged for `group`'s next outgoing message.
+///
+/// `Ok(None)` when the group does not act on the item at all, that is when it is
+/// not an emulation group or its GroupContext does not require Safe AAD framing,
+/// and when no item is staged.
+#[cfg(feature = "virtual-clients-draft")]
+fn staged_vc_commit_data(
+    group: &MlsGroup,
+) -> Result<Option<VirtualClientCommitData>, CreateCommitError> {
+    if !group.is_emulation_group() || !group.context().safe_aad_required() {
+        return Ok(None);
+    }
+    Ok(VirtualClientCommitData::from_safe_aad(&group.safe_aad)?)
+}
+
+/// Add a `new_derivation_epoch` action to the virtual-clients Safe AAD item
+/// staged on `group`, creating the item if the application staged none.
+///
+/// Every other entry of an application-staged item is preserved. Fails if the
+/// group cannot carry the marker, either because it is not an emulation group or
+/// because its GroupContext does not require Safe AAD framing.
+#[cfg(feature = "virtual-clients-draft")]
+fn stage_vc_new_derivation_epoch(group: &mut MlsGroup) -> Result<(), CreateCommitError> {
+    if !group.is_emulation_group() {
+        return Err(CreateCommitError::NewDerivationEpochOutsideEmulationGroup);
+    }
+    if !group.context().safe_aad_required() {
+        return Err(CreateCommitError::NewDerivationEpochWithoutSafeAad);
+    }
+
+    let mut commit_data = staged_vc_commit_data(group)?
+        .map_or_else(|| VirtualClientCommitData::new(Vec::new()), Ok)?;
+    commit_data.require_new_derivation_epoch();
+    group.safe_aad.upsert(commit_data.to_safe_aad_item()?);
+    Ok(())
+}
+
 /// Build the path-secret + leaf-keypair override from the
 /// [`OperationSecret`] allocated in [`CommitBuilder::vc_emulation`] and
 /// inject the corresponding `DerivationInfo` blob into
 /// `leaf_node_parameters`'s `app_data_dictionary` extension.
 ///
-/// The `DerivationInfoTbe` wrapping stays in the emulation epoch's
+/// The `DerivationInfoTbe` wrapping stays in the derivation epoch's
 /// ciphersuite, while the operation secret is imported into the
 /// higher-level group ciphersuite to produce MLS path material for this
 /// group. The generation was consumed and the advanced tree persisted when
@@ -1651,5 +1937,125 @@ impl IntoIterator for CommitMessageBundle {
             .into_iter()
             .chain(welcome)
             .chain(group_info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        group::{
+            mls_group::tests_and_kats::utils::{setup_alice_bob_group, setup_client},
+            CreateCommitError, MlsGroup, ProposalValidationError,
+        },
+        schedule::errors::PskError,
+    };
+
+    /// A resumption PSK of usage `Branch` must only appear in the initial commit
+    /// of a subgroup (i.e. at epoch 0). Using it in any later commit must be
+    /// rejected.
+    ///
+    /// This exercises the internal [`CommitBuilder::branch`] directly, on
+    /// an already-established group, which the public `MlsGroupBuilder::branch`
+    /// entry point does not allow.
+    #[openmls_test::openmls_test]
+    fn subgroup_branch_psk_rejected_outside_initial_commit() {
+        let alice_provider = &Provider::default();
+        let bob_provider = &Provider::default();
+        let parent_provider = &Provider::default();
+
+        let (mut alice_group, alice_signer, _bob_group, _bob_signer, _alice_cwk, _bob_cwk) =
+            setup_alice_bob_group(ciphersuite, alice_provider, bob_provider);
+
+        // Use a separate group as the (arbitrary) source of the branch PSK
+        // secret, so that `load_psks` succeeds and we actually reach the
+        // proposal validation.
+        let (parent_cwk, _parent_kpb, parent_signer, _parent_pk) =
+            setup_client("Parent", ciphersuite, parent_provider);
+        let parent_group = MlsGroup::builder()
+            .ciphersuite(ciphersuite)
+            .build(parent_provider, &parent_signer, parent_cwk)
+            .unwrap();
+
+        // `alice_group` is at epoch 1 so it must reject branch PSK proposals.
+        assert_eq!(alice_group.epoch(), 1.into());
+        let result = alice_group
+            .commit_builder()
+            .branch(alice_provider.rand(), &parent_group.branch_info())
+            .unwrap()
+            .load_psks(alice_provider.storage())
+            .unwrap()
+            .build(
+                alice_provider.rand(),
+                alice_provider.crypto(),
+                &alice_signer,
+                |_| true,
+            );
+
+        assert!(
+            matches!(
+                result,
+                Err(CreateCommitError::ProposalValidationError(
+                    ProposalValidationError::Psk(PskError::NotAllowed)
+                ))
+            ),
+            "expected a branch PSK outside the initial commit to be rejected, got {result:?}"
+        );
+    }
+
+    /// A resumption PSK of usage `Reinit` must only appear in the initial commit
+    /// of a group (i.e. at epoch 0). Using it in any later commit must be
+    /// rejected.
+    ///
+    /// This exercises the internal [`CommitBuilder::reinit`] directly, on
+    /// an already-established group, which the public `MlsGroupBuilder::reinit`
+    /// entry point does not allow.
+    #[openmls_test::openmls_test]
+    fn reinit_psk_rejected_outside_initial_commit() {
+        let alice_provider = &Provider::default();
+        let bob_provider = &Provider::default();
+        let old_provider = &Provider::default();
+
+        let (mut alice_group, alice_signer, _bob_group, _bob_signer, _alice_cwk, _bob_cwk) =
+            setup_alice_bob_group(ciphersuite, alice_provider, bob_provider);
+
+        // An arbitrary group serves as the "old" group whose resumption PSK serves as predecessor,
+        // so that `load_psks` succeeds and validation is reached.
+        let (old_cwk, _old_kpb, old_signer, _old_pk) =
+            setup_client("Old", ciphersuite, old_provider);
+        let old_group = MlsGroup::builder()
+            .ciphersuite(ciphersuite)
+            .build(old_provider, &old_signer, old_cwk)
+            .unwrap();
+        let old_secret = old_group.resumption_psk_secret().clone();
+
+        // `alice_group` is at epoch 1 so it must reject reinit PSK proposals.
+        assert_eq!(alice_group.epoch(), 1.into());
+        let result = alice_group
+            .commit_builder()
+            .reinit(
+                alice_provider.rand(),
+                old_group.group_id().clone(),
+                old_group.epoch(),
+                old_secret,
+            )
+            .unwrap()
+            .load_psks(alice_provider.storage())
+            .unwrap()
+            .build(
+                alice_provider.rand(),
+                alice_provider.crypto(),
+                &alice_signer,
+                |_| true,
+            );
+
+        assert!(
+            matches!(
+                result,
+                Err(CreateCommitError::ProposalValidationError(
+                    ProposalValidationError::Psk(PskError::NotAllowed)
+                ))
+            ),
+            "expected a reinit PSK outside the initial commit to be rejected, got {result:?}"
+        );
     }
 }

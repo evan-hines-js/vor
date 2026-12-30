@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.92"
 name = "arti-client"
-version = "0.48.0"
+version = "0.49.0"
 authors = [
     "The Tor Project, Inc.",
     "Nick Mathewson <nickm@torproject.org>",
@@ -339,93 +339,93 @@ features = [
 ]
 
 [dependencies.tor-async-utils]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-basic-utils]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-chanmgr]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-circmgr]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-config]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-config-path]
-version = "0.48.0"
+version = "0.49.0"
 features = ["arti-client"]
 
 [dependencies.tor-dircommon]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-dirmgr]
-version = "0.48.0"
+version = "0.49.0"
 features = ["mmap"]
 default-features = false
 
 [dependencies.tor-error]
-version = "0.48.0"
+version = "0.49.0"
 features = ["tracing"]
 
 [dependencies.tor-geoip]
-version = "0.48.0"
+version = "0.49.0"
 optional = true
 
 [dependencies.tor-guardmgr]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-hsclient]
-version = "0.48.0"
+version = "0.49.0"
 optional = true
 
 [dependencies.tor-hscrypto]
-version = "0.48.0"
+version = "0.49.0"
 optional = true
 
 [dependencies.tor-hsservice]
-version = "0.48.0"
+version = "0.49.0"
 optional = true
 
 [dependencies.tor-keymgr]
-version = "0.48.0"
+version = "0.49.0"
 default-features = false
 
 [dependencies.tor-linkspec]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-llcrypto]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-memquota]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-netdir]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-netdoc]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-persist]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-proto]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-protover]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tor-ptmgr]
-version = "0.48.0"
+version = "0.49.0"
 optional = true
 
 [dependencies.tor-rpcbase]
-version = "0.48.0"
+version = "0.49.0"
 optional = true
 
 [dependencies.tor-rtcompat]
-version = "0.48.0"
+version = "0.49.0"
 
 [dependencies.tracing]
 version = "0.1.44"
@@ -453,6 +453,9 @@ version = "1.0.154"
 version = "0.28.0"
 features = ["derive"]
 
+[dev-dependencies.tempfile]
+version = "3.27"
+
 [dev-dependencies.tokio-crate]
 version = "1.54.1"
 features = [
@@ -469,10 +472,10 @@ package = "tokio"
 version = "1.1.8"
 
 [dev-dependencies.tor-relay-selection]
-version = "0.48.0"
+version = "0.49.0"
 
 [dev-dependencies.tor-rtcompat]
-version = "0.48.0"
+version = "0.49.0"
 features = [
     "tokio",
     "native-tls",
@@ -485,8 +488,5 @@ version = "0.3.23"
 version = "0.2.6"
 
 [target.'cfg(all(target_arch="wasm32", target_os="unknown"))'.dependencies.tor-persist]
-version = "0.48.0"
+version = "0.49.0"
 features = ["testing"]
-
-[target.'cfg(not(all(target_arch="wasm32", target_os="unknown")))'.dependencies.tempfile]
-version = "3.27"

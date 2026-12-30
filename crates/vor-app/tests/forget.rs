@@ -58,8 +58,7 @@ impl Desk {
 /// Every home folder under `vor`.
 fn homes(vor: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(vor)
-        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
-        .unwrap_or_default()
+        .map_or_default(|entries| entries.map(|entry| entry.unwrap().path()).collect())
 }
 
 /// Wait for the erasure's background half to remove every home folder.

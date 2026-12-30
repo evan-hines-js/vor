@@ -1,6 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 6f3b261..aa2bdf4 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -41,7 +41,6 @@
+@@ -41,7 +41,6 @@ pub struct Build {
  pub struct Artifacts {
      include_dir: PathBuf,
      lib_dir: PathBuf,
@@ -8,11 +10,11 @@
      libs: Vec<String>,
      target: String,
  }
-@@ -720,7 +719,6 @@
+@@ -738,7 +737,6 @@ impl Build {
  
          Ok(Artifacts {
-             lib_dir: install_dir.join("lib"),
--            bin_dir: install_dir.join("bin"),
-             include_dir: install_dir.join("include"),
+             lib_dir: staged_dir.join("lib"),
+-            bin_dir: staged_dir.join("bin"),
+             include_dir: staged_dir.join("include"),
              libs: libs,
              target: target.to_string(),

@@ -1,11 +1,23 @@
-BREAKING: Abolished `DirectorySignaturesHashesAccu` field `sha1_unnamed`.
-BREAKING: `Preamble`: `voting_delay` is now a mandatory field in the `Constructor`
-BREAKING: `Preamble`: `voting_delay` is now a custom type `VotingDelay`
-ADDED: `DocRelayFlag`, `DocRelayFlags::iter_incl_unknown`, `contains_impl_unknown`
-ADDED: `DocRelayFlags` impl `FromIterator<DocRelayFlag>`
-ADDED: `SupersededAuthorityKey::from_dir_source_and_key`
-ADDED: `netstatus::ConsensusAuthoritySectionConstructor`, `DirSourceConstructor`
-ADDED: `IdentifiedDigest` is now exhaustive, with fields `pub`
-ADDED: `{FixedB64, FixedB16U}::from_byte_slice`
-ADDED: `ProtoStatusesConstructor`; `ProtoStatuses` fields are now `pub`
-ADDED: `ProtoStatusConstructor`; `ProtoStatus` fields are now `pub`
+BREAKING: Rename `RelayWeight` to `RelayBandwidth`, `RelayBandwidthItem` as `RelayWeightsItem`, etc.
+BREAKING: Rename `RouterStatus` field `weight` to `w`
+BREAKING: `NetParams<T>` split up into `NetParams` and `ParamValues<T>`
+BREAKING: Rename `RelayFamilyId` to `HappyFamilyId`
+BREAKING: Rename `RelayFamilyIds` to `HappyFamilyIds`
+BREAKING: Rename `RelayFamily` to `LegacyFamily`
+ADDED: `NetParamValues` type alias
+ADDED: `RouterStatusMdDigestsVoteConstructor`
+ADDED: `RouterStatusMdDigestsVote::iter_cross_product_digests`
+ADDED: `ConsensusMethods` convertible to/from, and derefs to, `BTreeSet`; is exhaustive
+ADDED: `SharedRandVal` impls `Hash`
+ADDED: `SharedRandStatus` impls `Eq, PartialEq, Hash`
+ADDED: `SharedRandStatusesConstructdor`
+ADDED: `NetParams::clear`, `ParamValues::clear`
+ADDED: `RelayBandwidth::value`
+BREAKING: `parse2::ParseInput::retain_unknown_values` now returns a copy rather than mutating
+BREAKING: `vote::NetworkStatusUnverified` now takes an `&mut VoteVerifier`
+ADDED: `NetworkStatusSignaturesConstructor`
+BREAKING: Removed legacy family support from microdescriptors.
+ADDED: `netstatus::SignatureConstructor`
+ADDED: `SignatureHashInputs::new_for_signature`
+ADDED: `DigestAlgoInSignature::from_algo`, and `From<DirectorySignatureHashAlgo>`
+ADDED: `netstatus::Signature::sign_text`

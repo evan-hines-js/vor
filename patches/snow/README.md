@@ -1,7 +1,7 @@
 # snow handshake wiping and ML-KEM hybrid forward secrecy
 
-Base: published snow 0.10.0, snow commit
-`4bb43f50370bdb3e8b1b57814ac662864db2704f`.
+Base: published snow 0.10.3, snow commit
+`5916408bb44b1039dcaeb40cea08fd56fc0265b7`.
 Upstream: https://github.com/mcginty/snow (repository root).
 Not yet submitted.
 

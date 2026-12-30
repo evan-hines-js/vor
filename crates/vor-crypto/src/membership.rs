@@ -612,6 +612,41 @@ impl RemovalRejection {
     }
 }
 
+/// The stable identity of one membership request, keyed by its kind, as
+/// [`MembershipRequest::id`] derives it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, BorshSerialize, BorshDeserialize)]
+pub enum MembershipRequestId {
+    Admission(crate::pairing::AccessRequestId),
+    Removal(RemovalId),
+    Refresh(RefreshId),
+}
+
+impl MembershipRequestId {
+    /// The kind and digest a store keys this id by.
+    #[must_use]
+    pub fn parts(&self) -> (u8, [u8; 32]) {
+        match self {
+            Self::Admission(id) => (0, id.to_bytes()),
+            Self::Removal(id) => (1, id.0),
+            Self::Refresh(id) => (2, id.0),
+        }
+    }
+
+    /// The id a store keyed by `kind` and `digest`; `None` for a kind no
+    /// request has.
+    #[must_use]
+    pub fn from_parts(kind: u8, digest: [u8; 32]) -> Option<Self> {
+        match kind {
+            0 => Some(Self::Admission(
+                crate::pairing::AccessRequestId::from_bytes(digest),
+            )),
+            1 => Some(Self::Removal(RemovalId(digest))),
+            2 => Some(Self::Refresh(RefreshId(digest))),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,40 +730,5 @@ mod tests {
         }
         let honest = borsh::to_vec(&declined).unwrap();
         assert!(borsh::from_slice::<MembershipReceipt>(&honest).is_ok());
-    }
-}
-
-/// The stable identity of one membership request, keyed by its kind, as
-/// [`MembershipRequest::id`] derives it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, BorshSerialize, BorshDeserialize)]
-pub enum MembershipRequestId {
-    Admission(crate::pairing::AccessRequestId),
-    Removal(RemovalId),
-    Refresh(RefreshId),
-}
-
-impl MembershipRequestId {
-    /// The kind and digest a store keys this id by.
-    #[must_use]
-    pub fn parts(&self) -> (u8, [u8; 32]) {
-        match self {
-            Self::Admission(id) => (0, id.to_bytes()),
-            Self::Removal(id) => (1, id.0),
-            Self::Refresh(id) => (2, id.0),
-        }
-    }
-
-    /// The id a store keyed by `kind` and `digest`; `None` for a kind no
-    /// request has.
-    #[must_use]
-    pub fn from_parts(kind: u8, digest: [u8; 32]) -> Option<Self> {
-        match kind {
-            0 => Some(Self::Admission(
-                crate::pairing::AccessRequestId::from_bytes(digest),
-            )),
-            1 => Some(Self::Removal(RemovalId(digest))),
-            2 => Some(Self::Refresh(RefreshId(digest))),
-            _ => None,
-        }
     }
 }

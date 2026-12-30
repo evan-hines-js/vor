@@ -391,7 +391,7 @@ mod tests {
             .execute("INSERT INTO last_reached VALUES (1, 42)", [])
             .unwrap_err();
         assert!(
-            matches!(error, rusqlite::Error::SqliteFailure(code, _) if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)
+            matches!(error, rusqlite::Error::SqliteFailure(code, _) if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)
         );
         let rows: usize = connection
             .query_row("SELECT count(*) FROM last_reached", [], |row| row.get(0))

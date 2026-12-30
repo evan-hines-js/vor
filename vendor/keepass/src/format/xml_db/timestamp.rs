@@ -62,6 +62,14 @@ impl<'de> Deserialize<'de> for Timestamp {
     {
         let t = String::deserialize(deserializer)?;
 
+        // Some writers leave a timestamp empty when it does not apply: Passbolt's
+        // KDBX export puts `<ExpiryTime></ExpiryTime>` on every entry that never
+        // expires. KeePass reads that as the epoch baseline, so do the same here
+        // instead of slicing an empty buffer below.
+        if t.is_empty() {
+            return Ok(Timestamp::new_base64(get_epoch_baseline()));
+        }
+
         match DateTime::strptime("%Y-%m-%dT%H:%M:%SZ", &t) {
             Ok(ndt) => Ok(Timestamp::new_iso8601(ndt)),
 
@@ -176,6 +184,30 @@ mod tests {
             TimestampMode::Base64 => (),
             _ => panic!("Expected Base64 mode"),
         }
+    }
+
+    #[test]
+    fn test_deserialize_empty_timestamp_is_the_baseline() {
+        use serde::de::value::{Error, StrDeserializer};
+        use serde::de::IntoDeserializer;
+
+        let de: StrDeserializer<'_, Error> = "".into_deserializer();
+        let ts = Timestamp::deserialize(de).unwrap();
+        assert_eq!(ts.time, get_epoch_baseline());
+        match ts.mode {
+            TimestampMode::Base64 => (),
+            _ => panic!("Expected Base64 mode"),
+        }
+    }
+
+    #[test]
+    fn test_deserialize_short_base64_timestamp_is_an_error() {
+        use serde::de::value::{Error, StrDeserializer};
+        use serde::de::IntoDeserializer;
+
+        // Four bytes, not the eight an i64 needs: an error, never a panic.
+        let de: StrDeserializer<'_, Error> = "AQAAAA==".into_deserializer();
+        assert!(Timestamp::deserialize(de).is_err());
     }
 
     #[test]

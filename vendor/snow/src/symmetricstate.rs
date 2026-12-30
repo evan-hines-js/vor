@@ -5,7 +5,7 @@ use crate::{
     cipherstate::CipherState,
     constants::{CIPHERKEYLEN, MAXHASHLEN},
     error::Error,
-    types::Hash,
+    types::{Checkpoint, Hash},
     wipe::Wipe,
 };
 
@@ -14,12 +14,21 @@ pub(crate) struct SymmetricStateData {
     h: [u8; MAXHASHLEN],
     ck: [u8; MAXHASHLEN],
     has_key: bool,
+    // TODO(mcginty): not ideal to store an extra copy of the key, but necessary for checkpointing.
+    // Re-evaluate upon a larger API re-work.
+    cipher_key: [u8; CIPHERKEYLEN],
+}
+
+pub(crate) struct SymmetricStateCheckpoint {
+    inner: SymmetricStateData,
+    cipher_n: u64,
 }
 
 impl SymmetricStateData {
     fn wipe(&mut self) {
         self.h.zeroize();
         self.ck.zeroize();
+        self.cipher_key.zeroize();
     }
 }
 
@@ -34,7 +43,12 @@ impl zeroize::ZeroizeOnDrop for SymmetricStateData {}
 
 impl Default for SymmetricStateData {
     fn default() -> Self {
-        SymmetricStateData { h: [0_u8; MAXHASHLEN], ck: [0_u8; MAXHASHLEN], has_key: false }
+        SymmetricStateData {
+            h: [0_u8; MAXHASHLEN],
+            ck: [0_u8; MAXHASHLEN],
+            has_key: false,
+            cipher_key: [0_u8; CIPHERKEYLEN],
+        }
     }
 }
 
@@ -79,6 +93,7 @@ impl SymmetricState {
 
         self.inner.ck = hkdf_output.0;
         self.cipherstate.set(&cipher_key, 0);
+        self.inner.cipher_key = cipher_key;
         self.inner.has_key = true;
         hkdf_output.zeroize();
         cipher_key.zeroize();
@@ -110,6 +125,8 @@ impl SymmetricState {
         let mut cipher_key = [0_u8; CIPHERKEYLEN];
         cipher_key.copy_from_slice(&hkdf_output.2[..CIPHERKEYLEN]);
         self.cipherstate.set(&cipher_key, 0);
+        self.inner.cipher_key = cipher_key;
+        self.inner.has_key = true;
         hkdf_output.zeroize();
         cipher_key.zeroize();
     }
@@ -128,6 +145,9 @@ impl SymmetricState {
         let output_len = if self.inner.has_key {
             self.cipherstate.encrypt_ad(&self.inner.h[..hash_len], plaintext, out)?
         } else {
+            if out.len() < plaintext.len() {
+                return Err(Error::Input);
+            }
             copy_slices!(plaintext, out);
             plaintext.len()
         };
@@ -169,17 +189,22 @@ impl SymmetricState {
         self.hasher.hkdf(&self.inner.ck[..hash_len], &[0_u8; 0], 2, out1, out2, &mut []);
     }
 
-    pub(crate) fn checkpoint(&mut self) -> SymmetricStateData {
-        self.inner.clone()
-    }
-
-    pub(crate) fn restore(&mut self, checkpoint: SymmetricStateData) {
-        self.inner = checkpoint;
-    }
-
     pub fn handshake_hash(&self) -> &[u8] {
         let hash_len = self.hasher.hash_len();
         &self.inner.h[..hash_len]
+    }
+}
+
+impl Checkpoint<SymmetricStateCheckpoint> for SymmetricState {
+    fn checkpoint(&self) -> SymmetricStateCheckpoint {
+        SymmetricStateCheckpoint { inner: self.inner.clone(), cipher_n: self.cipherstate.nonce() }
+    }
+
+    fn restore(&mut self, checkpoint: SymmetricStateCheckpoint) {
+        if checkpoint.inner.has_key {
+            self.cipherstate.set(&checkpoint.inner.cipher_key, checkpoint.cipher_n);
+        }
+        self.inner = checkpoint.inner;
     }
 }
 
@@ -188,14 +213,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chaining_key_and_hash_are_wiped_on_drop() {
+    fn keys_and_hash_are_wiped_on_drop() {
         fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
-        let mut data = SymmetricStateData { h: [1; MAXHASHLEN], ck: [2; MAXHASHLEN], has_key: true };
+        let mut data = SymmetricStateData {
+            h: [1; MAXHASHLEN],
+            ck: [2; MAXHASHLEN],
+            has_key: true,
+            cipher_key: [3; CIPHERKEYLEN],
+        };
         wiped_on_drop(&data);
         let checkpoint = data.clone();
         data.wipe();
         assert_eq!(data.h, [0; MAXHASHLEN]);
         assert_eq!(data.ck, [0; MAXHASHLEN]);
+        assert_eq!(data.cipher_key, [0; CIPHERKEYLEN]);
         assert_eq!(checkpoint.ck, [2; MAXHASHLEN], "a checkpoint is its own copy");
     }
 }

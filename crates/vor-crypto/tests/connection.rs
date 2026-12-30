@@ -349,7 +349,8 @@ fn acknowledgements_bind_the_exact_digest_connection_and_signer() {
     );
     // This binding includes the MLS transcript, including the roles v9
     // governance (with the epoch of the latest removal) and its default
-    // indefinite onion-retention setting.
+    // indefinite onion-retention setting, and the one ciphersuite and
+    // credential each leaf declares.
     assert_eq!(vector, include_str!("vectors/acknowledgement.txt").trim());
     let evidence = sessions[0]
         .verify_connection_acknowledgement(&a_peer, &digest, &ack)

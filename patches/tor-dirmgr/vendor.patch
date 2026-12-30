@@ -1,6 +1,54 @@
+diff --git a/crates/tor-dirmgr/Cargo.toml b/crates/tor-dirmgr/Cargo.toml
+index 5a93017..c3806d3 100644
+--- a/crates/tor-dirmgr/Cargo.toml
++++ b/crates/tor-dirmgr/Cargo.toml
+@@ -155,12 +155,6 @@ version = "0.4"
+ version = "1"
+ optional = true
+ 
+-[dependencies.humantime]
+-version = "2"
+-
+-[dependencies.humantime-serde]
+-version = "1.1.1"
+-
+ [dependencies.itertools]
+ version = "0.15.0"
+ 
+@@ -183,7 +177,7 @@ default-features = false
+ version = "0.10.3"
+ 
+ [dependencies.rusqlite]
+-version = ">=0.36.0, <0.43.0"
++version = ">=0.36.0, <0.45.0"
+ features = ["time"]
+ 
+ [dependencies.safelog]
+diff --git a/crates/tor-dirmgr/Cargo.toml.orig b/crates/tor-dirmgr/Cargo.toml.orig
+index fc0ecfb..3b76eee 100644
+--- a/crates/tor-dirmgr/Cargo.toml.orig
++++ b/crates/tor-dirmgr/Cargo.toml.orig
+@@ -78,8 +78,6 @@ fslock-guard = { path = "../fslock-guard", version = "0.9.0" }
+ futures = "0.3.34"
+ hex = "0.4"
+ httpdate = { version = "1", optional = true }
+-humantime = "2"
+-humantime-serde = "1.1.1"
+ itertools = "0.15.0"
+ memmap2 = { version = "0.9.12", optional = true }
+ oneshot-fused-workaround = { path = "../oneshot-fused-workaround", version = "0.8.0" }
+@@ -90,7 +88,7 @@ rand = "0.10.3"
+ # project's tree due to linking the native SQLite 3 library. This gives Cargo a wider set of compatible versions to
+ # choose from for projects that directly or indirectly require different `libsqlite3-sys` versions.
+ # When updating the minimum, consult the Arti Team before merging.
+-rusqlite = { version = ">=0.36.0, <0.43.0", features = ["time"] }
++rusqlite = { version = ">=0.36.0, <0.45.0", features = ["time"] }
+ safelog = { path = "../safelog", version = "0.10.1" }
+ saturating-time = { path = "../saturating-time", version = "0.6.0" }
+ scopeguard = "1"
 diff --git a/crates/tor-dirmgr/LICENSE-APACHE b/crates/tor-dirmgr/LICENSE-APACHE
 new file mode 100644
-index 0000000000000000000000000000000000000000..d645695673349e3947e8e5ae42332d0ac3164cd7
+index 0000000..d645695
 --- /dev/null
 +++ b/crates/tor-dirmgr/LICENSE-APACHE
 @@ -0,0 +1,202 @@
@@ -208,7 +256,7 @@ index 0000000000000000000000000000000000000000..d645695673349e3947e8e5ae42332d0a
 +   limitations under the License.
 diff --git a/crates/tor-dirmgr/LICENSE-MIT b/crates/tor-dirmgr/LICENSE-MIT
 new file mode 100644
-index 0000000000000000000000000000000000000000..46f0bc9287a5da523702aaf1265f16422e7c9d65
+index 0000000..46f0bc9
 --- /dev/null
 +++ b/crates/tor-dirmgr/LICENSE-MIT
 @@ -0,0 +1,19 @@
@@ -231,49 +279,3 @@ index 0000000000000000000000000000000000000000..46f0bc9287a5da523702aaf1265f1642
 +LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 +OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 +SOFTWARE.
-diff --git a/crates/tor-dirmgr/Cargo.toml b/crates/tor-dirmgr/Cargo.toml
---- a/crates/tor-dirmgr/Cargo.toml
-+++ b/crates/tor-dirmgr/Cargo.toml
-@@ -155,12 +155,6 @@
- version = "1"
- optional = true
-
--[dependencies.humantime]
--version = "2"
--
--[dependencies.humantime-serde]
--version = "1.1.1"
--
- [dependencies.itertools]
- version = "0.15.0"
-
-@@ -183,7 +177,7 @@
- version = "0.10.3"
-
- [dependencies.rusqlite]
--version = ">=0.36.0, <0.41.0"
-+version = ">=0.36.0, <0.43.0"
- features = ["time"]
-
- [dependencies.safelog]
-diff --git a/crates/tor-dirmgr/Cargo.toml.orig b/crates/tor-dirmgr/Cargo.toml.orig
---- a/crates/tor-dirmgr/Cargo.toml.orig
-+++ b/crates/tor-dirmgr/Cargo.toml.orig
-@@ -78,8 +78,6 @@
- futures = "0.3.34"
- hex = "0.4"
- httpdate = { version = "1", optional = true }
--humantime = "2"
--humantime-serde = "1.1.1"
- itertools = "0.15.0"
- memmap2 = { version = "0.9.12", optional = true }
- oneshot-fused-workaround = { path = "../oneshot-fused-workaround", version = "0.8.0" }
-@@ -90,7 +88,7 @@
- # project's tree due to linking the native SQLite 3 library. This gives Cargo a wider set of compatible versions to
- # choose from for projects that directly or indirectly require different `libsqlite3-sys` versions.
- # When updating the minimum, consult the Arti Team before merging.
--rusqlite = { version = ">=0.36.0, <0.41.0", features = ["time"] }
-+rusqlite = { version = ">=0.36.0, <0.43.0", features = ["time"] }
- safelog = { path = "../safelog", version = "0.10.1" }
- scopeguard = "1"
- serde = { version = "1.0.229", features = ["derive"] }

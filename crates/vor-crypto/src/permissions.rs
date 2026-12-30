@@ -573,10 +573,10 @@ fn read_u64(input: &mut &[u8]) -> Result<u64, CryptoError> {
 pub(crate) fn capabilities() -> Capabilities {
     Capabilities::new(
         None,
-        None,
+        Some(&[crate::CIPHERSUITE]),
         Some(&[ExtensionType::Unknown(EXTENSION_ID)]),
         None,
-        None,
+        Some(&[CredentialType::Basic]),
     )
 }
 impl GroupSession {

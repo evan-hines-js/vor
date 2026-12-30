@@ -731,8 +731,7 @@ fn list(host: &Client) -> serde_json::Value {
     host.execute(Request::Read(vor_app::ReadRequest::List {
         since: vor_app::Since::new(),
     }))
-    .map(|reply| serde_json::to_value(reply).expect("a reply"))
-    .unwrap_or_default()
+    .map_or_default(|reply| serde_json::to_value(reply).expect("a reply"))
 }
 
 /// The shared vault at `place` as an open home's directory lists it.
@@ -1043,8 +1042,7 @@ impl Sim {
     fn part_of(&self, index: usize, vault: usize) -> serde_json::Value {
         self.devices[index]
             .place(vault)
-            .map(|place| part(&list(&self.devices[index].host), place))
-            .unwrap_or_default()
+            .map_or_default(|place| part(&list(&self.devices[index].host), place))
     }
 
     fn vault_status(&self, index: usize, vault: usize) -> String {
@@ -1897,9 +1895,9 @@ impl Sim {
             waited += Duration::from_secs(60);
         }
         self.advance(ADDRESS_SETTLE + PUBLICATION * 2);
-        for index in 0..self.devices.len() {
-            let folder = self.devices[index].home.path().join(".vor");
-            if self.devices[index].state == HomeState::Erased
+        for (index, device) in self.devices.iter().enumerate() {
+            let folder = device.home.path().join(".vor");
+            if device.state == HomeState::Erased
                 && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
             {
                 return Err(Violation::ErasedReadable { device: index });
@@ -2950,7 +2948,7 @@ fn a_deletion_is_a_notice_elsewhere_until_its_history_is_kept_or_erased() {
             vault: 0,
         },
     );
-    assert!(notices(&sim, 1).is_empty());
+    assert_eq!(notices(&sim, 1).len(), 0);
     for action in [
         Action::Erase {
             device: 1,
@@ -3087,8 +3085,8 @@ fn a_network_request_reaches_only_the_vault_it_names() {
     sim.go_offline(0, 1);
     assert_eq!(sim.connectivity(0, 1)["kind"], "offline");
     assert_eq!(sim.connectivity(0, 0)["kind"], "ready");
-    assert!(sim.network.hosted_by(node(0, 1)).is_empty());
-    assert!(!sim.network.hosted_by(node(0, 0)).is_empty());
+    assert_eq!(sim.network.hosted_by(node(0, 1)).len(), 0);
+    assert_ne!(sim.network.hosted_by(node(0, 0)).len(), 0);
     let launched = sim.devices[0].launcher.launched.lock().unwrap().len();
     sim.go_online(0, 1);
     sim.settle_tasks();
@@ -3213,7 +3211,7 @@ fn locking_the_home_ends_both_networks() {
         sim.set_online_on_open(0, vault, false);
     }
     for place in 0..2 {
-        assert!(!sim.network.hosted_by(node(0, place)).is_empty());
+        assert_ne!(sim.network.hosted_by(node(0, place)).len(), 0);
     }
     sim.lock(0);
     let locked = list(&sim.devices[0].host);
@@ -3232,7 +3230,7 @@ fn locking_the_home_ends_both_networks() {
     }
     sim.advance(Duration::from_secs(60));
     for place in 0..2 {
-        assert!(sim.network.hosted_by(node(0, place)).is_empty());
+        assert_eq!(sim.network.hosted_by(node(0, place)).len(), 0);
     }
     let actions = [
         Action::SetOnlineOnOpen {

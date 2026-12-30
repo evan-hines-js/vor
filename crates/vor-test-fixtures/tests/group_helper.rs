@@ -76,12 +76,10 @@ fn a_vault_group_admits_every_member_through_its_invitation() {
         );
     }
     // Every member proved the owner's epoch, so no one lags behind it.
-    assert!(vaults[0]
-        .access()
-        .unwrap()
-        .lagging_members()
-        .unwrap()
-        .is_empty());
+    assert_eq!(
+        vaults[0].access().unwrap().lagging_members().unwrap().len(),
+        0
+    );
     let (owner, members) = vaults.split_first_mut().unwrap();
     for member in members {
         vor_test_fixtures::sync(member, owner).unwrap();

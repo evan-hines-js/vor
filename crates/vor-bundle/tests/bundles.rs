@@ -592,7 +592,7 @@ fn an_approval_crosses_only_between_paired_computers() {
     };
     assert_eq!(observed, vor_core::EpochId::new(17));
     assert_eq!(carried.approvals()[0].approval, approval);
-    assert!(carried.approvals()[0].grants.is_empty());
+    assert_eq!(carried.approvals()[0].grants.len(), 0);
     assert!(matches!(
         opened_or(&b, &Pairings::default(), &wire),
         Err(BundleError::UnknownSender)

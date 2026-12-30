@@ -3,7 +3,7 @@
 The first two patches make the OpenSSL that SQLCipher encrypts with build the
 same bytes at any path and load nothing from disk at run time; the third clears
 a compiler warning. They apply to the
-crates.io package `openssl-src` 300.6.1+3.6.3 (OpenSSL 3.6.3), vendored
+crates.io package `openssl-src` 400.1.1+4.1.1 (OpenSSL 4.1.1), vendored
 unchanged in `vendor/openssl-src` by the commit before them. Only the build
 script `src/lib.rs` changes; the OpenSSL sources are as published.
 

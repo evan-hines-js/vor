@@ -213,10 +213,10 @@ index 6578537..da63450 100644
      }
  }
 diff --git a/src/crypt/ciphers.rs b/src/crypt/ciphers.rs
-index 77fe326..9de3113 100644
+index 3860fb7..ac4bfbe 100644
 --- a/src/crypt/ciphers.rs
 +++ b/src/crypt/ciphers.rs
-@@ -10,12 +10,17 @@ use salsa20::{
+@@ -14,21 +14,25 @@ use salsa20::{
      Salsa20,
  };
  
@@ -229,14 +229,24 @@ index 77fe326..9de3113 100644
  pub(crate) trait Cipher {
      #[cfg(feature = "save_kdbx4")]
      fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, CryptographyError>;
--    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError>;
-+
-+    /// Decrypt `ciphertext`. The plaintext is a [Secret], wiped on drop with the `zeroize` feature.
-+    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError>;
  
-     #[cfg(feature = "save_kdbx4")]
-     /// The number of bytes expected by the cipher as an initialization vector.
-@@ -34,15 +39,15 @@ pub(crate) trait Cipher {
+-    /// Decrypt the data and remove its padding, if the cipher uses any.
+-    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
++    /// Decrypt the data and remove its padding, if the cipher uses any. The plaintext is a
++    /// [Secret], wiped on drop with the `zeroize` feature.
++    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
+         let mut plaintext = self.decrypt_keep_padding(ciphertext)?;
+         self.remove_padding(&mut plaintext)?;
+         Ok(plaintext)
+     }
+ 
+     /// Decrypt the data without checking or removing its padding.
+-    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError>;
++    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError>;
+ 
+     /// Check and remove the padding of decrypted data. Does nothing for stream ciphers, which use none.
+     fn remove_padding(&self, _plaintext: &mut Vec<u8>) -> Result<(), CryptographyError> {
+@@ -60,15 +64,15 @@ fn remove_pkcs7_padding(plaintext: &mut Vec<u8>) -> Result<(), CryptographyError
  type Aes256CbcEncryptor = cbc::Encryptor<Aes256>;
  type Aes256CbcDecryptor = cbc::Decryptor<Aes256>;
  pub(crate) struct AES256Cipher {
@@ -256,18 +266,20 @@ index 77fe326..9de3113 100644
          })
      }
  }
-@@ -56,8 +61,8 @@ impl Cipher for AES256Cipher {
- 
+@@ -83,10 +87,10 @@ impl Cipher for AES256Cipher {
          Ok(ciphertext)
      }
--    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
--        let mut out = vec![0; ciphertext.len()];
-+    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
-+        let mut out = secret(vec![0; ciphertext.len()]);
  
-         let cipher = Aes256CbcDecryptor::new_from_slices(&self.key[..], &self.iv[..])?;
+-    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
++    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
+         let cipher = Aes256CbcDecryptor::new_from_slices(&self.key, &self.iv)?;
  
-@@ -83,15 +88,15 @@ impl Cipher for AES256Cipher {
+-        Ok(cipher.decrypt_padded_vec::<NoPadding>(ciphertext)?)
++        Ok(secret(cipher.decrypt_padded_vec::<NoPadding>(ciphertext)?))
+     }
+ 
+     fn remove_padding(&self, plaintext: &mut Vec<u8>) -> Result<(), CryptographyError> {
+@@ -108,15 +112,15 @@ impl Cipher for AES256Cipher {
  type TwofishCbcEncryptor = cbc::Encryptor<twofish::Twofish>;
  type TwofishCbcDecryptor = cbc::Decryptor<twofish::Twofish>;
  pub(crate) struct TwofishCipher {
@@ -287,20 +299,20 @@ index 77fe326..9de3113 100644
          })
      }
  }
-@@ -106,10 +111,10 @@ impl Cipher for TwofishCipher {
+@@ -131,10 +135,10 @@ impl Cipher for TwofishCipher {
          Ok(ciphertext)
      }
  
--    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
-+    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
+-    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
++    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
          let cipher = TwofishCbcDecryptor::new_from_slices(&self.key, &self.iv)?;
  
--        let mut buf = ciphertext.to_vec();
-+        let mut buf = secret(ciphertext.to_vec());
-         cipher.decrypt_padded::<twofish::cipher::block_padding::Pkcs7>(&mut buf)?;
-         Ok(buf)
+-        Ok(cipher.decrypt_padded_vec::<NoPadding>(ciphertext)?)
++        Ok(secret(cipher.decrypt_padded_vec::<NoPadding>(ciphertext)?))
      }
-@@ -131,7 +136,7 @@ pub(crate) struct Salsa20Cipher {
+ 
+     fn remove_padding(&self, plaintext: &mut Vec<u8>) -> Result<(), CryptographyError> {
+@@ -158,7 +162,7 @@ pub(crate) struct Salsa20Cipher {
  
  impl Salsa20Cipher {
      pub(crate) fn new(key: &[u8]) -> Result<Self, CryptographyError> {
@@ -309,18 +321,18 @@ index 77fe326..9de3113 100644
          let iv = GenericArray::from([0xE8, 0x30, 0x09, 0x4B, 0x97, 0x20, 0x5D, 0x2A]);
  
          Ok(Salsa20Cipher {
-@@ -147,8 +152,8 @@ impl Cipher for Salsa20Cipher {
+@@ -174,8 +178,8 @@ impl Cipher for Salsa20Cipher {
          self.cipher.apply_keystream(&mut buffer);
          Ok(buffer)
      }
--    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
+-    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
 -        let mut buffer = Vec::from(ciphertext);
-+    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
++    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
 +        let mut buffer = secret(Vec::from(ciphertext));
          self.cipher.apply_keystream(&mut buffer);
          Ok(buffer)
      }
-@@ -173,14 +178,15 @@ impl ChaCha20Cipher {
+@@ -200,14 +204,15 @@ impl ChaCha20Cipher {
      /// Create as an inner cipher by splitting up a SHA512 hash
      #[allow(clippy::indexing_slicing)] // Slicing is safe because SHA512 output is always 64 bytes
      pub(crate) fn new(key: &[u8]) -> Result<Self, CryptographyError> {
@@ -339,28 +351,37 @@ index 77fe326..9de3113 100644
  
          Ok(ChaCha20Cipher {
              cipher: chacha20::ChaCha20::new(&key, &nonce),
-@@ -202,8 +208,8 @@ impl Cipher for ChaCha20Cipher {
+@@ -229,8 +234,8 @@ impl Cipher for ChaCha20Cipher {
          self.cipher.apply_keystream(&mut buffer);
          Ok(buffer)
      }
--    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
+-    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
 -        let mut buffer = Vec::from(ciphertext);
-+    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
++    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
 +        let mut buffer = secret(Vec::from(ciphertext));
          self.cipher.apply_keystream(&mut buffer);
          Ok(buffer)
      }
-@@ -230,8 +236,8 @@ impl Cipher for PlainCipher {
+@@ -257,8 +262,8 @@ impl Cipher for PlainCipher {
      fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
          Ok(Vec::from(plaintext))
      }
--    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
+-    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Vec<u8>, CryptographyError> {
 -        Ok(Vec::from(ciphertext))
-+    fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
++    fn decrypt_keep_padding(&mut self, ciphertext: &[u8]) -> Result<Secret<Vec<u8>>, CryptographyError> {
 +        Ok(secret(Vec::from(ciphertext)))
      }
  
      #[cfg(feature = "save_kdbx4")]
+@@ -287,7 +292,7 @@ mod tests {
+             for len in [0, 1, 15, 16, 17, 32] {
+                 let plaintext = vec![3; len];
+                 let ciphertext = cipher.encrypt(&plaintext)?;
+-                assert_eq!(cipher.decrypt(&ciphertext)?, plaintext);
++                assert_eq!(cipher.decrypt(&ciphertext)?.as_slice(), plaintext);
+             }
+         }
+ 
 diff --git a/src/crypt/kdf.rs b/src/crypt/kdf.rs
 index 9b251f8..b2a896a 100644
 --- a/src/crypt/kdf.rs
@@ -419,7 +440,7 @@ index 91aab97..ca02adc 100644
          LittleEndian::write_u64(&mut block_index_buf, block_index);
  
 diff --git a/src/format/kdbx3.rs b/src/format/kdbx3.rs
-index cf6a41e..090d26d 100644
+index 2ba68de..84f0c70 100644
 --- a/src/format/kdbx3.rs
 +++ b/src/format/kdbx3.rs
 @@ -4,6 +4,7 @@ use crate::{
@@ -503,10 +524,10 @@ index cf6a41e..090d26d 100644
 +    let master_key = secret(calculate_sha256(&[header.master_seed.as_ref(), &transformed_key]));
  
      // Decrypt payload
-     let payload = config
-@@ -269,7 +273,9 @@ pub(crate) fn decrypt_kdbx3(
-         return Err(DatabaseKeyError::IncorrectKey.into());
-     }
+     let mut outer_cipher = config
+@@ -273,7 +277,9 @@ pub(crate) fn decrypt_kdbx3(
+     // known to be right: an error here means that the file is damaged.
+     outer_cipher.remove_padding(&mut payload)?;
  
 -    let mut buf = Vec::new();
 +    // the blocks hold the compressed plaintext; they fit in the payload's length, so the buffer
@@ -515,7 +536,7 @@ index cf6a41e..090d26d 100644
  
      pos = 32;
      let mut block_index = 0;
-@@ -317,7 +323,7 @@ pub(crate) fn decrypt_kdbx3(
+@@ -321,7 +327,7 @@ pub(crate) fn decrypt_kdbx3(
          }
  
          // Decompress block_buffer_compressed
@@ -525,10 +546,10 @@ index cf6a41e..090d26d 100644
          pos = block_end;
          block_index += 1;
 diff --git a/src/format/kdbx4/dump.rs b/src/format/kdbx4/dump.rs
-index 8bda3d0..0cfd4c4 100644
+index 7418900..99247e8 100644
 --- a/src/format/kdbx4/dump.rs
 +++ b/src/format/kdbx4/dump.rs
-@@ -39,7 +39,8 @@ pub fn dump_kdbx4(
+@@ -38,7 +38,8 @@ pub fn dump_kdbx4(
      let mut outer_iv = vec![0; db.config.outer_cipher_config.get_iv_size()];
      getrandom::fill(&mut outer_iv)?;
  
@@ -665,34 +686,39 @@ index ad11912..84d182f 100644
              #[allow(clippy::indexing_slicing)] // we check entry buffer length at the beginning of the block
              INNER_HEADER_BINARY_ATTACHMENTS => {
 diff --git a/src/format/xml_db/entry.rs b/src/format/xml_db/entry.rs
-index 278a52c..34cb50f 100644
+index b614382..fc5a239 100644
 --- a/src/format/xml_db/entry.rs
 +++ b/src/format/xml_db/entry.rs
-@@ -106,8 +106,8 @@ impl Entry {
+@@ -106,8 +106,11 @@ impl Entry {
+         for field in self.string_fields {
              let fval = field.value.value.unwrap_or_default();
              let value = if field.value.protected {
-                 let fval = base64_engine::STANDARD.decode(fval)?;
--                let fval = inner_decryptor.decrypt(&fval)?;
+-                let fval = base64_engine::STANDARD.decode(fval)?;
 -                let fval = String::from_utf8_lossy(&fval).to_string();
-+                // the decrypted bytes become the value's string without another copy
-+                let fval = crate::secret::into_string_lossy(inner_decryptor.decrypt(&fval)?);
++                // the document's text is the decrypted value, encoded
++                let encoded = crate::secret::secret(fval);
++                let fval = base64_engine::STANDARD.decode(&*encoded)?;
++                // the decoded bytes become the value's string without another copy
++                let fval = crate::secret::into_string_lossy(crate::secret::secret(fval));
  
                  crate::db::Value::protected(fval)
              } else {
 diff --git a/src/format/xml_db/meta.rs b/src/format/xml_db/meta.rs
-index 4960fef..d713313 100644
+index 66ace58..53fb080 100644
 --- a/src/format/xml_db/meta.rs
 +++ b/src/format/xml_db/meta.rs
-@@ -219,7 +219,7 @@ impl Binary {
-         inner_decryptor: &mut dyn crate::crypt::ciphers::Cipher,
-         limits: &crate::db::OpenLimits,
-     ) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
+@@ -215,7 +215,9 @@ pub struct Binary {
+ 
+ impl Binary {
+     pub(crate) fn xml_to_db(self, limits: &crate::db::OpenLimits) -> Result<crate::db::Value<Vec<u8>>, UnprotectError> {
 -        let mut data = base64_engine::STANDARD.decode(self.value)?;
-+        let mut data = crate::secret::secret(base64_engine::STANDARD.decode(self.value)?);
++        // the document's text is the decrypted attachment, encoded
++        let encoded = crate::secret::secret(self.value);
++        let mut data = crate::secret::secret(base64_engine::STANDARD.decode(&*encoded)?);
          let protected = self.protected.unwrap_or(false);
  
-         if protected {
-@@ -231,6 +231,8 @@ impl Binary {
+         // A self-closing element carries no gzip stream even when marked Compressed.
+@@ -223,6 +225,8 @@ impl Binary {
              data = crate::compression::GZipCompression.decompress(&data, limits.max_payload_size())?;
          }
  
@@ -702,10 +728,10 @@ index 4960fef..d713313 100644
              crate::db::Value::protected(data)
          } else {
 diff --git a/src/format/xml_db/mod.rs b/src/format/xml_db/mod.rs
-index 3698f94..7a29fb5 100644
+index 21eaf90..bff1b4f 100644
 --- a/src/format/xml_db/mod.rs
 +++ b/src/format/xml_db/mod.rs
-@@ -32,12 +32,14 @@ use crate::{crypt::CryptographyError, db::DatabaseSaveError};
+@@ -33,13 +33,15 @@ use crate::{crypt::CryptographyError, db::DatabaseSaveError};
  
  pub fn parse_xml(
      data: &[u8],
@@ -715,14 +741,15 @@ index 3698f94..7a29fb5 100644
      limits: &OpenLimits,
  ) -> Result<crate::db::Database, ParseXmlError> {
      check_depth(data, limits.max_xml_depth())?;
--    let kdbx: KeePassFile = quick_xml::de::from_reader(data)?;
+     let data = protected::unprotect_xml(data, inner_decryptor)?;
+-    let kdbx: KeePassFile = quick_xml::de::from_reader(data.as_slice())?;
 +    // Deserializing from the slice borrows the document's text; a reader would copy it through a
 +    // buffer of its own. KeePass writes the document in UTF-8.
-+    let kdbx: KeePassFile = quick_xml::de::from_str(std::str::from_utf8(data)?)?;
-     Ok(kdbx.xml_to_db(inner_decryptor, header_attachments, limits)?)
++    let kdbx: KeePassFile = quick_xml::de::from_str(std::str::from_utf8(&data)?)?;
+     kdbx.xml_to_db(header_attachments, limits)
  }
  
-@@ -74,6 +76,10 @@ pub enum ParseXmlError {
+@@ -76,6 +78,10 @@ pub enum ParseXmlError {
      #[error("Error parsing XML inside KDBX: {0}")]
      Xml(#[from] quick_xml::DeError),
  
@@ -733,16 +760,16 @@ index 3698f94..7a29fb5 100644
      /// Errors in the XML syntax, found while checking how deeply the document nests
      #[error("Error reading XML inside KDBX: {0}")]
      Syntax(#[from] quick_xml::Error),
-@@ -149,7 +155,7 @@ impl KeePassFile {
+@@ -156,7 +162,7 @@ impl KeePassFile {
+     /// representation.
      fn xml_to_db(
          mut self,
-         inner_decryptor: &mut dyn Cipher,
 -        header_attachments: &[Value<Vec<u8>>],
 +        header_attachments: Vec<Value<Vec<u8>>>,
          limits: &OpenLimits,
-     ) -> Result<crate::db::Database, UnprotectError> {
+     ) -> Result<crate::db::Database, ParseXmlError> {
          let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
-@@ -157,11 +163,12 @@ impl KeePassFile {
+@@ -164,11 +170,12 @@ impl KeePassFile {
          let mut attachments = HashMap::new();
  
          // convert header attachments (KDBX4-style) to database attachments
@@ -757,7 +784,7 @@ index 3698f94..7a29fb5 100644
              };
              attachments.insert(attachment.id, attachment);
          }
-@@ -385,7 +392,7 @@ mod tests {
+@@ -404,7 +411,7 @@ mod tests {
          );
          parse_xml(
              xml.as_bytes(),
@@ -766,7 +793,7 @@ index 3698f94..7a29fb5 100644
              &mut crate::crypt::ciphers::PlainCipher,
              &OpenLimits::default(),
          )
-@@ -436,7 +443,7 @@ mod tests {
+@@ -455,7 +462,7 @@ mod tests {
              .spawn(move || {
                  parse_xml(
                      xml.as_bytes(),
@@ -775,7 +802,7 @@ index 3698f94..7a29fb5 100644
                      &mut crate::crypt::ciphers::PlainCipher,
                      &OpenLimits::default(),
                  )
-@@ -453,7 +460,7 @@ mod tests {
+@@ -472,7 +479,7 @@ mod tests {
          for (depth, limit) in [(100_000, OpenLimits::DEFAULT_MAX_XML_DEPTH), (10, 8)] {
              let res = parse_xml(
                  nested(depth).as_bytes(),
@@ -784,7 +811,7 @@ index 3698f94..7a29fb5 100644
                  &mut crate::crypt::ciphers::PlainCipher,
                  &OpenLimits::default().with_max_xml_depth(limit),
              );
-@@ -478,7 +485,7 @@ mod tests {
+@@ -497,7 +504,7 @@ mod tests {
          let parse = |limit| {
              parse_xml(
                  xml.as_bytes(),
@@ -793,7 +820,51 @@ index 3698f94..7a29fb5 100644
                  &mut crate::crypt::ciphers::PlainCipher,
                  &OpenLimits::default().with_max_payload_size(limit),
              )
-@@ -551,7 +558,7 @@ mod tests {
+@@ -546,28 +553,28 @@ mod tests {
+ 
+     fn parse_binaries(
+         binaries: &str,
+-        header_attachments: &[Value<Vec<u8>>],
++        header_attachments: Vec<Value<Vec<u8>>>,
+     ) -> Result<crate::db::Database, ParseXmlError> {
+         let xml = format!(
+             "<KeePassFile><Meta><Binaries>{binaries}</Binaries></Meta><Root><Group>\
+              <UUID>tP/vJ/3uSHyomfPZ4dXVlg==</UUID><Name></Name></Group></Root></KeePassFile>"
+         );
+         let mut cipher = crate::config::InnerCipherConfig::Plain.get_cipher(&[]).unwrap();
+-        parse_xml(xml.as_bytes(), header_attachments, &mut *cipher)
++        parse_xml(xml.as_bytes(), header_attachments, &mut *cipher, &OpenLimits::default())
+     }
+ 
+     #[test]
+     fn attachment_ids_are_unique() {
+-        let header = [Value::unprotected(b"header".to_vec())];
++        let header = vec![Value::unprotected(b"header".to_vec())];
+ 
+         // "eG1s" is "xml"
+-        let res = parse_binaries(r#"<Binary ID="0">eG1s</Binary>"#, &header);
++        let res = parse_binaries(r#"<Binary ID="0">eG1s</Binary>"#, header.clone());
+         assert!(matches!(res, Err(ParseXmlError::DuplicateAttachmentId(0))));
+ 
+-        let res = parse_binaries(r#"<Binary ID="1">eG1s</Binary><Binary ID="1">eG1s</Binary>"#, &[]);
++        let res = parse_binaries(r#"<Binary ID="1">eG1s</Binary><Binary ID="1">eG1s</Binary>"#, Vec::new());
+         assert!(matches!(res, Err(ParseXmlError::DuplicateAttachmentId(1))));
+ 
+-        let db = parse_binaries(r#"<Binary ID="1">eG1s</Binary>"#, &header).unwrap();
++        let db = parse_binaries(r#"<Binary ID="1">eG1s</Binary>"#, header).unwrap();
+         let data = |id| {
+             db.attachments
+                 .get(&crate::db::AttachmentId::new(id))
+@@ -615,7 +622,7 @@ mod tests {
+ 
+         // with and without a byte order mark
+         for xml in [xml.clone(), format!("\u{feff}{xml}")] {
+-            let db = parse_xml(xml.as_bytes(), &[], &mut *cipher()).unwrap();
++            let db = parse_xml(xml.as_bytes(), Vec::new(), &mut *cipher(), &OpenLimits::default()).unwrap();
+             let entry = db.entries.values().next().unwrap();
+ 
+             assert_eq!(entry.get("PIN"), Some("1234"));
+@@ -654,7 +661,7 @@ mod tests {
              </Root>
          </KeePassFile>"#;
          let mut cipher = crate::config::InnerCipherConfig::Plain.get_cipher(&[]).unwrap();
@@ -802,26 +873,37 @@ index 3698f94..7a29fb5 100644
          let kdbx = KeePassFile::db_to_xml(&db, &mut *cipher).unwrap();
          let xml = quick_xml::se::to_string_with_root("DeletedObjects", &kdbx.root.deleted_objects).unwrap();
          assert!(xml.contains("<DeletionTime>io8Y4g4AAAA=</DeletionTime>"));
+diff --git a/src/format/xml_db/protected.rs b/src/format/xml_db/protected.rs
+index 828645e..08fb6b9 100644
+--- a/src/format/xml_db/protected.rs
++++ b/src/format/xml_db/protected.rs
+@@ -42,7 +42,9 @@ pub(crate) fn unprotect_xml(
+                 let value = base64_engine::STANDARD
+                     .decode(value.trim_ascii())
+                     .map_err(UnprotectError::from)?;
+-                let value = Zeroizing::new(inner_decryptor.decrypt(&value).map_err(UnprotectError::from)?);
++                let value = Zeroizing::new(crate::secret::into_inner(
++                    inner_decryptor.decrypt(&value).map_err(UnprotectError::from)?,
++                ));
+                 let value = Zeroizing::new(base64_engine::STANDARD.encode(&*value));
+ 
+                 unprotected.extend_from_slice(before);
 diff --git a/src/key/mod.rs b/src/key/mod.rs
-index 69ffdb6..91c2328 100644
+index bbf76ac..20534ca 100644
 --- a/src/key/mod.rs
 +++ b/src/key/mod.rs
-@@ -5,10 +5,13 @@ use quick_xml::{encoding::EncodingError, events::Event, reader::Reader, XmlVersi
+@@ -5,7 +5,10 @@ use quick_xml::{encoding::EncodingError, events::Event, reader::Reader, XmlVersi
  use thiserror::Error;
- use zeroize::{Zeroize, ZeroizeOnDrop};
+ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
  
 -use crate::crypt::calculate_sha256;
 +use crate::{
 +    crypt::calculate_sha256,
-+    secret::{secret, Secret},
++    secret::{into_inner, secret, Secret},
 +};
  
  pub type KeyElement = Vec<u8>;
--pub type KeyElements = Vec<KeyElement>;
-+pub type KeyElements = Vec<Secret<KeyElement>>;
- 
- #[cfg(feature = "challenge_response")]
- mod yubikey;
+ pub type KeyElements = Vec<KeyElement>;
 @@ -16,14 +19,16 @@ mod yubikey;
  #[cfg(feature = "challenge_response")]
  pub use yubikey::{ChallengeResponseKey, ChallengeResponseKeyError};
@@ -919,29 +1001,28 @@ index 69ffdb6..91c2328 100644
 +    Ok(secret(hash.to_vec()))
  }
  
- /// A KeePass key, which might consist of a password and/or a keyfile
-@@ -205,7 +210,8 @@ impl DatabaseKey {
-         let mut out = Vec::new();
- 
-         if let Some(p) = &self.password {
--            out.push(calculate_sha256(&[p.as_bytes()]).to_vec());
-+            let hash = secret(calculate_sha256(&[p.as_bytes()]));
-+            out.push(secret(hash.to_vec()));
+ /// A precomputed password factor for a KeePass database key.
+@@ -256,7 +261,7 @@ impl DatabaseKey {
          }
  
          if let Some(ref f) = self.keyfile {
-@@ -218,7 +224,8 @@ impl DatabaseKey {
+-            out.push(parse_keyfile(f)?);
++            out.push(into_inner(parse_keyfile(f)?));
+         }
+ 
+         if out.is_empty() {
+@@ -265,7 +270,8 @@ impl DatabaseKey {
  
          #[cfg(feature = "challenge_response")]
          if let Some(result) = &self.challenge_response_result {
 -            out.push(calculate_sha256(&[result]).as_slice().to_vec());
 +            let hash = secret(calculate_sha256(&[result]));
-+            out.push(secret(hash.to_vec()));
++            out.push(hash.to_vec());
          } else if self.challenge_response_key.is_some() {
              return Err(DatabaseKeyError::ChallengeResponse(
                  crate::key::yubikey::ChallengeResponseKeyError::NotPerformed,
 diff --git a/src/lib.rs b/src/lib.rs
-index 99503f4..b174aa1 100644
+index a1f8573..be2c9c9 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -9,6 +9,7 @@ pub mod error;
@@ -951,7 +1032,7 @@ index 99503f4..b174aa1 100644
 +mod secret;
  
  pub use self::db::Database;
- 
+ pub use self::format::DatabaseVersion;
 diff --git a/src/secret.rs b/src/secret.rs
 new file mode 100644
 index 0000000..af50215

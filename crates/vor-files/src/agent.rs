@@ -977,8 +977,7 @@ impl FileAgent {
                 .directory()?
                 .into_iter()
                 .find(|row| *row.name() == path)
-                .map(|row| row.revisions())
-                .unwrap_or_default();
+                .map_or_default(|row| row.revisions());
             let mut announced = Vec::new();
             for revision in &expected {
                 let version = access.reveal(*revision)?;

@@ -420,7 +420,7 @@ fn each_reader_keeps_only_its_newest_key_grant() {
                 .unwrap()
                 .collect::<Result<_, _>>()
                 .unwrap();
-        assert!(!grants.is_empty());
+        assert_ne!(grants.len(), 0);
         assert!(
             grants.iter().all(|(_, count)| *count == 1),
             "{path:?} keeps superseded grants: {grants:?}"

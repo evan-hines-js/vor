@@ -124,7 +124,13 @@ impl KeyPackageIn {
         }
     }
 
+    /// Returns the ciphersuite this key package claims, before validation.
+    pub(crate) fn unverified_ciphersuite(&self) -> Ciphersuite {
+        self.payload.ciphersuite
+    }
+
     /// Verify that this key package is valid:
+    /// * verify that the ciphersuite is supported by the crypto provider
     /// * verify that the signature on this key package is valid
     /// * verify that the signature on the leaf node is valid
     /// * verify that all extensions are supported by the leaf node
@@ -139,37 +145,23 @@ impl KeyPackageIn {
         crypto: &impl OpenMlsCrypto,
         protocol_version: ProtocolVersion,
     ) -> Result<KeyPackage, KeyPackageVerifyError> {
-        self.validate_with_clock(
-            crypto,
-            protocol_version,
-            &openmls_traits::clock::SystemClock,
-            LeafNodeLifetimePolicy::Verify,
-        )
+        self.validate_with_lifetime_policy(crypto, protocol_version, LeafNodeLifetimePolicy::Verify)
     }
 
-    /// Validate using the supplied provider's cryptography and clock.
-    pub fn validate_with_provider(
-        self,
-        provider: &impl openmls_traits::OpenMlsProvider,
-        protocol_version: ProtocolVersion,
-    ) -> Result<KeyPackage, KeyPackageVerifyError> {
-        self.validate_with_clock(
-            provider.crypto(),
-            protocol_version,
-            provider.clock(),
-            LeafNodeLifetimePolicy::Verify,
-        )
-    }
-
-    /// With [`LeafNodeLifetimePolicy::Skip`] the lifetime must be present but
-    /// is not compared with the clock.
-    pub(crate) fn validate_with_clock(
+    /// Like [`Self::validate`], but checks the lifetime under
+    /// `lifetime_policy`. [`Self::validate`] uses
+    /// [`LeafNodeLifetimePolicy::Verify`].
+    pub fn validate_with_lifetime_policy(
         self,
         crypto: &impl OpenMlsCrypto,
         protocol_version: ProtocolVersion,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<KeyPackage, KeyPackageVerifyError> {
+        let ciphersuite = self.payload.ciphersuite;
+        crypto
+            .supports(ciphersuite)
+            .map_err(|_| KeyPackageVerifyError::UnsupportedCiphersuite(ciphersuite))?;
+
         // We first need to verify the LeafNode inside the KeyPackage
         let leaf_node = self.payload.leaf_node.clone().into_verifiable_leaf_node();
 
@@ -223,11 +215,14 @@ impl KeyPackageIn {
             return Err(KeyPackageVerifyError::UnsupportedExtension);
         }
 
+        #[cfg(feature = "extensions-draft")]
+        if key_package.has_malformed_last_resort_component() {
+            return Err(KeyPackageVerifyError::MalformedLastResortComponent);
+        }
+
         // Ensure validity of the life time extension in the leaf node.
         if let Some(life_time) = key_package.payload.leaf_node.life_time() {
-            if matches!(lifetimes, LeafNodeLifetimePolicy::Verify) {
-                life_time.validate_with_clock(clock)?;
-            }
+            life_time.validate_with_policy(lifetime_policy)?;
         } else {
             // This assumes that we only verify key packages with leaf nodes
             // that were created for the key package.

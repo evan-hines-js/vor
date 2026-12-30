@@ -13,7 +13,7 @@
 edition = "2018"
 rust-version = "1.89"
 name = "keepass"
-version = "0.17.0"
+version = "0.18.14"
 authors = ["Stefan Seemayer <stefan@seemayer.de>"]
 build = false
 include = [
@@ -27,7 +27,6 @@ autoexamples = false
 autotests = false
 autobenches = false
 description = "KeePass .kdbx database file parser"
-homepage = "https://github.com/sseemayer/keepass-rs"
 documentation = "https://docs.rs/keepass"
 readme = "README.md"
 keywords = [
@@ -50,7 +49,7 @@ challenge_response = [
     "dep:challenge_response",
 ]
 default = []
-save_kdbx4 = []
+save_kdbx4 = ["getrandom"]
 serialization = [
     "serde_json",
     "jiff/serde",
@@ -171,9 +170,6 @@ optional = true
 [dependencies.base64]
 version = "0.23"
 
-[dependencies.block-modes]
-version = "0.9"
-
 [dependencies.byteorder]
 version = "1"
 
@@ -212,6 +208,7 @@ version = "1"
 [dependencies.getrandom]
 version = "0.4"
 features = ["std"]
+optional = true
 
 [dependencies.hex]
 version = "0.4"
@@ -231,7 +228,10 @@ features = ["serde"]
 
 [dependencies.quick-xml]
 version = "0.42"
-features = ["serialize"]
+features = [
+    "serialize",
+    "overlapped-lists",
+]
 
 [dependencies.rpassword]
 version = "7"
@@ -273,7 +273,7 @@ version = "2.2"
 optional = true
 
 [dependencies.uuid]
-version = "1.18.1"
+version = "1.29.3"
 features = [
     "v4",
     "serde",
@@ -286,6 +286,7 @@ features = ["zeroize_derive"]
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.getrandom]
 version = "0.4"
 features = ["wasm_js"]
+optional = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.js-sys]
 version = "0.3"

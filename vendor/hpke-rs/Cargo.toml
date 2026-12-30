@@ -11,8 +11,9 @@
 
 [package]
 edition = "2021"
+rust-version = "1.88.0"
 name = "hpke-rs"
-version = "0.7.0"
+version = "0.8.3"
 authors = ["Franziskus Kiefer <franziskuskiefer@gmail.com>"]
 build = false
 exclude = ["/tests"]
@@ -27,17 +28,32 @@ readme = "Readme.md"
 license = "MPL-2.0"
 repository = "https://github.com/celabshq/libcrux"
 
+[package.metadata.docs.rs]
+no-default-features = true
+features = [
+    "draft-ietf-hpke-pq",
+    "hazmat",
+    "libcrux",
+    "rustcrypto",
+    "serialization",
+    "std",
+]
+
 [features]
 default = []
 draft-connolly-cfrg-hpke-mlkem = ["hpke-rs-libcrux?/draft-connolly-cfrg-hpke-mlkem"]
+draft-ietf-hpke-pq = [
+    "libcrux-no-sys-rng",
+    "hpke-rs-libcrux/draft-ietf-hpke-pq",
+]
 experimental = ["hpke-rs-rust-crypto?/experimental"]
 hazmat = []
 hpke-test = ["std"]
-hpke-test-prng = [
-    "hpke-rs-rust-crypto?/deterministic-prng",
-    "hpke-rs-libcrux?/deterministic-prng",
+libcrux = [
+    "libcrux-no-sys-rng",
+    "hpke-rs-libcrux/sys-rng",
 ]
-libcrux = ["dep:hpke-rs-libcrux"]
+libcrux-no-sys-rng = ["dep:hpke-rs-libcrux"]
 libcrux-rustcrypto-p-curves = ["hpke-rs-libcrux?/rustcrypto-p-curves"]
 rustcrypto = ["dep:hpke-rs-rust-crypto"]
 serialization = [
@@ -60,6 +76,19 @@ path = "src/lib.rs"
 name = "bench"
 path = "benches/bench.rs"
 harness = false
+required-features = [
+    "libcrux",
+    "rustcrypto",
+]
+
+[[bench]]
+name = "bench_pq"
+path = "benches/bench_pq.rs"
+harness = false
+required-features = [
+    "draft-ietf-hpke-pq",
+    "libcrux",
+]
 
 [[bench]]
 name = "manual_benches"
@@ -67,24 +96,21 @@ path = "benches/manual_benches.rs"
 harness = false
 
 [dependencies.hpke-rs-crypto]
-version = "=0.7.0"
+version = "=0.8.1"
 default-features = false
 
 [dependencies.hpke-rs-libcrux]
-version = "=0.7.0"
+version = "=0.8.3"
 optional = true
 default-features = false
 
 [dependencies.hpke-rs-rust-crypto]
-version = "=0.7.0"
+version = "=0.8.1"
 optional = true
 default-features = false
 
 [dependencies.libcrux-sha3]
-version = "=0.0.10"
-
-[dependencies.log]
-version = "0.4"
+version = "=0.0.13"
 
 [dependencies.serde]
 version = "1.0"
@@ -110,25 +136,32 @@ version = "0.8"
 features = ["html_reports"]
 
 [dev-dependencies.hpke-rs-crypto]
-version = "=0.7.0"
+version = "=0.8.1"
 features = ["std"]
 default-features = false
 
 [dev-dependencies.hpke-rs-libcrux]
-version = "=0.7.0"
+version = "=0.8.3"
 default-features = false
 
 [dev-dependencies.hpke-rs-rust-crypto]
-version = "=0.7.0"
+version = "=0.8.1"
 default-features = false
 
 [dev-dependencies.lazy_static]
 version = "1.4"
 
+[dev-dependencies.log]
+version = "0.4"
+
 [dev-dependencies.pretty_env_logger]
 version = "0.5"
 
 [dev-dependencies.rand]
+version = "0.10"
+features = ["sys_rng"]
+
+[dev-dependencies.rand_chacha]
 version = "0.10"
 
 [dev-dependencies.rayon]

@@ -75,9 +75,9 @@ sim = []
 # The directory-preparation example rejects stale inputs before Arti bootstrap.
 # This filter is test tooling only; production Tor keeps its normal policy.
 arti-client = { workspace = true, features = ["dirfilter"] }
-tor-dirmgr = { version = "=0.48.0", default-features = false, features = ["dirfilter"] }
-tor-netdoc = { version = "=0.48.0", default-features = false }
-tor-netdir = { version = "=0.48.0", features = ["testing", "hs-service"] }
+tor-dirmgr = { version = "=0.49.0", default-features = false, features = ["dirfilter"] }
+tor-netdoc = { version = "=0.49.0", default-features = false }
+tor-netdir = { version = "=0.49.0", features = ["testing", "hs-service"] }
 vor-crypto = { workspace = true, features = ["test-utils"] }
 vor-fs.workspace = true
 ed25519-dalek.workspace = true

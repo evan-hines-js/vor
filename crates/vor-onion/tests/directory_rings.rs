@@ -4,13 +4,22 @@
 
 use std::collections::BTreeSet;
 use tor_netdir::{MdReceiver, PartialNetDir};
+use tor_netdoc::doc::netstatus::SharedRandStatusConstructor;
 
 #[test]
 fn late_microdescriptors_join_the_onion_directory_ring() {
     let (consensus, descriptors) = tor_netdir::testnet::construct_custom_network(
-        |_, _, bld| {
-            bld.shared_rand_cur(7, [1; 32].into(), None)
-                .shared_rand_prev(7, [2; 32].into(), None);
+        |_, _, consensus| {
+            let drawn = |value: [u8; 32]| {
+                SharedRandStatusConstructor {
+                    n_reveals: 7,
+                    value: value.into(),
+                }
+                .construct()
+            };
+            let drawn_values = &mut consensus.preamble.shared_rand;
+            drawn_values.shared_rand_current_value = Some(drawn([1; 32]));
+            drawn_values.shared_rand_previous_value = Some(drawn([2; 32]));
         },
         None,
     )

@@ -1,5 +1,6 @@
 //! Per-device environment. Staged sessions isolate storage while sharing the
 //! advancing entropy stream; failed transactions must never rewind randomness.
+use openmls::prelude::{LeafNodeLifetimePolicy, Lifetime};
 use openmls_rust_crypto::{MemoryStorage, RustCrypto};
 pub use openmls_traits::clock::{OpenMlsClock, SystemClock};
 use openmls_traits::{random::OpenMlsRand, OpenMlsProvider};
@@ -64,6 +65,11 @@ impl JitterWindow {
     }
 }
 
+/// How long a key package made now is good for, and how far back it starts,
+/// for a clock that is behind: what `OpenMLS` gives one by default.
+const KEY_PACKAGE_LIFETIME: Duration = Duration::from_hours(24 * 28 * 3);
+const KEY_PACKAGE_MARGIN: Duration = Duration::from_hours(1);
+
 pub struct Provider {
     crypto: Arc<RustCrypto>,
     clock: Arc<dyn OpenMlsClock>,
@@ -110,6 +116,32 @@ impl Provider {
             .and_then(UnixSeconds::new)
             .ok_or(crate::CryptoError::TimeUnavailable)
     }
+
+    /// How `OpenMLS` is to check key packages' lifetimes: at this clock's
+    /// time, never the system's.
+    ///
+    /// # Errors
+    /// Returns [`crate::CryptoError::TimeUnavailable`] as
+    /// [`Self::unix_seconds`] does.
+    pub(crate) fn lifetimes(&self) -> Result<LeafNodeLifetimePolicy, crate::CryptoError> {
+        let now = self.unix_seconds()?;
+        Ok(LeafNodeLifetimePolicy::VerifyAt(now.as_secs()))
+    }
+
+    /// The lifetime of a key package made at this clock's time.
+    ///
+    /// # Errors
+    /// Returns [`crate::CryptoError::TimeUnavailable`] as
+    /// [`Self::unix_seconds`] does, or if the lifetime's end is no time.
+    pub(crate) fn key_package_lifetime(&self) -> Result<Lifetime, crate::CryptoError> {
+        let now = self.unix_seconds()?;
+        let end = now
+            .checked_add(KEY_PACKAGE_LIFETIME)
+            .ok_or(crate::CryptoError::TimeUnavailable)?;
+        let start = now.as_secs().saturating_sub(KEY_PACKAGE_MARGIN.as_secs());
+        Ok(Lifetime::init(start, end.as_secs()))
+    }
+
     pub fn new(crypto: RustCrypto, clock: Arc<dyn OpenMlsClock>) -> Self {
         let peers = Arc::new(Mutex::new(PeerEntropy::new(&crypto)));
         Self {
@@ -191,9 +223,7 @@ impl OpenMlsProvider for Provider {
 #[cfg(test)]
 pub(crate) fn seeded(seed: u64, label: &str) -> Provider {
     Provider::new(
-        RustCrypto::with_rng(openmls_chacha::rand_core::SeedableRng::from_seed(
-            vor_sim::Seed(seed).stream_seed(label),
-        )),
+        RustCrypto::with_rng(vor_sim::Seed(seed).stream(label)),
         Arc::new(vor_sim::Clock::new(
             vor_core::UnixSeconds::new(vor_test_fixtures::BASE_TIME).unwrap(),
         )),

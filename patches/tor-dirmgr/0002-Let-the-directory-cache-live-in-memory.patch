@@ -32,7 +32,7 @@ index d18aeb9..3de056c 100644
              schedule: Default::default(),
              tolerance: Default::default(),
 diff --git a/crates/tor-dirmgr/src/config.rs b/crates/tor-dirmgr/src/config.rs
-index 80de753..949219d 100644
+index 2b47675..1c3e26f 100644
 --- a/crates/tor-dirmgr/src/config.rs
 +++ b/crates/tor-dirmgr/src/config.rs
 @@ -51,6 +51,14 @@ pub struct DirMgrConfig {
@@ -69,10 +69,10 @@ index 80de753..949219d 100644
              schedule: new_config.schedule.clone(),
              tolerance: new_config.tolerance.clone(),
 diff --git a/crates/tor-dirmgr/src/lib.rs b/crates/tor-dirmgr/src/lib.rs
-index 1874dab..8670974 100644
+index dc31dc2..11b3425 100644
 --- a/crates/tor-dirmgr/src/lib.rs
 +++ b/crates/tor-dirmgr/src/lib.rs
-@@ -796,6 +796,9 @@ impl<R: Runtime> DirMgr<R> {
+@@ -807,6 +807,9 @@ impl<R: Runtime> DirMgr<R> {
          if new_config.cache_trust != config.cache_trust {
              how.cannot_change("storage.permissions")?;
          }
@@ -83,7 +83,7 @@ index 1874dab..8670974 100644
              how.cannot_change("network.authorities")?;
          }
 diff --git a/crates/tor-dirmgr/src/storage/sqlite.rs b/crates/tor-dirmgr/src/storage/sqlite.rs
-index cc70fad..c5ef0fc 100644
+index 7422537..854697b 100644
 --- a/crates/tor-dirmgr/src/storage/sqlite.rs
 +++ b/crates/tor-dirmgr/src/storage/sqlite.rs
 @@ -2,6 +2,9 @@
@@ -237,7 +237,7 @@ index cc70fad..c5ef0fc 100644
          }
      }
  
-@@ -493,24 +482,17 @@ impl SqliteStore {
+@@ -493,23 +482,18 @@ impl SqliteStore {
          expiration: &ExpirationConfig,
      ) -> Result<()> {
          // Now, look for any unreferenced blobs that are a bit old.
@@ -250,16 +250,16 @@ index cc70fad..c5ef0fc 100644
 +                fname: ent.name.clone().into(),
                  error: Arc::new(io_error),
 -            };
--            if ent
+-            let ent_modified: OffsetDateTime = ent
 -                .metadata()
 -                .map_err(md_error)?
 -                .modified()
 -                .map_err(md_error)?
--                + expiration.consensuses
--                >= now
--            {
+-                .into();
+-            if ent_modified.saturating_add(expiration.consensuses) >= now {
 +            })?;
-+            if modified + expiration.consensuses >= now {
++            let modified: OffsetDateTime = modified.into();
++            if modified.saturating_add(expiration.consensuses) >= now {
                  // this file is sufficiently recent that we should not remove it, just to be cautious.
                  continue;
              }
@@ -268,7 +268,7 @@ index cc70fad..c5ef0fc 100644
                  Ok(s) => s,
                  Err(os_str) => {
                      // This filename wasn't utf-8.  We will never create one of these.
-@@ -518,7 +500,11 @@ impl SqliteStore {
+@@ -517,7 +501,11 @@ impl SqliteStore {
                          "Removing bizarre file '{}' from blob store.",
                          os_str.to_string_lossy()
                      );
@@ -281,7 +281,7 @@ index cc70fad..c5ef0fc 100644
                      continue;
                  }
              };
-@@ -529,7 +515,7 @@ impl SqliteStore {
+@@ -528,7 +516,7 @@ impl SqliteStore {
                      })?;
              if found == (0,) {
                  warn!("Removing unreferenced file '{}' from blob store", &filename);
@@ -290,7 +290,7 @@ index cc70fad..c5ef0fc 100644
              }
          }
  
-@@ -541,13 +527,13 @@ impl SqliteStore {
+@@ -540,13 +528,13 @@ impl SqliteStore {
      /// This method is `O(n)` in the size of the ExtDocs table and the size of the directory.
      /// It doesn't take self, to avoid problems with the borrow checker.
      fn remove_entries_for_vanished_blobs<'a>(
@@ -308,7 +308,7 @@ index cc70fad..c5ef0fc 100644
              .collect();
          let in_db: Vec<String> = tx
              .prepare(FIND_ALL_EXTDOC_FILENAMES)?
-@@ -660,15 +646,8 @@ impl Store for SqliteStore {
+@@ -671,15 +659,8 @@ impl Store for SqliteStore {
          remove_blob_files.extend(remove_consensus_blobs.iter());
  
          for name in remove_blob_files {
@@ -326,7 +326,7 @@ index cc70fad..c5ef0fc 100644
              }
          }
  
-@@ -1029,11 +1008,9 @@ impl Store for SqliteStore {
+@@ -1040,11 +1021,9 @@ impl Store for SqliteStore {
  
  /// Functionality related to uncommitted blobs.
  mod blob_handle {
@@ -339,7 +339,7 @@ index cc70fad..c5ef0fc 100644
      use tor_error::warn_report;
  
      /// Handle to a blob that we have saved to disk but
-@@ -1057,7 +1034,7 @@ mod blob_handle {
+@@ -1068,7 +1047,7 @@ mod blob_handle {
          /// "digesttype-hexstr".
          digeststr: String,
          /// An 'unlinker' for the blob file.
@@ -348,7 +348,7 @@ index cc70fad..c5ef0fc 100644
      }
  
      impl<'a> SavedBlobHandle<'a> {
-@@ -1066,7 +1043,7 @@ mod blob_handle {
+@@ -1077,7 +1056,7 @@ mod blob_handle {
              tx: Transaction<'a>,
              fname: String,
              digeststr: String,
@@ -357,7 +357,7 @@ index cc70fad..c5ef0fc 100644
          ) -> Self {
              Self {
                  tx,
-@@ -1104,37 +1081,36 @@ mod blob_handle {
+@@ -1115,37 +1094,36 @@ mod blob_handle {
          }
      }
  
@@ -413,7 +413,7 @@ index cc70fad..c5ef0fc 100644
                  }
              }
          }
-@@ -1536,14 +1512,14 @@ pub(crate) mod test {
+@@ -1547,14 +1525,14 @@ pub(crate) mod test {
      fn bad_blob_fname() -> Result<()> {
          let (_tmp_dir, store) = new_empty()?;
  
@@ -435,7 +435,7 @@ index cc70fad..c5ef0fc 100644
  
          Ok(())
      }
-@@ -1576,11 +1552,11 @@ pub(crate) mod test {
+@@ -1587,11 +1565,11 @@ pub(crate) mod test {
              "greeting_sha1-7b502c3a1f48c8609ae212cdfb639dee39673f5e"
          );
          assert_eq!(
@@ -449,7 +449,7 @@ index cc70fad..c5ef0fc 100644
              b"Goodbye, dear friends"
          );
  
-@@ -1595,10 +1571,10 @@ pub(crate) mod test {
+@@ -1606,10 +1584,10 @@ pub(crate) mod test {
          // Now expire: the second file should go away.
          store.expire_all(&EXPIRATION_DEFAULTS)?;
          assert_eq!(
@@ -462,7 +462,7 @@ index cc70fad..c5ef0fc 100644
          let n: u32 = store
              .conn
              .query_row("SELECT COUNT(filename) FROM ExtDocs", [], |row| row.get(0))?;
-@@ -1851,11 +1827,11 @@ pub(crate) mod test {
+@@ -1862,11 +1840,11 @@ pub(crate) mod test {
      fn orphaned_blobs() -> Result<()> {
          let (_tmp_dir, mut store) = new_empty()?;
          /*
@@ -476,7 +476,7 @@ index cc70fad..c5ef0fc 100644
  
          let now = now_utc();
          let one_week = 1.weeks();
-@@ -1866,26 +1842,28 @@ pub(crate) mod test {
+@@ -1877,26 +1855,28 @@ pub(crate) mod test {
              &hex!("2149c2a7dbf5be2bb36fb3c5080d0fb14cb3355c"),
              now + one_week,
          )?;
@@ -509,7 +509,7 @@ index cc70fad..c5ef0fc 100644
  
          Ok(())
      }
-@@ -1907,9 +1885,9 @@ pub(crate) mod test {
+@@ -1918,9 +1898,9 @@ pub(crate) mod test {
              now + one_week,
          )?;
  
@@ -521,7 +521,7 @@ index cc70fad..c5ef0fc 100644
              b"pretend this is a consensus"
          );
          let n: u32 = store
-@@ -1918,7 +1896,7 @@ pub(crate) mod test {
+@@ -1929,7 +1909,7 @@ pub(crate) mod test {
          assert_eq!(n, 1);
  
          store.expire_all(&EXPIRATION_DEFAULTS)?;
@@ -530,7 +530,7 @@ index cc70fad..c5ef0fc 100644
  
          let n: u32 = store
              .conn
-@@ -1951,10 +1929,10 @@ pub(crate) mod test {
+@@ -1962,10 +1942,10 @@ pub(crate) mod test {
          }
  
          // Delete the odd-numbered blobs.
@@ -545,7 +545,7 @@ index cc70fad..c5ef0fc 100644
  
          let n_removed = {
              let tx = store.conn.transaction()?;
-@@ -1982,6 +1960,108 @@ pub(crate) mod test {
+@@ -1993,6 +1973,108 @@ pub(crate) mod test {
          Ok(())
      }
  

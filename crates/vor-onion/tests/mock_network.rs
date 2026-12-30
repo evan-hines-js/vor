@@ -266,7 +266,7 @@ async fn a_refusing_host_launches_nothing_until_it_admits_again() {
             .host(&secret(BOB), Ports::Sync, &Discovery::Open),
         Err(HostError::Io(_))
     ));
-    assert!(network.hosted().is_empty());
+    assert_eq!(network.hosted().len(), 0);
     network.admit(Launches::On(BOB));
     let bob = host(&network, BOB, Ports::Sync);
     connect(&network, &bob).await;
@@ -313,7 +313,7 @@ async fn a_killed_node_closes_its_ports_services_and_connections() {
     bob_dial.closed().await;
     assert_eq!(near.recv().await, Err(TransportError::Closed));
     assert_eq!(*bob.reach().borrow(), Reach::Failed);
-    assert!(network.hosted().is_empty());
+    assert_eq!(network.hosted().len(), 0);
     assert!(bob_dial
         .sync(secret(ALICE).address(), &caller())
         .await
@@ -336,7 +336,7 @@ async fn killing_the_network_closes_every_node() {
     for dial in &dials {
         dial.closed().await;
     }
-    assert!(network.hosted().is_empty());
+    assert_eq!(network.hosted().len(), 0);
 }
 
 #[tokio::test(start_paused = true)]

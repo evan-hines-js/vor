@@ -31,7 +31,7 @@ const WIPING_TUNABLES: [&str; 2] = ["glibc.malloc.tcache_count=0", "glibc.malloc
 #[cfg(any(target_os = "linux", test))]
 fn wiping_tunables(current: Option<&OsStr>) -> Option<OsString> {
     let wiping = WIPING_TUNABLES.join(":");
-    let current = current.map(OsStr::to_string_lossy).unwrap_or_default();
+    let current = current.map_or_default(OsStr::to_string_lossy);
     if current == wiping || current.ends_with(&format!(":{wiping}")) {
         return None;
     }

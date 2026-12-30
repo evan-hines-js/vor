@@ -50,8 +50,7 @@ impl PublicGroup {
         &self,
         mls_content: &'a AuthenticatedContent,
         crypto: &impl OpenMlsCrypto,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<(&'a Commit, ProposalQueue, LeafNodeIndex), StageCommitError> {
         let ciphersuite = self.ciphersuite();
 
@@ -148,7 +147,8 @@ impl PublicGroup {
 
         // https://validation.openmls.tech/#valn1207
         if let Some(update_path) = &commit.path {
-            self.validate_leaf_node(update_path.leaf_node(), clock)?;
+            // The leaf node of a Commit carries no lifetime.
+            self.validate_leaf_node(update_path.leaf_node(), LeafNodeLifetimePolicy::Verify)?;
 
             // The capabilities of the leaf node in the path MUST support all
             // group context extensions.
@@ -173,9 +173,17 @@ impl PublicGroup {
         // ValSem102
         // ValSem103
         // ValSem104
-        self.validate_key_uniqueness(&proposal_queue, Some(commit))?;
+        self.validate_key_uniqueness(
+            &proposal_queue,
+            Some(commit),
+            sender,
+            commit
+                .path
+                .as_ref()
+                .map(|path| path.leaf_node().signature_key()),
+        )?;
         // ValSem105
-        self.validate_add_proposals(&proposal_queue, clock, lifetimes)?;
+        self.validate_add_proposals(&proposal_queue, lifetime_policy)?;
         // ValSem106
         // ValSem109
         self.validate_capabilities(&proposal_queue)?;
@@ -202,9 +210,14 @@ impl PublicGroup {
                 // ValSem110
                 // ValSem111
                 // ValSem112
-                self.validate_update_proposals(&proposal_queue, *committer_leaf_index, clock)?;
+                self.validate_update_proposals(&proposal_queue, *committer_leaf_index)?;
 
                 self.validate_no_external_init_proposals(&proposal_queue)?;
+
+                // A Commit referencing a ReInit proposal must contain no other
+                // proposals (RFC 9420 §12.2). ReInit is not part of the external
+                // commit allowlist, so this only applies to member commits.
+                self.validate_reinit_proposals(&proposal_queue)?;
             }
             Sender::External(_) => {
                 // A commit cannot be issued by a pre-configured sender.
@@ -254,6 +267,37 @@ impl PublicGroup {
         Ok(())
     }
 
+    /// Validate a Commit that references a ReInit proposal:
+    ///
+    /// * it must contain no other proposals
+    ///   ([valn0309](https://validation.openmls.tech/#valn0309)), and
+    /// * the ReInit's protocol version must not be lower than the current
+    ///   group's ([valn0901](https://validation.openmls.tech/#valn0901)).
+    pub(crate) fn validate_reinit_proposals(
+        &self,
+        proposal_queue: &ProposalQueue,
+    ) -> Result<(), ProposalValidationError> {
+        let Some(reinit) = proposal_queue.reinit_proposal() else {
+            return Ok(());
+        };
+
+        // https://validation.openmls.tech/#valn0309
+        if proposal_queue.queued_proposals().count() != 1 {
+            return Err(ProposalValidationError::ReInitProposalNotAlone);
+        }
+
+        // https://validation.openmls.tech/#valn0901
+        // Match positively on supported versions.
+        if !matches!(reinit.version(), ProtocolVersion::Mls10) {
+            return Err(ProposalValidationError::ReInitUnsupportedVersion);
+        }
+        if reinit.version() < self.group_context.protocol_version() {
+            return Err(ProposalValidationError::ReInitDowngrade);
+        }
+
+        Ok(())
+    }
+
     /// Stages a commit message. The commit may have been sent by another group
     /// member or be our own Commit without an UpdatePath.
     /// This function does the following:
@@ -292,10 +336,10 @@ impl PublicGroup {
         &self,
         mls_content: &AuthenticatedContent,
         crypto: &impl OpenMlsCrypto,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<StagedCommit, StageCommitError> {
         let (commit, proposal_queue, sender_index) =
-            self.validate_commit(mls_content, crypto, clock, LeafNodeLifetimePolicy::Verify)?;
+            self.validate_commit(mls_content, crypto, lifetime_policy)?;
 
         let staged_diff = self.stage_diff(mls_content, &proposal_queue, sender_index, crypto)?;
         let staged_state = PublicStagedCommitState {
@@ -319,10 +363,10 @@ impl PublicGroup {
         mls_content: &AuthenticatedContent,
         crypto: &impl OpenMlsCrypto,
         app_data_dict_updates: Option<AppDataUpdates>,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<StagedCommit, StageCommitError> {
         let (commit, proposal_queue, sender_index) =
-            self.validate_commit(mls_content, crypto, clock, LeafNodeLifetimePolicy::Verify)?;
+            self.validate_commit(mls_content, crypto, lifetime_policy)?;
 
         let staged_diff = self.stage_diff_with_app_data_updates(
             mls_content,
@@ -442,7 +486,8 @@ impl PublicGroup {
     }
 
     /// Merges a [StagedCommit] into the public group state.
-    pub fn merge_commit<Storage: PublicStorageProvider>(
+    #[openmls_traits::maybe_async]
+    pub async fn merge_commit<Storage: PublicStorageProvider>(
         &mut self,
         storage: &Storage,
         staged_commit: StagedCommit,
@@ -457,7 +502,10 @@ impl PublicGroup {
         self.proposal_store.empty();
         storage
             .clear_proposal_queue::<GroupId, ProposalRef>(self.group_id())
+            .await
             .map_err(MergeCommitError::StorageError)?;
-        self.store(storage).map_err(MergeCommitError::StorageError)
+        self.store(storage)
+            .await
+            .map_err(MergeCommitError::StorageError)
     }
 }

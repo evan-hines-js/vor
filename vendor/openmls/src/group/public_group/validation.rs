@@ -1,13 +1,14 @@
 //! This module contains validation functions for incoming messages
 //! as defined in <https://github.com/openmls/openmls/wiki/Message-validation>
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use openmls_traits::types::VerifiableCiphersuite;
 
 use super::PublicGroup;
 use crate::{
     binary_tree::array_representation::LeafNodeIndex,
+    ciphersuite::signature::SignaturePublicKey,
     extensions::RequiredCapabilitiesExtension,
     framing::{
         mls_auth_content_in::VerifiableAuthenticatedContentIn, ContentType, ProtocolMessage,
@@ -20,12 +21,14 @@ use crate::{
         proposal_store::ProposalQueue,
         GroupContextExtensionsProposalValidationError, Member,
     },
+    key_packages::KeyPackage,
     messages::{
         proposals::{Proposal, ProposalOrRefType, ProposalType},
         Commit,
     },
     prelude::LibraryError,
-    treesync::{errors::LeafNodeValidationError, LeafNode},
+    schedule::{errors::PskError, psk::ResumptionPskUsage, Psk},
+    treesync::{errors::LeafNodeValidationError, node::leaf_node::LeafNodeConstraints, LeafNode},
 };
 
 #[cfg(feature = "extensions-draft")]
@@ -191,6 +194,11 @@ impl PublicGroup {
     ///  - [valn0111]: Verify that the following fields are unique among the members of the group: `signature_key`
     ///  - [valn0112]: Verify that the following fields are unique among the members of the group: `encryption_key`
     ///
+    /// `path_leaf_signature_key` is the signature key of the leaf node the
+    /// commit's path installs for `sender`. It is passed separately from
+    /// `commit` because the path of a commit under construction does not exist
+    /// yet. The signature key of its leaf node is already fixed, though.
+    ///
     /// [valn0111]: https://validation.openmls.tech/#valn0111
     /// [valn0112]: https://validation.openmls.tech/#valn0112
     /// [valn1208]: https://validation.openmls.tech/#valn1208
@@ -198,17 +206,27 @@ impl PublicGroup {
         &self,
         proposal_queue: &ProposalQueue,
         commit: Option<&Commit>,
+        sender: &Sender,
+        path_leaf_signature_key: Option<&SignaturePublicKey>,
     ) -> Result<(), ProposalValidationError> {
         let mut signature_key_set = HashSet::new();
         let mut init_key_set = HashSet::new();
         let mut encryption_key_set = HashSet::new();
 
         // Handle the exceptions needed for https://validation.openmls.tech/#valn0306
-        let remove_proposals = HashSet::<LeafNodeIndex>::from_iter(
-            proposal_queue
-                .remove_proposals()
-                .map(|remove_proposal| remove_proposal.remove_proposal().removed),
-        );
+        let removed_members = proposal_queue
+            .remove_proposals()
+            .map(|remove_proposal| remove_proposal.remove_proposal().removed)
+            .chain(
+                proposal_queue
+                    .filtered_by_type(ProposalType::SelfRemove)
+                    .filter_map(|self_remove| self_remove.sender().as_member()),
+            )
+            .collect::<HashSet<LeafNodeIndex>>();
+
+        // The leaf node in the path replaces the committer's leaf, so the
+        // committer's current signature key is not compared with it.
+        let replaced_leaf = path_leaf_signature_key.and_then(|_| sender.as_member());
 
         // Initialize the sets with the current members, filtered by the
         // remove proposals.
@@ -219,22 +237,29 @@ impl PublicGroup {
             ..
         } in self.treesync().full_leaf_members()
         {
-            if !remove_proposals.contains(&index) {
+            if removed_members.contains(&index) {
+                continue;
+            }
+            encryption_key_set.insert(encryption_key);
+            if replaced_leaf != Some(index) {
                 signature_key_set.insert(signature_key);
-                encryption_key_set.insert(encryption_key);
             }
         }
 
-        // Collect signature keys from add proposals
-        let signature_keys = proposal_queue.add_proposals().map(|add_proposal| {
-            add_proposal
-                .add_proposal()
-                .key_package()
-                .leaf_node()
-                .signature_key()
-                .as_slice()
-                .to_vec()
-        });
+        // Collect signature keys from add proposals and the commit path leaf
+        // node
+        let signature_keys = proposal_queue
+            .add_proposals()
+            .map(|add_proposal| {
+                add_proposal
+                    .add_proposal()
+                    .key_package()
+                    .leaf_node()
+                    .signature_key()
+                    .as_slice()
+                    .to_vec()
+            })
+            .chain(path_leaf_signature_key.map(|signature_key| signature_key.as_slice().to_vec()));
 
         // Collect encryption keys from add proposals, update proposals, the
         // commit leaf node and path keys
@@ -293,6 +318,7 @@ impl PublicGroup {
         //  - https://validation.openmls.tech/#valn0111
         //  - https://validation.openmls.tech/#valn0305
         //  - https://validation.openmls.tech/#valn0306
+        //  - https://validation.openmls.tech/#valn1207
         for signature_key in signature_keys {
             if !signature_key_set.insert(signature_key) {
                 return Err(ProposalValidationError::DuplicateSignatureKey);
@@ -367,47 +393,83 @@ impl PublicGroup {
             })
     }
 
+    /// Checks whether `key_package` is eligible to be added to this group
+    ///
+    /// This runs the checks that a commit with an Add proposal for
+    /// `key_package` performs on that key package alone:
+    ///
+    /// - the ciphersuite and the protocol version match the group,
+    /// - the leaf node supports all extensions in the group context,
+    /// - the leaf node is valid for this group, which covers its capabilities,
+    ///   the required capabilities of the group, mutual support of the
+    ///   credential types in use with the existing members, and the lifetime of
+    ///   the leaf node.
+    ///
+    /// Checks that concern a set of proposals as a whole are not covered. In
+    /// particular the signature key, the init key and the encryption key of the
+    /// added member have to be unique among the group members and the other
+    /// proposals in the commit, which can only be decided once all proposals are
+    /// known. Passing this check therefore does not guarantee that a commit
+    /// adding `key_package` can be built.
+    pub fn validate_key_package_for_add(
+        &self,
+        key_package: &KeyPackage,
+    ) -> Result<(), ProposalValidationError> {
+        self.validate_key_package_for_add_with_lifetime_policy(
+            key_package,
+            LeafNodeLifetimePolicy::Verify,
+        )
+    }
+
+    /// Like [`Self::validate_key_package_for_add`], but checks the lifetime of
+    /// the leaf node under `lifetime_policy`.
+    pub fn validate_key_package_for_add_with_lifetime_policy(
+        &self,
+        key_package: &KeyPackage,
+        lifetime_policy: LeafNodeLifetimePolicy,
+    ) -> Result<(), ProposalValidationError> {
+        // ValSem105: Check if ciphersuite and version of the group are correct:
+        // https://validation.openmls.tech/#valn0201
+        if key_package.ciphersuite() != self.ciphersuite()
+            || key_package.protocol_version() != self.version()
+        {
+            return Err(ProposalValidationError::InvalidAddProposalCiphersuiteOrVersion);
+        }
+
+        // Check that the leaf node of the added key package supports all extensions in the group
+        // context.
+        // https://validation.openmls.tech/#valn0502
+        let added_leaf_supports_all_group_context_extensions =
+            self.group_context().extensions().iter().all(|extension| {
+                key_package
+                    .leaf_node()
+                    .supports_extension(&extension.extension_type())
+            });
+        if !added_leaf_supports_all_group_context_extensions {
+            return Err(ProposalValidationError::InsufficientCapabilities);
+        }
+
+        // https://validation.openmls.tech/#valn0202
+        self.validate_leaf_node(key_package.leaf_node(), lifetime_policy)?;
+
+        Ok(())
+    }
+
     /// Validate Add proposals. This function implements the following checks:
     ///  - ValSem105: Add Proposal: Ciphersuite & protocol version must match the group
     pub(crate) fn validate_add_proposals(
         &self,
         proposal_queue: &ProposalQueue,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-        lifetimes: LeafNodeLifetimePolicy,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<(), ProposalValidationError> {
         let add_proposals = proposal_queue.add_proposals();
 
         // We do the key package validation checks here inline
         // https://validation.openmls.tech/#valn0501
         for add_proposal in add_proposals {
-            // ValSem105: Check if ciphersuite and version of the group are correct:
-            // https://validation.openmls.tech/#valn0201
-            if add_proposal.add_proposal().key_package().ciphersuite() != self.ciphersuite()
-                || add_proposal.add_proposal().key_package().protocol_version() != self.version()
-            {
-                return Err(ProposalValidationError::InvalidAddProposalCiphersuiteOrVersion);
-            }
-
-            // Check that the leaf node of the added key package supports all extensions in the group
-            // context.
-            // https://validation.openmls.tech/#valn0502
-            let added_leaf_supports_all_group_context_extensions =
-                self.group_context().extensions().iter().all(|extension| {
-                    add_proposal
-                        .add_proposal()
-                        .key_package
-                        .leaf_node()
-                        .supports_extension(&extension.extension_type())
-                });
-            if !added_leaf_supports_all_group_context_extensions {
-                return Err(ProposalValidationError::InsufficientCapabilities);
-            }
-
-            // https://validation.openmls.tech/#valn0202
-            self.validate_leaf_node_inner(
-                add_proposal.add_proposal().key_package().leaf_node(),
-                lifetimes,
-                clock,
+            self.validate_key_package_for_add_with_lifetime_policy(
+                add_proposal.add_proposal().key_package(),
+                lifetime_policy,
             )?;
         }
         Ok(())
@@ -471,7 +533,6 @@ impl PublicGroup {
         &self,
         proposal_queue: &ProposalQueue,
         committer: LeafNodeIndex,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
     ) -> Result<(), ProposalValidationError> {
         // Check the update proposals from the proposal queue first
         let update_proposals = proposal_queue.update_proposals();
@@ -491,7 +552,11 @@ impl PublicGroup {
             }
 
             // https://validation.openmls.tech/#valn0601
-            self.validate_leaf_node(update_proposal.update_proposal().leaf_node(), clock)?;
+            // The leaf node of an Update carries no lifetime.
+            self.validate_leaf_node(
+                update_proposal.update_proposal().leaf_node(),
+                LeafNodeLifetimePolicy::Verify,
+            )?;
 
             // Check that the leaf node in the update proposal supports all group context extensions
             // https://validation.openmls.tech/#valn0602
@@ -518,17 +583,58 @@ impl PublicGroup {
     ///
     /// * ValSem401: The nonce of a PreSharedKeyID must have length KDF.Nh.
     /// * ValSem402: PSK in proposal must be of type Resumption (with usage Application) or External.
+    /// * ValSem403: Proposal list must not contain multiple PreSharedKey proposals that reference the same PreSharedKeyID.
     pub(crate) fn validate_pre_shared_key_proposals(
         &self,
         proposal_queue: &ProposalQueue,
     ) -> Result<(), ProposalValidationError> {
+        // ValSem403 (1/2)
+        // TODO(#1335): Duplicate proposals are (likely) filtered.
+        //              Let's do this check here until we haven't made sure.
+        let mut visited_psk_ids = BTreeSet::new();
+
         for proposal in proposal_queue.psk_proposals() {
             let psk_id = proposal.psk_proposal().clone().into_psk_id();
 
             // ValSem401
-            // ValSem402
             // https://validation.openmls.tech/#valn0803
-            psk_id.validate_in_proposal(self.ciphersuite())?;
+            psk_id.validate_nonce(self.ciphersuite())?;
+
+            // ValSem402
+            // https://validation.openmls.tech/#valn0801
+            // https://validation.openmls.tech/#valn0802
+            if let Psk::Resumption(psk) = psk_id.psk() {
+                match psk.usage() {
+                    ResumptionPskUsage::Branch | ResumptionPskUsage::Reinit => {
+                        // https://validation.openmls.tech/#valn0801
+                        // https://validation.openmls.tech/#valn0802
+                        // Branching and reinit PSKs must only be processed as part
+                        // of the initial commit of the new sub-group resp. successor
+                        // group, adding the other members.
+                        if self.group_context.epoch().as_u64() != 0 {
+                            return Err(PskError::NotAllowed.into());
+                        }
+                        // Note: branch/reinit exclusivity (valn1401) is enforced for
+                        // the Welcome PSK list in `PreSharedKeyId::validate_in_welcome`.
+                    }
+                    ResumptionPskUsage::Application => {
+                        if self.group_id() != psk.psk_group_id() {
+                            return Err(PskError::DifferentGroupId {
+                                expected: self.group_id().to_owned(),
+                                got: psk.psk_group_id().to_owned(),
+                            }
+                            .into());
+                        }
+                    }
+                }
+            }
+
+            // ValSem403 (2/2)
+            if !visited_psk_ids.contains(&psk_id) {
+                visited_psk_ids.insert(psk_id);
+            } else {
+                return Err(PskError::Duplicate { first: psk_id }.into());
+            }
         }
 
         Ok(())
@@ -538,7 +644,7 @@ impl PublicGroup {
     ///  - ValSem240: External Commit, inline Proposals: There MUST be at least one ExternalInit proposal.
     ///  - ValSem241: External Commit, inline Proposals: There MUST be at most one ExternalInit proposal.
     ///  - ValSem242: External Commit must only cover inline proposal in allowlist (ExternalInit, Remove, PreSharedKey)
-    ///  - When the `extensions-draft` feature is enabled, AppDataUpdate proposal is allowed additionally.
+    ///  - When the `extensions-draft` feature is enabled, AppDataUpdate and AppEphemeral proposals are allowed additionally.
     pub(crate) fn validate_external_commit(
         &self,
         proposal_queue: &ProposalQueue,
@@ -565,7 +671,7 @@ impl PublicGroup {
                 | Proposal::PreSharedKey(_)
                 | Proposal::Custom(_) => true,
                 #[cfg(feature = "extensions-draft")]
-                Proposal::AppDataUpdate(_) => true,
+                Proposal::AppDataUpdate(_) | Proposal::AppEphemeral(_) => true,
                 _ => false,
             };
             is_inline && !is_allowed_type
@@ -656,6 +762,8 @@ impl PublicGroup {
     ///     and Removes
     ///   - For any [`ComponentId`], the list of [`AppDataUpdateProposal`]s includes more than one
     ///     Remove
+    ///   - An [`AppDataUpdateProposal`] removes a [`ComponentId`] that has no entry in the
+    ///     [`AppDataDictionary`] of the current group context
     #[cfg(feature = "extensions-draft")]
     pub(crate) fn validate_app_data_update_proposals_and_group_context(
         &self,
@@ -746,6 +854,11 @@ impl PublicGroup {
         // type second - for a given ID, removes come first. The sorting is stable and
         // won't mess with the ordering of updates within a component.
         // This is ensured in ProposalQueue::app_data_update_proposals.
+        //
+        // AppDataUpdate proposals are applied to the dictionary of the current group context (a
+        // GroupContextExtensions proposal must not change it), so that is where state has to be
+        // present for a removal.
+        let current_dictionary = self.group_context().extensions().app_data_dictionary();
         let mut latest = None;
         for proposal in proposal_queue.app_data_update_proposals() {
             let proposal = &proposal.app_data_update_proposal;
@@ -758,32 +871,24 @@ impl PublicGroup {
                         AppDataUpdateValidationError::CombinedRemoveAndUpdateOperations
                     }
                     AppDataUpdateOperationType::Remove => {
-                        AppDataUpdateValidationError::CombinedRemoveAndUpdateOperations
+                        AppDataUpdateValidationError::MoreThanOneRemovePerComponentId
                     }
                 };
 
                 return Err(app_data_update_validation_error);
             }
 
-            if proposal.operation().operation_type() == AppDataUpdateOperationType::Remove {
+            if operation_type == AppDataUpdateOperationType::Remove {
                 // From the draft:
                 //
                 // An AppDataUpdate proposal is invalid if [...] it specifies the removal of
                 // state for a component_id that has no state present.
                 //
                 // https://datatracker.ietf.org/doc/html/draft-ietf-mls-extensions#section-4.7-4
-                let Some(gce) = group_context_extension_proposal else {
-                    // extension gets implicitly created in the group context, so absence is not an
-                    // error condition
-                    return Ok(());
-                };
-                let Some(app_data_dict) = gce.extensions().app_data_dictionary() else {
-                    // extension gets implicitly created in the group context, so absence is not an
-                    // error condition
-                    return Ok(());
-                };
-
-                if app_data_dict.dictionary().get(&component_id).is_none() {
+                if current_dictionary
+                    .and_then(|dictionary| dictionary.dictionary().get(&component_id))
+                    .is_none()
+                {
                     return Err(AppDataUpdateValidationError::CannotRemoveNonexistentComponent);
                 }
 
@@ -845,26 +950,20 @@ impl PublicGroup {
         Ok(())
     }
 
-    /// Validate a leaf node.
-    ///
-    /// This always validates the lifetime.
+    /// Compile the leaf node constraints for this group.
+    /// This is built from the group context and every group member.
+    pub(crate) fn leaf_node_constraints(&self) -> LeafNodeConstraints {
+        LeafNodeConstraints::new(
+            self.group_context().extensions(),
+            self.treesync().full_leaves().map(|(_, member)| member),
+        )
+    }
+
+    /// Validate a leaf node, checking its lifetime under `lifetime_policy`.
     pub(crate) fn validate_leaf_node(
         &self,
         leaf_node: &crate::treesync::LeafNode,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
-    ) -> Result<(), LeafNodeValidationError> {
-        // Call the validation function and validate the lifetime
-        self.validate_leaf_node_inner(leaf_node, LeafNodeLifetimePolicy::Verify, clock)
-    }
-
-    /// Validate a leaf node.
-    ///
-    /// This may skip checking the lifetime when validating a ratchet tree.
-    pub(crate) fn validate_leaf_node_inner(
-        &self,
-        leaf_node: &crate::treesync::LeafNode,
-        validate_lifetimes: LeafNodeLifetimePolicy,
-        clock: &dyn openmls_traits::clock::OpenMlsClock,
+        lifetime_policy: LeafNodeLifetimePolicy,
     ) -> Result<(), LeafNodeValidationError> {
         // https://validation.openmls.tech/#valn0103
         // https://validation.openmls.tech/#valn0104
@@ -888,11 +987,9 @@ impl PublicGroup {
         //
         // Some KATs use key packages that are expired by now. In order to run these tests, we
         // provide a way to turn off this check.
-        if matches!(validate_lifetimes, LeafNodeLifetimePolicy::Verify)
-            && !crate::skip_validation::is_disabled::leaf_node_lifetime()
-        {
+        if !crate::skip_validation::is_disabled::leaf_node_lifetime() {
             if let Some(lifetime) = leaf_node.life_time() {
-                lifetime.validate_with_clock(clock)?;
+                lifetime.validate_with_policy(lifetime_policy)?;
             }
         }
 

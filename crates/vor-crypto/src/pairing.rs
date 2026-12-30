@@ -17,6 +17,7 @@ pub use invitation::{Invitation, InvitationId, InvitationProof, INVITATION_LIFET
 use crate::{CryptoError, GroupSession, Identity, Provider};
 use borsh::{BorshDeserialize, BorshSerialize};
 use openmls::prelude::{KeyPackage, MlsMessageBodyIn, MlsMessageIn, ProtocolVersion};
+use openmls_traits::OpenMlsProvider as _;
 use tls_codec::Deserialize;
 use vor_core::{EpochId, UnixSeconds};
 use vor_ids::Signature;
@@ -276,7 +277,11 @@ pub(crate) fn validate_key_package(
         return Err(CryptoError::ExpectedKeyPackage);
     };
     package
-        .validate_with_provider(provider, ProtocolVersion::Mls10)
+        .validate_with_lifetime_policy(
+            provider.crypto(),
+            ProtocolVersion::Mls10,
+            provider.lifetimes()?,
+        )
         .map_err(|e| CryptoError::OpenMls(format!("validate key package: {e:?}")))
 }
 
