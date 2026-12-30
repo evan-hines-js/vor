@@ -23,6 +23,9 @@ jobs:
       # three on the pull request.
       untested: '["vor-vault", "vor-forensics", "vor-fs"]'
       vendored: '{"run": "scripts/update-vendor.py", "writes": ["patches", "vendor"]}'
+      held: |
+        {"rsa": {"below": "0.10.0", "why": "arti's newest release still takes 0.9; deny.toml says why its advisory does not reach Vor"},
+         "crypto-bigint": {"below": "0.6.0", "why": "arti's newest release still takes 0.5, through the curves of its SSH key format"}}
     secrets:
       AI_API_KEY: ${{ secrets.AI_API_KEY }}
       WATCH_READ_TOKEN: ${{ secrets.WATCH_READ_TOKEN }}
