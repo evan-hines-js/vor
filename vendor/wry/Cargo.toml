@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.92"
 name = "wry"
-version = "0.58.2"
+version = "0.58.3"
 authors = ["Tauri Programme within The Commons Conservancy"]
 build = "build.rs"
 exclude = [
@@ -165,7 +165,7 @@ version = "0.30.0"
 default-features = false
 
 [dev-dependencies.getrandom]
-version = "0.3"
+version = "0.4"
 
 [dev-dependencies.glow]
 version = "0.18.0"
@@ -333,6 +333,9 @@ version = "0.6"
 [target.'cfg(target_vendor = "apple")'.dependencies.dirs]
 version = "7"
 
+[target.'cfg(target_vendor = "apple")'.dependencies.dispatch2]
+version = "0.3"
+
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2]
 version = "0.6.4"
 features = [
@@ -373,6 +376,8 @@ features = [
     "NSRange",
     "NSRunLoop",
     "NSURLResponse",
+    "NSError",
+    "NSURLError",
 ]
 default-features = false
 

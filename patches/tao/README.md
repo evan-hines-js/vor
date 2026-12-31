@@ -1,6 +1,6 @@
 # Tao: Windows drag coordinates
 
-Baseline: published `tao` 0.38.0. Its archive SHA-256 is pinned in
+Baseline: published `tao` 0.38.1. Its archive SHA-256 is pinned in
 `vendor/baselines.tsv`. The patch is licensed under Tao's Apache-2.0
 license and has not been submitted upstream.
 

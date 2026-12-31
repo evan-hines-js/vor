@@ -24,7 +24,7 @@ keepass	0.18.14	dc4b5e4c4cc7628339a5419f6f3af7b8ba77659692ed5f7117c7f598483b5146
 snow	0.10.3	9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f	snow	.
 openssl-src	400.1.1+4.1.1	3d7dbf75536463b8819db223632b7feac23407bdb4297487b19973883726e4de	openssl-src	.
 tauri-plugin-clipboard-manager	2.5.0	9be5ed8d94c33afe8377e885119069f6508780659271d0a25cfc54d441f2bc81	tauri-plugin-clipboard-manager	plugins/clipboard-manager
-wry	0.58.2	a9fadb3ce0a4ec6f7acddf364af8bbf14f5a1e532e5d5eed3b8141cdd3b3a774	wry	.
+wry	0.58.3	688c39c29d04c784f2d36c6555d34542753812fce12799fb58dc08d099ba6ca8	wry	.
 tor-config	0.49.0	f9788a9af2a0303e4c05a9bdbf08efbba485c4e92978f140713bc5e201f14580	tor-config	crates/tor-config
 tor-guardmgr	0.49.0	3d430b1785b1e8f6569043b2ae2ca6c340ff5327f39ba3a19b7cfa9c99ad9a1d	tor-guardmgr	crates/tor-guardmgr
 tor-dircommon	0.49.0	3c9d4239fe25e4797edc7cf7b6efb4935bcec4552d7fe1ed1b61a30b165736b6	tor-dircommon	crates/tor-dircommon
@@ -34,4 +34,4 @@ tor-checkable	0.49.0	bee5237cfbec5e4e7860b6579932072e2dd3dfa91a950a3d2c4c8c253f4
 tor-log-ratelim	0.49.0	eea1296076775d399e0b750117c2e1cfba7fe9463add26f056b7c1397c9a3357	tor-log-ratelim	crates/tor-log-ratelim
 tor-hscrypto	0.49.0	a262916c319c77cd6dacb3c2aa1e1cdae1d2bf40dae18b1138cf9d544b927dc2	tor-hscrypto	crates/tor-hscrypto
 retry-error	0.14.2	67f26b5caa81adf9b23ab230ce975acbf46aec461bc357f9fb51cfd4f2bfaebf	retry-error	crates/retry-error
-tao	0.38.0	018765afffb658648fbdfa825af8f117ceee0499296811802d8359663932e7b7	tao	.
+tao	0.38.1	d555b5c3de392fa3e9e8acec3402dfa8d1efed0bb752d554fb85a5b549c7472f	tao	.

@@ -1,6 +1,6 @@
 # Wry: private GTK views retain their supplied context
 
-Baseline: published `wry` 0.58.2; its archive SHA-256 is pinned in
+Baseline: published `wry` 0.58.3; its archive SHA-256 is pinned in
 `vendor/baselines.tsv`. The patch is licensed under Wry's MIT OR Apache-2.0
 license. It has not yet been submitted upstream.
 
