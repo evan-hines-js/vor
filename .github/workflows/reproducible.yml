@@ -8,6 +8,7 @@ name: Reproducible builds
 # those changes, once a week, and for every release.
 on:
   push:
+    branches: [main]
     paths:
       - Cargo.lock
       - Cargo.toml
