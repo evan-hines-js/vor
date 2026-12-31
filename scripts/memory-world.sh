@@ -87,7 +87,7 @@ if [ "${1:-}" = "--desktop" ]; then
   shift
   image=vor-memory-desktop
   docker build --quiet --tag "$image" - <<EOF >/dev/null
-FROM rust:${toolchain}-bookworm
+FROM rust:${toolchain}-trixie
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libudev-dev libdbus-1-dev pkg-config \
       libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev librsvg2-dev libssl-dev \
@@ -113,7 +113,7 @@ if [ "${1:-}" = "--swap" ]; then
   shift
   image=vor-memory-world
   docker build --quiet --tag "$image" - <<EOF >/dev/null
-FROM rust:${toolchain}-bookworm
+FROM rust:${toolchain}-trixie
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libudev-dev libdbus-1-dev pkg-config \
  && rm -rf /var/lib/apt/lists/*
@@ -148,7 +148,7 @@ if [ "${1:-}" = "--private-only" ]; then
 fi
 image=vor-memory-world
 docker build --quiet --tag "$image" - <<EOF >/dev/null
-FROM rust:${toolchain}-bookworm
+FROM rust:${toolchain}-trixie
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libudev-dev libdbus-1-dev pkg-config \
  && rm -rf /var/lib/apt/lists/*

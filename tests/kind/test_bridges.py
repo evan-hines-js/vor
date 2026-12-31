@@ -505,7 +505,7 @@ class Workloads(unittest.TestCase):
     def test_the_build_image_carries_the_pinned_toolchain(self):
         toolchain = (HERE.parents[1] / 'rust-toolchain.toml').read_text()
         channel = re.search(r'^channel = "([^"]+)"$', toolchain, re.MULTILINE)[1]
-        self.assertTrue(self.stage('build').startswith(f'rust:{channel}-bookworm@sha256:'))
+        self.assertTrue(self.stage('build').startswith(f'rust:{channel}-trixie@sha256:'))
         self.assertIn('COPY rust-toolchain.toml ', self.stage('build'))
 
     def test_the_application_image_carries_lyrebird_at_the_programs_path(self):
@@ -514,7 +514,7 @@ class Workloads(unittest.TestCase):
 
     def test_bridge_sources_are_pinned_and_verified(self):
         lyrebird = self.stage('lyrebird')
-        self.assertRegex(lyrebird.splitlines()[0], r'^golang:[0-9.]+-bookworm@sha256:[0-9a-f]{64} AS lyrebird$')
+        self.assertRegex(lyrebird.splitlines()[0], r'^golang:[0-9.]+-trixie@sha256:[0-9a-f]{64} AS lyrebird$')
         self.assertRegex(lyrebird, r'LYREBIRD_COMMIT=[0-9a-f]{40}\b')
         self.assertIn('rev-parse HEAD', lyrebird)
         self.assertIn('go mod verify', lyrebird)
