@@ -81,11 +81,10 @@ impl Drop for InnerWebView {
       drop(drag_drop_controller);
     }
     let _ = unsafe { self.controller.Close() };
-    if self.is_child {
-      let _ = unsafe { DestroyWindow(self.hwnd) };
-    } else {
+    if !self.is_child {
       unsafe { Self::dettach_parent_subclass(*self.parent.borrow()) }
     }
+    let _ = unsafe { DestroyWindow(self.hwnd) };
   }
 }
 
@@ -1017,7 +1016,11 @@ impl InnerWebView {
 
           let js = {
             let mut js = PWSTR::null();
-            args.TryGetWebMessageAsString(&mut js)?;
+            // Skip non-string web message here instead of returning error
+            // to allow it propagate to handlers registered through `add_WebMessageReceived` after this one
+            if args.TryGetWebMessageAsString(&mut js).is_err() {
+              return Ok(());
+            }
             take_pwstr(js)
           };
 
