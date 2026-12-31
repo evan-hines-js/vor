@@ -173,6 +173,11 @@ pinned in `imports.lock`).
   recorded at its current version. Any version change fails `cargo vet`
   until someone audits it or reviews the exemption. The bridge transport
   manager (`tor-ptmgr`) is a reviewed exemption.
+- **The daily update exempts what it brings in.** It writes the exemptions
+  for its own new versions (`vet` in `.github/workflows/update-watch.yml`)
+  and names them in its pull request: they are recorded, not audited. One
+  that moves a vendored crate, as every Arti upgrade does, still waits for
+  a person.
 - **Vendored packages are first-party code.** Every package
   `vendor/README.md` lists carries `audit-as-crates-io = false`: their
   code differs from the published crates, so published audits must not
