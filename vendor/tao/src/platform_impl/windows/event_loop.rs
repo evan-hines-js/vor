@@ -1179,7 +1179,13 @@ unsafe fn public_window_callback_inner<T: 'static>(
           .contains(WindowFlags::MARKER_RETAIN_STATE_ON_SIZE)
         {
           let maximized = wparam.0 == win32wm::SIZE_MAXIMIZED as _;
-          w.set_window_flags_in_place(|f| f.set(WindowFlags::MAXIMIZED, maximized));
+          // Minimize/restore doesn't always go through `WM_SYSCOMMAND`, e.g. `ShowWindow` from
+          // another process or Win+D, so keep the cached state in sync with the real one here.
+          let minimized = wparam.0 == win32wm::SIZE_MINIMIZED as _;
+          w.set_window_flags_in_place(|f| {
+            f.set(WindowFlags::MAXIMIZED, maximized);
+            f.set(WindowFlags::MINIMIZED, minimized);
+          });
         }
       }
 
@@ -1726,7 +1732,14 @@ unsafe fn public_window_callback_inner<T: 'static>(
 
     win32wm::WM_NCACTIVATE => {
       let is_active = wparam != WPARAM(0);
-      let active_focus_changed = userdata.window_state.lock().set_active(is_active);
+
+      let mut window_state = userdata.window_state.lock();
+      let decorated = window_state
+        .window_flags()
+        .contains(WindowFlags::MARKER_DECORATIONS);
+      let active_focus_changed = window_state.set_active(is_active);
+      drop(window_state);
+
       if active_focus_changed {
         if is_active {
           gain_active_focus(window, userdata);
@@ -1734,7 +1747,12 @@ unsafe fn public_window_callback_inner<T: 'static>(
           lose_active_focus(window, userdata);
         }
       }
-      result = ProcResult::DefWindowProc;
+
+      result = if decorated {
+        ProcResult::DefWindowProc
+      } else {
+        ProcResult::Value(DefWindowProcW(window, msg, wparam, LPARAM(-1)))
+      };
     }
 
     win32wm::WM_SETFOCUS => {
@@ -2132,6 +2150,11 @@ unsafe fn public_window_callback_inner<T: 'static>(
           client_rect.top += insets.top;
           client_rect.right -= insets.right;
           client_rect.bottom -= insets.bottom;
+
+          // The window can be smaller than its insets
+          // when other programs try to adjust our window below the insets size
+          client_rect.right = client_rect.right.max(client_rect.left);
+          client_rect.bottom = client_rect.bottom.max(client_rect.top);
         }
         result = ProcResult::Value(LRESULT(0)); // return 0 here to make the window borderless
       }
@@ -2283,6 +2306,10 @@ unsafe extern "system" fn thread_event_target_callback<T: 'static>(
   // the closure to catch_unwind directly so that the match body indendation wouldn't change and
   // the git blame and history would be preserved.
   let callback = || match msg {
+    // Other tools might send `WM_CLOSE` to all windows of a process, and we should not respond
+    // to it. See https://github.com/tauri-apps/tao/issues/1467
+    win32wm::WM_CLOSE => LRESULT(0),
+
     win32wm::WM_NCDESTROY => {
       util::SetWindowLongPtrW(window, GWL_USERDATA, 0);
       userdata_removed = true;
@@ -2309,7 +2336,7 @@ unsafe extern "system" fn thread_event_target_callback<T: 'static>(
         }
       }
 
-      // Default WM_PAINT behaviour. This makes sure modals and popups are shown immediatly when opening them.
+      // Default WM_PAINT behaviour. This makes sure modals and popups are shown immediately when opening them.
       DefWindowProcW(window, msg, wparam, lparam)
     }
 

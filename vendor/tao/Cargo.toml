@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.92"
 name = "tao"
-version = "0.38.0"
+version = "0.38.1"
 authors = [
     "Tauri Programme within The Commons Conservancy",
     "The winit contributors",
@@ -316,12 +316,6 @@ features = [
     "UIWindowScene",
 ]
 
-[target.'cfg(target_os = "macos")'.dependencies.core-foundation]
-version = "0.10"
-
-[target.'cfg(target_os = "macos")'.dependencies.core-graphics]
-version = "0.25"
-
 [target.'cfg(target_os = "macos")'.dependencies.dispatch2]
 version = "0.3"
 
@@ -330,6 +324,7 @@ version = "0.3.2"
 features = [
     "std",
     "objc2-core-foundation",
+    "NSAppearance",
     "NSApplication",
     "NSBezierPath",
     "NSButton",
@@ -355,6 +350,46 @@ features = [
     "NSWindow",
     "NSWindowScripting",
     "NSUserActivity",
+]
+default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-foundation]
+version = "0.3.2"
+features = [
+    "std",
+    "CFArray",
+    "CFBase",
+    "CFData",
+    "CFDate",
+    "CFRunLoop",
+    "CFString",
+    "CFUUID",
+]
+default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
+version = "0.3.2"
+features = [
+    "std",
+    "CGDirectDisplay",
+    "CGDisplayConfiguration",
+    "CGDisplayFade",
+    "CGError",
+    "CGGeometry",
+    "CGRemoteOperation",
+    "CGWindowLevel",
+    "libc",
+]
+default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-video]
+version = "0.3.2"
+features = [
+    "std",
+    "objc2-core-graphics",
+    "CVBase",
+    "CVDisplayLink",
+    "CVReturn",
 ]
 default-features = false
 

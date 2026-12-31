@@ -19,9 +19,9 @@ RUN --network=none --mount=type=cache,target=/usr/local/cargo/registry --mount=t
 
 # The obfs4 pluggable transport, for bridged clients and the in-cluster bridges.
 # The tag must resolve to the pinned commit; go.sum verifies every module.
-FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS lyrebird
-ARG LYREBIRD_VERSION=0.9.0
-ARG LYREBIRD_COMMIT=89d54872b176f936232ff39f7a8189b77d83d65e
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS lyrebird
+ARG LYREBIRD_VERSION=0.10.2
+ARG LYREBIRD_COMMIT=0b5d00a0abb2ba558b242713be19a96b377a64fd
 RUN git clone --depth 1 --branch "$LYREBIRD_VERSION" https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git /src/lyrebird && test "$(git -C /src/lyrebird rev-parse HEAD)" = "$LYREBIRD_COMMIT"
 WORKDIR /src/lyrebird
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly
@@ -29,16 +29,16 @@ RUN go mod download && go mod verify && go build -trimpath -ldflags="-s -w -X ma
 
 # Upstream Tor for the in-cluster bridges, from the signed release tarball whose
 # SHA-256 is pinned here.
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS tor-build
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS tor-build
 # releases: https://gitlab.torproject.org/tpo/core/tor
-ARG TOR_VERSION=0.4.9.17
-ARG TOR_SHA256=ff372c41ee7013557fe5b7acd96c909950b27a7959c59fcb87c02591682fabe2
+ARG TOR_VERSION=0.4.9.18
+ARG TOR_SHA256=d40321e3b9fadd8783e2c9d1606586592f2c65184b1c6e81d1fbe3fd586cdc59
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config libevent-dev libssl-dev zlib1g-dev && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/tor.tar.gz "https://archive.torproject.org/tor-package-archive/tor-${TOR_VERSION}.tar.gz" && echo "${TOR_SHA256}  /tmp/tor.tar.gz" | sha256sum -c - && mkdir -p /src && tar -xzf /tmp/tor.tar.gz -C /src
 WORKDIR /src/tor-${TOR_VERSION}
 RUN ./configure --prefix=/opt/tor --disable-asciidoc --disable-manpage --disable-html-manual --disable-unittests --disable-module-dirauth --disable-zstd --disable-lzma --disable-seccomp --disable-libscrypt && make -j4 && make install
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS bridge
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS bridge
 RUN apt-get update && apt-get install -y --no-install-recommends libevent-2.1-7 libssl3 zlib1g && rm -rf /var/lib/apt/lists/* && useradd --uid 10002 --no-create-home --home-dir /var/lib/tor vor-bridge
 COPY --from=tor-build /opt/tor /opt/tor
 COPY --from=lyrebird /lyrebird /usr/local/bin/lyrebird
@@ -46,7 +46,7 @@ COPY tests/kind/bridge.torrc /etc/vor-bridge/torrc
 USER 10002:10002
 ENTRYPOINT ["/opt/tor/bin/tor", "-f", "/etc/vor-bridge/torrc"]
 
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS egress-tools
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS egress-tools
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libdbus-1-3 iproute2 nftables python3 && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --create-home --home-dir /data vor
 COPY tests/kind/egress.py /opt/vor-test/egress.py
 
